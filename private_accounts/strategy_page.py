@@ -202,8 +202,8 @@ def charter_section(base):
     b_cards = "".join(
         f'<article class="era-card"><span class="badge-info">{escape(b["owner"])}</span>'
         f'<h3>{escape(b["name"])}</h3>'
-        f'<p><b>권장 자금 한도:</b> {escape(b["target"])}</p>'
-        f'<p class="era-lesson">{escape(b["rule"])}</p></article>'
+        f'<p><b>권장 한도:</b> {escape(b["target"])}</p>'
+        f'<details><summary>상세 운용 원칙</summary><p class="era-lesson">{escape(b["rule"])}</p></details></article>'
         for b in ch["buckets"]
     )
     ips_rows = "".join(

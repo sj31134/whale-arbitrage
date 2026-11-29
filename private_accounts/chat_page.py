@@ -14,27 +14,40 @@ def e(value):
 
 
 def navigation(base, active):
-    core_rooms = {"manager", "tournament", "risks", "portfolio", "discover", "contrarian"}
-    lab_rooms = {"research", "strategies", "quant"}
-    items = [
-        ("manager", "★ 종합 상황판", f"{base}/desk/manager"),
+    core_items = [
+        ("manager", "★ 홈 상황판", f"{base}/desk/manager"),
         ("tournament", "🏆 최종 우승", base + "/tournament"),
         ("risks", "🚨 폭락 리스크", base + "/risks"),
-        ("portfolio", "내 계좌·포트폴리오", base + "/portfolio"),
-        ("discover", "신규 대장주 발굴", base + "/discover"),
-        ("contrarian", "역발상·1종목 비대칭", base + "/contrarian"),
+        ("portfolio", "💼 내 계좌", base + "/portfolio"),
+        ("discover", "🔎 대장주 발굴", base + "/discover"),
+        ("contrarian", "⚡ 역발상 압축", base + "/contrarian"),
+    ]
+    lab_items = [
         ("research", "가설 연구장", base + "/research"),
         ("strategies", "전략·백테스트", base + "/strategies"),
         ("quant", "퀀트·차트 검증", base + "/quant"),
     ]
-    items.extend((room, name, f"{base}/desk/{room}") for room, name in research.NAMES.items() if room != "manager")
-    links = []
-    for idx, (room, name, link) in enumerate(items):
-        if idx in (6, 9):
-            links.append('<span class="nav-sep" aria-hidden="true">|</span>')
-        cls = ' class="nav-core"' if room in core_rooms else (' class="nav-lab"' if room in lab_rooms else "")
+    desk_items = [(room, name, f"{base}/desk/{room}") for room, name in research.NAMES.items() if room != "manager"]
+
+    def _link(room, name, link, cls=""):
         cur = ' aria-current="page"' if room == active else ""
-        links.append(f'<a href="{e(link)}"{cls}{cur}>{e(name)}</a>')
+        c_attr = f' class="{cls}"' if cls else ""
+        return f'<a href="{e(link)}"{c_attr}{cur}>{e(name)}</a>'
+
+    links = [_link(r, n, l, "nav-core") for r, n, l in core_items]
+    links.append('<span class="nav-sep" aria-hidden="true">|</span>')
+    lab_open = " open" if active in {r for r, _, _ in lab_items} else ""
+    links.append(
+        f'<details class="nav-more"{lab_open}><summary>🧪 연구실</summary><div class="nav-menu">'
+        + "".join(_link(r, n, l, "nav-lab") for r, n, l in lab_items)
+        + "</div></details>"
+    )
+    desk_open = " open" if active in {r for r, _, _ in desk_items} else ""
+    links.append(
+        f'<details class="nav-more"{desk_open}><summary>👥 분석팀</summary><div class="nav-menu">'
+        + "".join(_link(r, n, l) for r, n, l in desk_items)
+        + "</div></details>"
+    )
     return '<nav class="desk-tabs" aria-label="투자 에이전트">' + "".join(links) + "</nav>"
 
 

@@ -821,10 +821,11 @@ def show(row, ledger, base, csrf):
     payoff = f'{m["payoff"]:.2f}배' if m["payoff"] is not None else "산정 보류"
     gate = "세 수치 기준 충족" if m["qualifies"] else "미충족 또는 산정 보류"
     out.append(gate_cards(m) + price_gauge(a, m))
-    out.append(f'<p>비용 후 기대수익률 <b>{m["expected"]:+.2f}%</b> · 약세 {m["bear"]:+.2f}% · '
+    out.append(f'<details><summary>촉매 · 철회 조건 · 최초 가정과 가격 원문 ({gate})</summary>'
+               f'<p>비용 후 기대수익률 <b>{m["expected"]:+.2f}%</b> · 약세 {m["bear"]:+.2f}% · '
                f'손익비 {payoff} · 안전마진 {m["margin"]:.2f}% · {gate}</p>'
                f'<p>촉매 · {e(a["catalyst"])}<br>철회 조건 · {e(a["invalidate"])}</p>'
-               f'<details><summary>최초 가정과 가격 원문</summary><p>{e(stamp(a["observed"]))} · '
+               f'<p>{e(stamp(a["observed"]))} · '
                f'대상 {e(a["entry"])} / 지수 {e(a["benchmark_entry"])} · 약세/기준/강세 '
                f'{e(a["bear"])} / {e(a["base"])} / {e(a["bull"])} · 수수료·세금 {e(a["fees"])}bp, '
                f'체결 비용 {e(a["slip"])}bp</p>대상 {chat_page.source_link(a["price_source"])} · '
@@ -912,15 +913,13 @@ def render(package, base, csrf, css, done=None, query=None):
     wins = sum(book.performance(r)[2] > 0 for r in closed)
     guide = (
         '<div class="guide-banner"><h2>초보자용 가설 연구장 활용법 · 왜 투자 전에 시나리오를 적나요?</h2>'
-        '<p>폭락장에서는 모든 종목이 싸 보이지만 실제로는 내재가치 대비 안전마진이 큰 소수 핵심주만 빠르게 회복합니다. '
-        '매수·집중 전에 숫자로 시나리오를 고정해 두면 장중 공포나 급등락에 흔들리지 않습니다.</p>'
         '<div class="step-flow">'
         '<div class="step-box"><b><span class="step-num">1</span>시나리오 고정</b>'
-        '<small>약세(20%)·기준 내재가치(50%)·강세(30%) 가격과 가설 철회 공시 조건을 미리 적습니다.</small></div>'
+        '<small>약세(20%)·내재가치(50%)·강세(30%) + 철회 조건 기록</small></div>'
         '<div class="step-box"><b><span class="step-num">2</span>3대 관문 선별</b>'
-        '<small>기대수익률 ≥12% · 손익비 ≥3배 · 안전마진 ≥20%를 모두 통과한 초록 배지 종목에만 집중합니다.</small></div>'
-        '<div class="step-box"><b><span class="step-num">3</span>현금 버퍼·만기 채점</b>'
-        '<small>단순 가격 흔들림(-10%)에 기계적으로 손절하지 않고 현금 버퍼로 견디되, 만기·공시 시점에 지수와 성적을 비교합니다.</small></div>'
+        '<small>기대수익 ≥12% · 손익비 ≥3x · 안전마진 ≥20% 통과</small></div>'
+        '<div class="step-box"><b><span class="step-num">3</span>현금 버퍼·채점</b>'
+        '<small>기계적 손절 배제 · 만기 시 지수와 초과수익 채점</small></div>'
         '</div></div>'
     )
     kpis = (

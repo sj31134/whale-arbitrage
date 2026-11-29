@@ -21,7 +21,7 @@ def pct(x):
 
 
 def plot(title, dates, series, markers=()):
-    colors = ("#1b528d", "#a75816")
+    colors = ("#2962FF", "#F59E0B")
     values = [v for _, line in series for v in line] + [p for _, _, p in markers]
     lo, hi = min(values), max(values)
 
@@ -31,24 +31,27 @@ def plot(title, dates, series, markers=()):
     def y(v):
         return 78 if hi == lo else 145 - 130 * (v - lo) / (hi - lo)
 
-    shapes = []
+    shapes = ['<rect x="0" y="0" width="770" height="155" rx="10" fill="#131722"/>']
+    for gy in (35, 78, 120):
+        shapes.append(f'<line x1="10" y1="{gy}" x2="760" y2="{gy}" stroke="#2A2E39" stroke-width="1"/>')
     for color, (_, line) in zip(colors, series):
         points = " ".join(f"{x(i):.1f},{y(v):.1f}" for i, v in enumerate(line))
         shapes.append(
-            f'<polyline fill="none" stroke="{color}" stroke-width="2" points="{points}"/>'
+            f'<polyline fill="none" stroke="{color}" stroke-width="2.2" points="{points}"/>'
         )
     for i, side, price in markers:
-        label, color = ("진입", "#00855c") if side > 0 else ("청산", "#bb3040")
+        label, color = ("진입", "#089981") if side > 0 else ("청산", "#F23645")
         shapes.append(
-            f'<circle cx="{x(i):.1f}" cy="{y(price):.1f}" r="4" fill="{color}"><title>{dates[i]} {label} {price:g}</title></circle>'
+            f'<circle cx="{x(i):.1f}" cy="{y(price):.1f}" r="4.2" fill="{color}" stroke="#131722" stroke-width="1.2"><title>{dates[i]} {label} {price:g}</title></circle>'
         )
     legend = " · ".join(
         f'<b style="color:{c}">{escape(k)}</b>' for c, (k, _) in zip(colors, series)
     )
     return (
-        f"<section><h3>{title}</h3>{legend}<small> · 범위 {lo:.3f} ~ {hi:.3f}</small>"
+        f'<section class="figure-card tv-dark"><div class="spread"><h3 style="color:#F8FAFC">{title}</h3>'
+        f'<small style="color:#94A3B8">{legend} · 범위 {lo:.3f} ~ {hi:.3f}</small></div>'
         f'<svg viewBox="0 0 770 155" role="img" aria-label="{title}">{"".join(shapes)}</svg>'
-        f"<small>{dates[0]} ~ {dates[-1]}</small></section>"
+        f'<small style="color:#94A3B8">{dates[0]} ~ {dates[-1]}</small></section>'
     )
 
 
