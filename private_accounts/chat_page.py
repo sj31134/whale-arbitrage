@@ -302,16 +302,17 @@ def manager_research(board, ordered, base):
 
 
 def manager_sections(directory, package, base, screen, *, ordered=None, research_update=True, position=None, frame="day"):
-    from . import crash_risk_page, live_valuation, research_page, tournament_page
+    from . import crash_risk_page, live_valuation, research_page, tax_shelter, tournament_page
     book = live_valuation.read(package)
     board = intel.board(directory, package, quote_book=book) if research_update else None
     accounts = board["accounts"] if board else live_panel.portfolio_accounts(directory, package, quote_book=book)
     banner = tournament_page.champion_banner(package, base)
     risks_bar = crash_risk_page.alert_strip(directory, package, base)
+    tax_bar = tax_shelter.compact_strip(directory, package, base, quote_book=book, accounts=accounts)
     cockpit = research_page.action_cockpit(directory, package, base, quote_book=book, accounts=accounts)
     panel = live_panel.panel(directory, package, book, accounts, manager_base=base)
     panel += history_panel.position_history(package, accounts, base, position, frame, manager=True, screen=screen)
-    panel = banner + risks_bar + cockpit + '<div class="account-workspace">' + panel + "</div>"
+    panel = banner + risks_bar + tax_bar + cockpit + '<div class="account-workspace">' + panel + "</div>"
     if board is not None:
         if ordered is None:
             ordered = sorted(reports.read(package).values(), key=lambda r:(r["as_of"],r["published"]), reverse=True)
@@ -342,6 +343,7 @@ def render(directory, package, base, csrf, room, css, show_all=False, feedback_o
          '<a href="#action-cockpit">오늘 행동 답안지</a>'
          f'<a href="{e(base)}/discover">포트폴리오 외 신규 대장주 발굴</a>'
          f'<a href="{e(base)}/contrarian">역발상·1종목 비대칭 설계</a>'
+         f'<a href="{e(base)}/portfolio#tax-audit">🛡️ 2026 절세·12월 점검</a>'
          f'<a href="{e(base)}/strategies#mistake-notes">실전 복기·오답노트</a>'
          '<a href="#live-values">내 포트폴리오</a>'
          '<a href="#price-history">가격 이력</a><a href="#manager-desks">담당 애널리스트</a><a href="#analysts">데이터 범주</a>'
@@ -378,7 +380,8 @@ def render(directory, package, base, csrf, room, css, show_all=False, feedback_o
     out.append(feedback_panel(package, room, base, csrf, feedback_open))
     out.append('</section><aside class="desk-aside">')
     if manager:
-        out.append(f'<h2>포트폴리오 관리</h2><a class="desk-link" href="{e(base)}/portfolio#live-values">보유 종목 현재가</a>'
+        out.append(f'<h2>포트폴리오 관리</h2><a class="desk-link" href="{e(base)}/portfolio#tax-audit">🛡️ 2026 절세·12월 마감 점검</a>'
+                   f'<a class="desk-link" href="{e(base)}/portfolio#live-values">보유 종목 현재가</a>'
                    f'<a class="desk-link" href="{e(base)}/portfolio#holdings">보유 종목별 담당·근거</a>'
                    f'<a class="desk-link" href="{e(base)}/portfolio#daily">일일 투자 검토</a>'
                    f'<a class="desk-link" href="{e(base)}/portfolio#stress">하방 스트레스</a>'

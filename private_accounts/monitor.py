@@ -18,6 +18,7 @@ from . import (
     research_book,
     research_page,
     store,
+    tax_shelter,
 )
 
 CSS = Path(__file__).with_name("monitor.css").read_text()
@@ -418,7 +419,7 @@ def render(directory, package, route, csrf, query):
         '<!doctype html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">',
         "<title>투자 관리 · Whale Tracking</title><style>" + CSS + "</style>" + live_panel.script(route) + "</head><body>",
         '<header><div><strong>Whale Tracking</strong><small>로컬 전용 · 직접 거래 보류</small></div></header>',
-        chat_page.navigation(route, "portfolio"), '<main><div class="chips"><a class="chip" href="#live-values">보유 종목 현재가</a><a class="chip" href="#holdings">보유 현황</a><a class="chip" href="#price-history">가격 이력</a>'
+        chat_page.navigation(route, "portfolio"), '<main><div class="chips"><a class="chip" href="#tax-audit">🛡️ 2026 절세·12월 점검</a><a class="chip" href="#live-values">보유 종목 현재가</a><a class="chip" href="#holdings">보유 현황</a><a class="chip" href="#price-history">가격 이력</a>'
         '<a class="chip" href="#analysts">정보 분석</a><a class="chip" href="#calendar">현금 일정</a>'
         '<a class="chip" href="#stress">하방 스트레스</a><a class="chip" href="#performance">입출금 조정 성과</a>'
         f'<a class="chip" href="{e(route)}/accounts">계좌 원장</a></div>',
@@ -434,6 +435,7 @@ def render(directory, package, route, csrf, query):
         "</div></section>",
         research_page.action_cockpit(directory, package, route, quote_book=book, accounts=accounts),
         concentration_panel(positions, package, route),
+        tax_shelter.panel(directory, package, route, quote_book=book, accounts=accounts),
         live_panel.panel(directory, package, book, accounts, detail_base=route),
         history_panel.position_history(package, accounts, route, query.get("position"),query.get("frame","day")),
     ]
