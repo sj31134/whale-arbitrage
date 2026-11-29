@@ -4,7 +4,7 @@ from html import escape
 from urllib.parse import urlencode
 
 from agents.portfolio import normalize, portfolio_accounts
-from . import chat_page, discovery, live_valuation
+from . import chat_page, discovery, live_valuation, visuals
 
 e = escape
 
@@ -349,6 +349,10 @@ def render(directory, package, base, csrf, query, css):
         new_count = sum(1 for c in filtered if c.get("is_new"))
         visible = filtered if show_all else filtered[:16]
         sort_title = dict(SORT_OPTIONS).get(sort_by, "종합 총점순")
+        top_bars = [
+            (f'[{c["market"]}] {c["name"]}', c["total"], "#0b5d46" if c["total"] >= 76 else "#2b5b84", c.get("theme", "")[:8])
+            for c in filtered[:6]
+        ]
         out.append(
             '<div class="kpi-strip">'
             f'<div class="kpi-box info"><small>최근 분석 기준시각</small><strong>{e(doc.get("updated", "")[:16].replace("T", " "))}</strong></div>'
@@ -356,6 +360,7 @@ def render(directory, package, base, csrf, query, css):
             f'<div class="kpi-box info"><small>표시 / 조건 일치 후보</small><strong>{len(visible)} / {len(filtered)}종목</strong></div>'
             f'<div class="kpi-box warn"><small>오늘 새로 진입(NEW)</small><strong>{new_count}종목</strong></div>'
             "</div>"
+            + visuals.hbar_svg("상위 6대 대장주 6축 종합 점수 비교 (S급 기준 76점)", top_bars, unit="점", limit=76.0, limit_label="S급 76점")
         )
         out.append(f'<section><h2>포트폴리오 외 대장주 순위 ({e(sort_title)})</h2><div class="era-grid">')
         for idx, item in enumerate(visible, 1):

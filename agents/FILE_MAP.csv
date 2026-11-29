@@ -819,4 +819,8 @@ equities,tests/test_contrarian.py,,tests
 equities,private_accounts/tournament.py,,research
 equities,private_accounts/tournament_page.py,,research
 equities,tests/test_tournament.py,,tests
+equities,private_accounts/visuals.py,,research
+equities,private_accounts/crash_risk.py,,research
+equities,private_accounts/crash_risk_page.py,,research
+equities,tests/test_crash_risk.py,,tests
 shared,private_accounts/launcher.js,,shared

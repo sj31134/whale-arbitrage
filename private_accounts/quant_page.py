@@ -12,7 +12,7 @@ from urllib.parse import urlencode
 from agents import intelligence
 from agents.equities.daily_bars import VENUES
 from agents.portfolio import portfolio_accounts
-from . import chat_page, live_valuation, price_history, quant, history_panel
+from . import chat_page, live_valuation, price_history, quant, history_panel, visuals
 from .equity_screen import close_checks
 
 
@@ -133,6 +133,11 @@ def report(base, pid, n, bars, r, key, digest):
     )
     if scores:
         top5 = sorted(scores.items(), key=lambda kv: (-kv[1]["net"], kv[0]))[:5]
+        sma_bars = [
+            (f"{k}일선 ({m['exits']}회)", m["excess"] * 100.0, "#0b5d46" if m["excess"] > 0 else "#b93829", f'MDD {m["mdd"]*100:.0f}%')
+            for k, m in top5
+        ]
+        out.append(visuals.hbar_svg("상위 5개 이동평균 기간별 단순 보유 대비 초과수익(%p)", sma_bars, unit="%p"))
         top_rows = "".join(
             f"<tr><td><b>#{idx}</b></td><td><b>{k}일선</b></td><td>{pct(m['net'])}</td>"
             f"<td>{pct(m['mdd'])}</td><td>{m['exits']}회</td></tr>"

@@ -254,3 +254,11 @@ abbr[title]{text-decoration:underline dotted #5d7a74;text-underline-offset:3px;c
   .cockpit-table td,.cockpit-table td.num{display:block;text-align:left;border:0;padding:4px 0;min-width:0}
   .cockpit-why{max-width:none;padding-top:6px!important;border-top:1px dashed var(--line)!important}
 }
+.figure-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,320px),1fr));gap:14px;margin:12px 0}
+.figure-card{background:#fff;border:1px solid var(--line);border-radius:12px;padding:13px 15px}
+.figure-card h3{margin:0 0 8px;font-size:.98rem;color:var(--ink)}
+.donut-wrap{display:flex;align-items:center;gap:14px;flex-wrap:wrap}
+.donut-legend{flex:1;min-width:155px;display:grid;gap:6px}
+.legend-row{display:flex;align-items:center;gap:7px;font-size:.82rem}
+.legend-row i{width:10px;height:10px;border-radius:3px;display:inline-block;flex:none}
+.legend-row b{margin-left:auto;font-variant-numeric:tabular-nums}

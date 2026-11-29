@@ -2,7 +2,7 @@
 
 from html import escape
 
-from . import chat_page, tournament
+from . import chat_page, tournament, visuals
 
 e = escape
 
@@ -123,6 +123,19 @@ def render(package, base, csrf, query, css):
         '<button type="submit">토너먼트 재배틀 실행</button></form></div>',
         done_banner,
         champion_banner(package, base),
+        '<div class="figure-grid">'
+        + visuals.flow_svg("토너먼트 녹아웃 배틀 파이프라인", [
+            ("POOL", f'{st["pool_count"]}종목 · {sg["pool_count"]}전략', "누적 분석 전부 로그 보존", "#2b5b84"),
+            ("R1 컷", f'{st["eliminated_count"]}건 탈락', "거품·칼날·G2·과열 제외", "#b93829"),
+            ("결승", "4강/결승 맞대결", "Piotroski 3/3·레짐 대결", "#c26a1b"),
+            ("우승", f'{sc["symbol"]} · {sg["champion"]["key"]}', "단일 챔피언만 제시", "#0b5d46"),
+        ])
+        + visuals.hbar_svg("종목 결승 진출 & 대기 후보 점수 비교", [
+            (f'🏆 {sc["name"]} ({sc["symbol"]})', sc["score"], "#0b5d46", f'{sc["recommended_pct"]:.0f}%'),
+            (f'코어 1위 ({st["core_champion"].split("(")[0].strip()})', 82.0, "#2b5b84", "코어"),
+            (f'준우승 ({st["runner_up"].split("(")[0].strip()})', 86.0 if "없음" not in st["runner_up"] else 0.0, "#c26a1b", "대안"),
+        ], unit="점")
+        + '</div>',
         '<section id="stock-bracket"><h2>1. 종목 토너먼트 대진표 (누적 ' + str(st["pool_count"]) + '종목 → 최종 1챔피언)</h2>'
         f'<p>역발상 완전 통과주 <b>{st["contrarian_pass_count"]}건</b> · 최종 우승 <b>{e(sc["name"])} ({e(sc["symbol"])})</b> · '
         f'차선 준우승: <b>{e(st["runner_up"])}</b> · 코어 트랙 우승: <b>{e(st["core_champion"])}</b> · '

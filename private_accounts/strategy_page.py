@@ -8,7 +8,7 @@ import sqlite3
 from math import sqrt
 
 from agents import intelligence as intel
-from . import chat_page, quant, strategy_registry as registry
+from . import chat_page, quant, strategy_registry as registry, visuals
 from .strategy_catalog import (
     AQR,
     CAPITAL_ALLOCATION_CHARTER,
@@ -168,15 +168,25 @@ def playbook_section(base, package=None, csrf="", done=None):
     )
     return (
         done_banner
+        + visuals.flow_svg("시장 국면별(Phase 1 ↔ Phase 2) 자본배분 실행 플로우", [
+            ("1단계", "방어·현금 35%+", "60일선 아래 · variance-cap 가동", "#c26a1b"),
+            ("2단계", "추세 전환 확인", "20·60MA 돌파 & 외인 3일 순매수", "#2b5b84"),
+            ("3단계", "수익 극대화", "downside-cap · 12~18M 코어 보유", "#0b5d46"),
+            ("별도슬리브", "1년 비대칭 압축", "Half-Kelly ≤50% · 3M/6M 점검", "#6c3fb5"),
+        ])
         + '<div class="guide-banner"><h2>초보자용 전략 가이드 · 언제 현금을 쥐고 언제 집중하나요?</h2>'
-        '<p>적은 시드로 자산을 키우려면 <b>검증된 소수 종목 집중</b>이 필요하지만, 현금 버퍼 없이 폭락장을 맞으면 '
-        '반토막(-55%~-74%)으로 복리가 깨집니다. 시장 온도에 따라 아래 두 단계로 나누어 운용하세요.</p>'
-        f'<div class="chips"><a class="chip" href="{escape(base)}/research">가설 연구장에서 집중 후보 고르기</a>'
+        '<div class="chips"><a class="chip" href="#capital-charter">3단 바구니 &amp; 6대 페르소나</a>'
+        f'<a class="chip" href="{escape(base)}/tournament">🏆 우승 토너먼트</a>'
+        f'<a class="chip" href="{escape(base)}/risks">🚨 폭락 리스크</a>'
+        f'<a class="chip" href="{escape(base)}/research">가설 연구장에서 집중 후보 고르기</a>'
         f'<a class="chip" href="{escape(base)}/quant">내 보유 종목 권장 비중 보기</a>'
         '<a class="chip" href="#us-postmortem-review">11/27 미국장 사전 vs 마감 복기</a>'
         '<a class="chip" href="#mistake-notes">실전 투자 오답노트 원장</a>'
         '<a class="chip" href="#postmortem-review">11/27 한국장 복기</a>'
-        '<a class="chip" href="#historical-backtests">30년 4대 위기 백테스트 바로가기</a></div></div>'
+        '<a class="chip" href="#historical-backtests">30년 4대 위기 백테스트 바로가기</a></div>'
+        '<details><summary>상세 원리 보기 (초보자 2단계 레짐 설명)</summary>'
+        '<p>적은 시드로 자산을 키우려면 <b>검증된 소수 종목 집중</b>이 필요하지만, 현금 버퍼 없이 폭락장을 맞으면 '
+        '반토막(-55%~-74%)으로 복리가 깨집니다. 시장 온도에 따라 두 단계로 나누어 운용하세요.</p></details></div>'
         '<section><h2>2단계 시장 레짐 운용 원칙 (실전 복기 반영)</h2><div class="playbook-grid">'
         + "".join(cards)
         + "</div></section>"
@@ -233,10 +243,13 @@ def us_postmortem_section():
     )
     return (
         f'<section id="us-postmortem-review"><h2>미국장 사전 시나리오 vs 마감 추세 복기 ({escape(pm["date"])})</h2>'
+        f'<div class="kpi-strip"><div class="kpi-box pass"><small>적중 · 확정</small><strong>{len(pm["validated"])}건</strong></div>'
+        f'<div class="kpi-box warn"><small>오답 · 보정</small><strong>{len(pm["corrected"])}건</strong></div></div>'
+        f'<details><summary>상세 정오답 검증표 열기 ({escape(pm["benchmark_summary"][:90])}...)</summary>'
         f'<p><small>실측 기준 · {escape(pm["benchmark_summary"])}</small></p>'
         '<div class="strategy-scroll"><table><thead><tr>'
         '<th>개장 전 분석 근거·전략</th><th>실제 미국장 장중·종가 검증 및 정오답 이유(Why)</th><th>시스템·전략 보정 결과</th>'
-        f'</tr></thead><tbody>{ok_rows}{fix_rows}</tbody></table></div></section>'
+        f'</tr></thead><tbody>{ok_rows}{fix_rows}</tbody></table></div></details></section>'
     )
 
 
@@ -268,11 +281,12 @@ def mistake_note_section(package, base, csrf):
         )
     return (
         '<section id="mistake-notes"><h2>누적 투자 오답노트 &amp; 재발 방지 규칙 원장 (한국장 + 미국·RWA장 통합)</h2>'
-        '<p>단순히 수익 결과만 보는 것이 아니라, <b>개장 전 세운 가설 중 무엇이 왜 틀렸는지(근본 메커니즘)</b>를 해부하여 '
-        '같은 실수가 반복되지 않도록 대시보드 판정 코드와 매매 헌장에 영구 각인한 오답노트입니다.</p>'
-        f'<div class="strategy-scroll"><table><thead><tr>'
+        f'<div class="kpi-strip"><div class="kpi-box warn"><small>시스템 누적 오답 가드</small><strong>{len(all_notes)}건 반영</strong></div>'
+        '<div class="kpi-box pass"><small>직접 추가 기록</small><strong>' + str(len(custom)) + '건</strong></div></div>'
+        '<details><summary>누적 오답노트 전체 표 열기 (MN · COT · LIT · GOV · BUBBLE)</summary>'
+        '<div class="strategy-scroll"><table><thead><tr>'
         '<th>코드 · 시장</th><th>오답 유형</th><th>무엇이 틀렸나 (사전 오류)</th><th>왜 틀렸나 (근본 원인 규명)</th><th>재발 방지 시스템·전략 보정</th>'
-        f'</tr></thead><tbody>{rows}</tbody></table></div>{form_html}</section>'
+        f'</tr></thead><tbody>{rows}</tbody></table></div></details>{form_html}</section>'
     )
 
 
@@ -290,10 +304,13 @@ def postmortem_section():
     )
     return (
         f'<section id="postmortem-review"><h2>실전 시나리오 대조 복기 &amp; 전략 업데이트 ({escape(pm["date"])} 개장 전 vs 장마감)</h2>'
+        f'<div class="kpi-strip"><div class="kpi-box pass"><small>유지 규칙</small><strong>{len(pm["validated"])}건</strong></div>'
+        f'<div class="kpi-box warn"><small>수정 규칙</small><strong>{len(pm["corrected"])}건</strong></div></div>'
+        f'<details><summary>한국장 11/27 실측 검증표 열기</summary>'
         f'<p><small>실측 기준 · {escape(pm["benchmark_summary"])}</small></p>'
         '<div class="strategy-scroll"><table><thead><tr>'
         '<th>개장 전 시나리오·가정</th><th>장중·마감 실제 시장 데이터 검증</th><th>전략·집행 규칙 업데이트</th>'
-        f'</tr></thead><tbody>{ok_rows}{fix_rows}</tbody></table></div></section>'
+        f'</tr></thead><tbody>{ok_rows}{fix_rows}</tbody></table></div></details></section>'
     )
 
 
@@ -320,13 +337,23 @@ def historical_section():
         f"<tr><td><b>{escape(w)}</b></td><td>{escape(s5)}</td><td><b>{escape(s6)}</b></td><td>{escape(note)}</td></tr>"
         for w, s5, s6, note in HISTORICAL_BACKTESTS["crash_entries"]
     )
+    crisis_summary = []
+    for key_lbl, match_tok, col in (
+        ("하방변동성 캡 + 코어", "하방변동성 캡", "#0b5d46"),
+        ("대칭 변동성 축소", "대칭 변동성", "#2b5b84"),
+        ("-10% 칼손절 집중", "-10% 칼손절", "#c26a1b"),
+        ("20일 이동평균 단타", "20일 이동평균", "#8a999d"),
+        ("현금0% 3종목 몰빵(MDD)", "인기주 3종목", "#b93829"),
+    ):
+        vals = [r[2 if "MDD" in key_lbl else 1] for era in HISTORICAL_BACKTESTS["eras"] for r in era["rows"] if match_tok in r[0]]
+        avg_v = sum(vals) / len(vals) if vals else 0.0
+        crisis_summary.append((key_lbl, round(avg_v, 1), col, "4대 위기 평균"))
     return (
         '<section id="historical-backtests"><h2>4대 매크로 위기 백테스트 비교 (1997~2026)</h2>'
-        '<p>막대 길이는 각 위기 구간의 누적 수익률 크기이며, 괄호 안은 계좌가 고점 대비 가장 크게 밀린 '
-        '<abbr title="고점 대비 계좌 평가액이 가장 크게 하락한 비율 (Maximum Drawdown)">최대낙폭(MDD)</abbr>입니다. '
-        '매매 비용은 왕복 <abbr title="1bp = 0.01%, 50bp = 0.50% (수수료·거래세·슬리피지 합산)">50bp(0.5%)</abbr>를 차감했습니다.</p>'
+        + visuals.hbar_svg("1997~2026 4대 매크로 위기 구간별 전략 평균 수익률 / 최악 MDD 비교", crisis_summary, unit="%")
+        + '<p><small>막대 길이는 누적 수익률, 괄호 안은 <abbr title="고점 대비 최대 하락률">최대낙폭(MDD)</abbr>, 비용 50bp 차감.</small></p>'
         f'<div class="era-grid">{"".join(cards)}</div>'
-        '<details open><summary>폭락 한복판 진입 시점별 12~24개월 실전 비교 (-10% 칼손절 vs 하방변동성 캡)</summary>'
+        '<details><summary>폭락 한복판 진입 시점별 12~24개월 실전 비교 (-10% 칼손절 vs 하방변동성 캡)</summary>'
         '<div class="strategy-scroll"><table><thead><tr><th>진입 시점 · 보유 기간</th>'
         '<th>-10% 가격 칼손절 집중</th><th>하방변동성 캡 + 코어 집중</th><th>초보자 해석</th></tr></thead>'
         f'<tbody>{entries}</tbody></table></div></details>'

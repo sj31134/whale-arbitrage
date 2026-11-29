@@ -9,7 +9,7 @@ from urllib.parse import urlencode
 from agents import intelligence as intel
 from agents.equities.daily_bars import BSTOCKS
 from agents.portfolio import CASH_NAMES, normalize, portfolio_accounts
-from . import chat_page, live_panel, live_valuation, price_history, reports, research_book as book, store
+from . import chat_page, live_panel, live_valuation, price_history, reports, research_book as book, store, visuals
 
 e = escape
 
@@ -595,7 +595,18 @@ def action_cockpit(directory, package, base, quote_book=None, accounts=None):
         + '</ul></article>'
         '<article class="cockpit-box"><h3>2. 시장 전체 &amp; 기술적 분석 결론</h3><ul>'
         + "".join(tech_bullets)
-        + '</ul></article></div>'
+        + '</ul></article>'
+        + visuals.donut_svg(
+            "보유 행 행동 분류 분포",
+            [
+                ("1순위 핵심 집중", counts["core"], "#0b5d46"),
+                ("준코어·추세 유예", counts["semicore"], "#2b5b84"),
+                ("2순위 현금화 대상", counts["trim"], "#b93829"),
+                ("해외·코인 관찰", counts["watch"], "#c26a1b"),
+            ],
+            "총 행", str(sum(counts.values())),
+        )
+        + '</div>'
         '<div class="kpi-strip">'
         f'<div class="kpi-box pass"><small>1순위 핵심 집중·보유</small><strong>{counts["core"]}개 보유 행</strong></div>'
         f'<div class="kpi-box info"><small>준코어 · 반등 추세 유예</small><strong>{counts["semicore"]}개 보유 행</strong></div>'

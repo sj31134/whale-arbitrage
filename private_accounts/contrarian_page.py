@@ -6,7 +6,7 @@ from urllib.parse import urlencode
 
 from agents import intelligence as intel
 from agents.portfolio import normalize, portfolio_accounts
-from . import chat_page, contrarian, live_valuation
+from . import chat_page, contrarian, live_valuation, visuals
 
 e = escape
 
@@ -453,10 +453,14 @@ def render(directory, package, base, csrf, query, css):
         out.append('<p role="status" class="badge-pass">12개월 승부 · Half-Kelly 2축 압축 계약서를 검증·저장했습니다.</p>')
 
     out.append(
-        '<div class="rebalance-bar"><b>Half-Kelly 2축 압축 &amp; 2단계 Time-Stop 3대 철칙 (선행연구 12편 반영):</b> '
-        '① <b>3M 숫자 점검 + 6M 본 Time-Stop:</b> 3개월 차에 선행지표(OPM·수주·통관)가 정반대 역주행이면 즉시 컷하고, 2개 분기(6개월) 내 무반응이면 본전이어도 전량 교체합니다. '
-        '② <b>Piotroski 3점 &amp; 미개화 배제:</b> 5년 저점 대비 3.6배 초과 기성주와 마진·현금흐름 악화 가치함정(57%)을 차단합니다. '
-        '③ <b>Half-Kelly 2종목 압축(25%~50%):</b> Full Kelly(75%) 추정오차·1종목 왜도 리스크를 막기 위해 성장률 75%를 지키는 Half-Kelly 기반 서로 다른 촉매 2종목(각 ≤50%)에 배정합니다.</div>'
+        visuals.flow_svg("Half-Kelly 2축 압축 & 2단계 Time-Stop 핵심 프로토콜", [
+            ("1관문", "미개화·비버블", "5Y≤3.6x · 버블/칼날 0% 차단", "#b93829"),
+            ("2관문", "Piotroski 3/3", "3Q 실적·OPM + G0/G1 거버넌스", "#2b5b84"),
+            ("3배분", "Half-Kelly 25~50%", "5~8% 분산·Full Kelly(75%) 금지", "#0b5d46"),
+            ("4규율", "3M/6M Time-Stop", "3M 숫자 점검 + 6M 무반응 전량 교체", "#6c3fb5"),
+        ])
+        + '<div class="rebalance-bar"><small><b>핵심 철칙:</b> 3M 숫자 점검 + 6M 본 Time-Stop · Piotroski 3점 &amp; 미개화 배제 · '
+        'Half-Kelly 2종목 압축(25%~50%) — 상세 12편 논문·CoT 감사 표는 아래 아코디언에서 확인하세요.</small></div>'
     )
 
     out.append(_archetype_section())
@@ -486,13 +490,30 @@ def render(directory, package, base, csrf, query, css):
             '<code>python3 -m private_accounts contrarian --refresh</code>를 실행하세요.</div>'
         )
     else:
+        pts = []
+        top_bars = []
+        for c in all_cands:
+            wt = float((c.get("sizing") or {}).get("recommended_pct") or 0.0)
+            st = "pass" if c.get("trap_shield_ok") else ("wait" if c.get("overheated") or int(c.get("piotroski_3", 2)) == 2 else "drop")
+            pts.append((c["symbol"], float(c.get("downside_pct", 13.0)), float(c.get("upside_pct", 55.0)), wt, st))
+            if wt > 0:
+                top_bars.append((f'{c["name"]} ({c["symbol"]})', wt, "#0b5d46" if st == "pass" else "#c26a1b", c.get("gov_tier", "G1")))
+        top_bars.sort(key=lambda r: -r[1])
+        fig_html = (
+            '<div class="figure-grid">'
+            + visuals.scatter_svg("역발상 20종목 하방 손실폭 vs 1년 상승여력 4분면", "하방 손실폭 (%)", "1년 상승여력 (%)", pts)
+            + visuals.hbar_svg("Half-Kelly 적격·심사 상위 종목 권장 비중(%)", top_bars[:6] or [("적격 대기", 0.0, "#8a999d", "0%")], unit="%", limit=50.0, limit_label="단일 상한 50%")
+            + "</div>"
+        )
         out.append(
             '<div class="kpi-strip">'
             f'<div class="kpi-box info"><small>최근 스캔 시각</small><strong>{e(doc.get("updated", "")[:16].replace("T", " "))}</strong></div>'
             f'<div class="kpi-box pass"><small>12개월 내 초집중 적격</small><strong>{pass_count}종목</strong></div>'
             f'<div class="kpi-box pass"><small>6개월 이내 임박 촉매</small><strong>{fast_6m_count}종목</strong></div>'
             f'<div class="kpi-box warn"><small>저장된 내 1년 승부안</small><strong>{len(saved_plans)}건</strong></div>'
-            '</div><div class="era-grid">'
+            '</div>'
+            + fig_html
+            + '<div class="era-grid">'
         )
         for idx, item in enumerate(filtered, 1):
             out.append(_candidate_card(idx, item, is_held(item), base))
