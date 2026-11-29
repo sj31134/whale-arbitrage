@@ -111,8 +111,13 @@ def test_stress_does_not_duplicate_overlapping_roles():
     html = monitor.stress_panel(rows, "/test", "severe")
     assert "90.00%" in html and "-15.00%p" in html and "1행" in html
     assert "산정 보류" in monitor.stress_panel([dict(rows[0], weight_pct=None)], "/test", "severe")
-    conc = monitor.concentration_panel(rows, None, "/test")
-    assert "소수 집중 · 현금 버퍼 실전 점검" in conc and "40.0%" in conc and "버퍼 확보" in conc
+    limits = dict(cash_floor="충족", mode="마감 확정", reasons=[],
+                  account_totals={("kis", "fake", "USD"): dict(total=Decimal(100), cash=Decimal(40))})
+    conc = monitor.concentration_panel(rows, None, "/test", limits)
+    assert "소수 집중 · 현금 버퍼 실전 점검" in conc and "40.0%" in conc and "충족" in conc
+    pending = monitor.concentration_panel(rows, None, "/test", dict(
+        cash_floor="미확인", mode="확인 대기", reasons=["예수금 행 확인"], account_totals={}))
+    assert "예수금 행 확인" in pending and "40.0%" not in pending
     fake_accs = [
         dict(provider="kis", account="main", marks=[
             dict(symbol="A", currency="KRW", qty="2", price=Decimal("80"), value=Decimal("160"),
@@ -127,10 +132,46 @@ def test_stress_does_not_duplicate_overlapping_roles():
     ]
     cockpit = page.action_cockpit(None, None, "/test", quote_book=monitor.live_valuation.QuoteBook(), accounts=fake_accs)
     assert "한눈에 보는 내 계좌 손실 복기" in cockpit and "본전 100" in cockpit and "행동 지침표" in cockpit
-    assert "현금 35% 목표 시뮬레이터" in cockpit and "+58원" in cockpit
+    # The second account has no evidence for its cash balance.
+    assert "전체 포트폴리오 현금 하한(35%) · 미확인" in cockpit
+    assert all(word not in cockpit for word in ("추가 현금화 필요", "하한까지 부족액", "재배치 검토액", "하한 대비 여유액"))
     assert "절세계좌 보호" in cockpit and "다계좌 2곳 합산" in cockpit
     assert "가설 미등록 주요 보유주" in cockpit and "원클릭 가설 검증 채우기" in cockpit
-    assert "준코어 · 반등 추세 유예" in cockpit
+    assert "등록 가설 · 준코어·추세 검토" in cockpit
+
+
+def test_cockpit_uses_shared_limits_including_explicit_zero():
+    qb = monitor.live_valuation.QuoteBook()
+    m = dict(symbol="DEMO", currency="KRW", qty="1", price=Decimal(100), value=Decimal(100),
+             gain=None, rate=None, weight_pct=100, state="시세 반영", instrument=None)
+    accounts = [dict(provider="kis", account="demo", marks=[m])]
+    limits = dict(checked="2026-11-27T16:00:00+09:00", mode="확인 대기", reasons=["예수금 근거 누락", "환율 원문 확인"],
+                  ai_cap="미확인", cash_floor="미확인", total_krw=None, cash_krw=None, currency_totals={})
+
+    def render(check):
+        return page.action_cockpit(None, None, "/test", quote_book=qb, accounts=accounts, limits=check)
+
+    incomplete = render(limits)
+    assert 'id="action-cockpit" data-watch' in page.action_cockpit(None, None, "/test", quote_book=qb, accounts=[])
+    assert all(text in incomplete for text in ("현금 하한(35%) · 미확인", "예수금 근거 누락", "환율 원문 확인"))
+    assert 'id="action-cockpit" data-watch' in incomplete
+    assert not any(text in incomplete for text in ("하한까지 부족액", "하한 대비 여유액", "예상 부족액", "예상 여유액"))
+
+    # The account list passed to the renderer is deliberately unsuitable for independent aggregation.
+    for cash, state, mode, amount_label, amount in (
+        (0, "미달", "마감 확정", "하한까지 부족액", 70),
+        (100, "충족", "장중 추정", "하한 대비 여유액", 30),
+    ):
+        complete = dict(limits, mode=mode, cash_floor=state, reasons=[], total_krw=Decimal(200),
+                        cash_krw=Decimal(cash), currency_totals={"KRW": dict(total=Decimal(200), cash=Decimal(cash))})
+        html = render(complete)
+        assert f"현금 하한(35%) · {state}" in html and mode in html
+        assert f"{amount_label} <b>{amount}원" in html
+        assert "예수금 근거 누락" not in html
+        if not cash:
+            smaller = [dict(accounts[0], marks=[dict(m, weight_pct=5, value=Decimal(10))])]
+            scenario = page.action_cockpit(None, None, "/test", quote_book=qb, accounts=smaller, limits=complete)
+            assert "전량 정리 가정" in scenario and "현금 하한 대비 예상 부족액 60원" in scenario
 
 
 def test_voc_prefill_crypto_form_url_and_networth_banner(journal, tmp_path):
@@ -184,7 +225,7 @@ def test_voc_prefill_crypto_form_url_and_networth_banner(journal, tmp_path):
         ]),
     ]
     banner = live_panel.networth_reference(accs, qb)
-    assert "전체 계좌 단순 합산 참고치" in banner and "BTC 김치프리미엄" in banner
+    assert "수신 계좌 원화 환산 합계" in banner and "BTC 김치프리미엄" in banner
     overlap = live_panel.multi_account_overlap(accs)
     assert "본주+RWA 기초자산 중복" in overlap
     us_cockpit = page.action_cockpit(None, None, "/test", quote_book=qb, accounts=accs)
@@ -217,7 +258,14 @@ def test_dashboard_journal_workflow(journal, tmp_path, dashboard_http):
         f["observed"] = "2024-01-02T09:00:00"
         assert request("POST", "/desk/manager/idea", dict(f, csrf="bad"))[0] == 403
         assert request("POST", "/desk/manager/idea", dict(f, csrf=csrf))[0] == 303
-        assert "모의 추적 시작" in request("GET", "/research")[1]
+        journal_html = request("GET", "/research")[1]
+        replay_path = "/hold-replay?idea=" + f["idea"]
+        assert "모의 추적 시작" in journal_html and u.path + replay_path in journal_html
+        assert request("GET", replay_path)[0] == 200
+        client.request("GET", replay_path)
+        outside = client.getresponse()
+        assert outside.status == 404
+        outside.read()
         m = dict(idea=f["idea"], csrf=csrf, exit="100", benchmark_exit="1000",
                  source=f["price_source"], benchmark_source=f["benchmark_source"])
         clock.instant += timedelta(hours=1)
@@ -382,6 +430,52 @@ def test_krx_session_matches_actual_trade_times_from_public_crawl(journal, capsy
                                              tick + timedelta(hours=1)) is None
 
 
+def test_reference_subtotals_require_observed_exchange_rates():
+    from private_accounts import live_panel, live_valuation
+
+    stamp = "2024-01-02T10:00:00+09:00"
+    token = dict(venue="binance", symbol="BTC", currency="USDT", price="2", at=stamp)
+    won = dict(venue="upbit", symbol="BTC", currency="KRW", price="200", at=stamp)
+    fx = dict(venue="fx", symbol="USD/KRW", currency="KRW", price="100", at=stamp)
+    stable = dict(venue="fx", symbol="USDT/USD", currency="USD", price="0.9", at=stamp)
+    mark = dict(symbol="BTC", state="시세 반영", value=Decimal(2), currency="USDT")
+    accounts = [
+        dict(provider="upbit", account="fixture-a", marks=[dict(mark, currency="KRW", value=Decimal(150))]),
+        dict(provider="binance", account="fixture-b", marks=[mark]),
+    ]
+    for rows, expected, status in [
+        ([won, token], "USD/KRW 환율·기준시각 미확인", "환산 가능분 소계"),
+        ([won, token, fx], "USDT/USD 환율·기준시각 미확인", "환산 가능분 소계"),
+        ([won, token, fx, stable], "USDT/USD 0.9", "환산 합계"),
+    ]:
+        book = live_valuation.QuoteBook(rows)
+        banner = live_panel.networth_reference(accounts, book)
+        overlap = live_panel.multi_account_overlap(accounts, book)
+        assert expected in banner and expected in overlap
+        assert status in banner and status in overlap
+        if len(rows) == 4:
+            assert "330원" in banner and "330원" in overlap and "2024.01.02 10:00:00 KST" in banner
+            assert "BTC 김치프리미엄 +11.11%" in banner
+        else:
+            assert "150원" in banner and "150원" in overlap and "평가 1/2행" in banner
+            assert "BTC 김치프리미엄 환산 보류" in banner
+
+    # A known zero can be included. Missing values and unsupported units cannot.
+    accounts[0]["marks"] = [dict(mark, currency="KRW", value=Decimal(0)),
+                            dict(mark, currency="KRW", value=None)]
+    accounts[1]["marks"] = [dict(mark, currency="JPY", value=Decimal(5))]
+    banner = live_panel.networth_reference(accounts, book)
+    overlap = live_panel.multi_account_overlap(accounts, book)
+    for html in (banner, overlap):
+        assert "평가 1/3행" in html and "0원" in html
+        assert "JPY 원화 환산 미지원" in html and "평가액 미확인" in html
+    assert "산출 보류" in live_panel.networth_reference(accounts[1:], book)
+    limits = dict(cash_krw=None, reasons=["예수금 기준일 미확인"])
+    accounts[0]["marks"] = accounts[0]["marks"][:1]
+    pending = live_panel.networth_reference(accounts[:1], book, limits)
+    assert "원화 환산 가능분 소계" in pending and "예수금 기준일 미확인" in pending
+
+
 def test_six_persona_institutional_factor_custody_and_combined_stress():
     from private_accounts import live_panel
     stamp = "2026-11-27T23:00:00+09:00"
@@ -409,8 +503,16 @@ def test_six_persona_institutional_factor_custody_and_combined_stress():
                  gain=Decimal("0"), rate=Decimal("0"), weight_pct="10", state="시세 반영", instrument=None),
         ]),
     ]
-    strip = live_panel.institutional_risk_strip(accs, qb)
+    reviewed = dict(checked=stamp, mode="마감 확정", cash_floor="미달", ai_cap="초과", reasons=[],
+                    total_krw=Decimal(5000000), cash_krw=Decimal(1000000), tier3_pct=20,
+                    currency_totals={"KRW": dict(total=Decimal(5000000), cash=Decimal(1000000))})
+    strip = live_panel.institutional_risk_strip(reviewed)
     assert "IPS 팩터 상한(45%) 초과" in strip and "해외거래소·RWA 수탁" in strip and "RP 3.25%" in strip
+    missing = dict(reviewed, mode="확인 대기", cash_floor="미확인", ai_cap="미확인",
+                   cash_krw=None, total_krw=None, tier3_pct=None, reasons=["환율 기준일 확인"], currency_totals={})
+    strip = live_panel.institutional_risk_strip(missing)
+    assert "환율 기준일 확인" in strip and "현금 하한(35%) 미확인" in strip
+    assert "수익 단순 가정" not in strip and "원화 환산 평가액" not in strip
     ov = live_panel.multi_account_overlap(accs, qb)
     assert "BTC (거래소·통화 통합)" in ov
 

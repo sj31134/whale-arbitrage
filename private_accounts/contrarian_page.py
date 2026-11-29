@@ -6,7 +6,7 @@ from urllib.parse import urlencode, urlsplit
 
 from agents import intelligence as intel
 from agents.portfolio import normalize, portfolio_accounts
-from . import chat_page, contrarian, live_valuation, visuals
+from . import chat_page, contrarian, live_valuation
 
 e = escape
 
@@ -53,21 +53,9 @@ def _research_prefill(base, *, name, symbol, ccy, entry, floor, target, bull, ur
 
 
 def _cot_guardrail_section():
-    rows = "".join(
-        f'<tr><td><code>{e(r["code"])}</code><br><b>{e(r["bias_name"])}</b></td>'
-        f'<td>{e(r["cot_trace"])}</td>'
-        f'<td>{e(r["why_fatal"])}</td>'
-        f'<td><span class="badge-pass">코드 불변식 잠금</span> <b>{e(r["hard_guardrail"])}</b></td></tr>'
-        for r in contrarian.AGENT_COT_POSTMORTEM
-    )
-    return (
-        '<details><summary>에이전트 Chain-of-Thought(사고과정) 오류 복기 &amp; 3중 재발 방지 코드 하네스</summary>'
-        '<p>이전 버전에서 왜 5~8% 분산 비중·기성 텐베거 재활용·3~5년 장기 홀딩 문구가 잘못 생성되었는지 에이전트의 실제 추론 로그(CoT)를 감사하여, '
-        '동일 오류가 다시는 발생하지 않도록 <b>런타임 불변식(Invariant Assertion)</b>으로 영구 잠갔습니다.</p>'
-        '<div class="comparison"><table><thead><tr>'
-        '<th>CoT 오류 코드 · 인지 편향</th><th>이전 에이전트 CoT 추론 과정 원인</th><th>실전 투자에 미친 악영향</th><th>영구 재발 방지 코드 하네스</th>'
-        f'</tr></thead><tbody>{rows}</tbody></table></div></details>'
-    )
+    rows = "".join(f'<li><code>{e(r["code"])}</code> · {e(r["bias_name"])}</li>'
+                   for r in contrarian.AGENT_COT_POSTMORTEM)
+    return f'<details><summary>과거 판정 오류 기록</summary><ul>{rows}</ul></details>'
 
 
 def _archetype_section():
@@ -98,13 +86,11 @@ def _archetype_section():
         for p in contrarian.ACADEMIC_RESEARCH
     )
     return (
-        '<section><h2>1. 조사·이론 · Half-Kelly(25~50% × 2종목 압축) · 3M/6M 2단계 Time-Stop · Piotroski 6대 대가 &amp; 학술 원전</h2>'
-        '<p>선행 재무·계량 논문 12편 실증 결과, <b>① 무작위 1종목 보유는 73% 확률로 국채에 패배(Bessembinder 2018)하며 Full Kelly(75%)는 추정오차 시 타격이 10~20배 치명적(MacLean·Thorp·Ziemba)</b>이고, '
-        '<b>② Half-Kelly(k=0.5)는 성장률 75%를 보존하면서 변동성을 50% 줄입니다.</b> 따라서 이 메뉴는 <b>Piotroski 기대오차(가치함정 57% 차단)와 12개월 확정 촉매가 검증된 최선호 2축(각 ≤50%)만 압축 배팅</b>하며, '
-        '<b>3개월(1분기) 1차 숫자 점검(역주행 시 즉시 컷) + 6개월(2개 분기) 본 Time-Stop(Frazzini·PEAD 3분기 표류 반영)</b>으로 고속 복리 회전합니다.</p>'
+        '<section><h2>역사적 전략 사례와 Half-Kelly 연구</h2>'
+        '<p>아래 비중·승률과 전략 사례는 과거 연구의 가정입니다. 현재 후보의 권고비중은 검증된 기록이 확보될 때까지 보류합니다.</p>'
         f'<div class="era-grid">{"".join(cards)}</div>'
-        '<details open><summary>선행 학술 논문 실증 · 왜 ‘Half-Kelly 2종목(≤50%) + 3M/6M Time-Stop + Piotroski 기대오차’인가? (핵심 4군 · 12편)</summary>'
-        '<div class="comparison"><table><thead><tr><th>논문 · 실증 원전</th><th>핵심 계량 근거 (성장 75%·분산 -50% / 가치함정 57% 차단 / PEAD 3개 분기)</th><th>출처</th></tr></thead>'
+        '<details open><summary>선행 연구 · 표본과 가정 확인</summary>'
+        '<div class="comparison"><table><thead><tr><th>논문 · 실증 원전</th><th>기존 연구 메모</th><th>출처</th></tr></thead>'
         f'<tbody>{paper_rows}</tbody></table></div></details>'
         + _cot_guardrail_section()
         + "</section>"
@@ -142,25 +128,6 @@ def _validation_section():
     )
 
 
-def _gap_bars(scores):
-    meta = (
-        ("essence", "본질 해자·독점 병목 (함정방어)", 35),
-        ("gap", "미개화 낙폭 + 12개월 촉매 임박도", 35),
-        ("asymmetry", "1년 내 상방/하방 비대칭성", 30),
-    )
-    rows = []
-    for k, lbl, cap in meta:
-        val = scores.get(k, 0)
-        pct = min(100.0, max(5.0, 100.0 * val / cap))
-        cls = "best" if pct >= 75 else ("pos" if pct >= 52 else "neg")
-        rows.append(
-            f'<div class="era-line"><span><b>{e(lbl)}</b></span>'
-            f'<div class="meter"><i class="{cls}" style="width:{pct:.0f}%"></i></div>'
-            f'<span><b>{val:g}</b> / {cap}</span></div>'
-        )
-    return '<div class="era-bars">' + "".join(rows) + "</div>"
-
-
 def _price_evidence(row):
     when = row.get("price_as_of")
     if not when:
@@ -173,229 +140,103 @@ def _price_evidence(row):
     return label
 
 
-def _candidate_card(rank, item, is_held, base):
-    ccy = item["currency"]
-    overheated = item.get("overheated", False)
-    ex_tb = item.get("ex_tenbagger", False)
-    if ex_tb:
-        shield_badge = '<span class="badge-warn">기성 급등주 제외 (5년저점 &gt;3.6배)</span>'
-    elif overheated:
-        shield_badge = '<span class="badge-warn">단기 과열 구간 (조정 대기)</span>'
-    elif item["trap_shield_ok"]:
-        shield_badge = '<span class="badge-pass">1년 내 촉매 확정 · 초집중 적격</span>'
-    else:
-        shield_badge = '<span class="badge-muted">촉매·괴리 관찰 후보</span>'
-    held_badge = ' <span class="badge-warn">내 보유 중</span>' if is_held else ""
-    t1, t2, t3 = item["tranches"]
-    sz = item.get("sizing") or contrarian.compute_position_sizing(
-        upside_pct=item["upside_pct"],
-        downside_pct=item["downside_pct"],
-        piotroski_3=item.get("piotroski_3", 2),
-        blocked=overheated or ex_tb,
-    )
-    solv_lbl = item.get("solvency_label", contrarian.SOLVENCY_TIERS["backlog_float"]["label"])
-    mult5 = item.get("mult_5y_low", 1.5)
-    dd5y = item.get("dd5y", item["dd52"])
-    cat_m = item.get("catalyst_months", 9)
-    p3 = int(item.get("piotroski_3", 2))
-    p3_badge = (
-        f'<span class="badge-pass">Piotroski {p3}/3 · 기대오차 우위</span>'
-        if p3 >= 3
-        else (
-            f'<span class="badge-warn">Piotroski {p3}/3 · 3개월 확인 필수</span>'
-            if p3 == 2
-            else '<span class="badge-warn">Piotroski 1/3 · 가치함정 차단</span>'
-        )
-    )
-    gtier = item.get("gov_tier", "G1")
-    gbadge_cls = "badge-pass" if gtier == "G0" else ("badge-info" if gtier == "G1" else "badge-warn")
-    gov_badge = f'<span class="{gbadge_cls}">{e(gtier)} · {"청정(50%)" if gtier == "G0" else ("주의(≤35%)" if gtier == "G1" else "고위험(≤25%캡)")}</span>'
-    gnote = item.get("gov_note", "5대 비재무 리스크 점검 대상")
-    cat_txt = item.get("catalyst_12m", "")
-    tstop_txt = item.get("time_stop", "")
-    prefill = _research_prefill(
-        base,
-        name=item["name"],
-        symbol=item["symbol"],
-        ccy=ccy,
-        entry=item["price"],
-        floor=item["floor_price"],
-        target=item["target_price"],
-        bull=item["bull_price"],
-        url=item["price_source"],
-        catalyst=f"[{cat_m}개월 내 촉매 · Piotroski {p3}/3 · {gtier}] {cat_txt}",
-        kill_switch=f"[Time-Stop] {tstop_txt} / [거버넌스·본질훼손] {item['kill_switch']}",
-        months=cat_m,
-    )
-    builder_params = urlencode(dict(
-        pb_market=item["market"],
-        pb_symbol=item["symbol"],
-        pb_name=item["name"],
-        pb_arch=item["archetype"],
-        pb_solvency=item.get("solvency_tier", "backlog_float"),
-        pb_gov=gtier,
-        pb_fscore=str(p3),
-        pb_entry=str(item["price"]),
-        pb_floor=str(item["floor_price"]),
-        pb_target=str(item["target_price"]),
-        pb_horizon=f"{max(3, cat_m - 3)}~{cat_m}개월",
-        pb_catalyst=cat_txt[:240],
-        pb_tstop=tstop_txt[:200],
-        pb_crowd=item["crowd_fear"][:220],
-        pb_insight=item["moat_essence"][:240],
-        pb_kill=item["kill_switch"][:200],
-        pb_url=item["source_url"],
-    ))
-    builder_href = e(base + "/contrarian?" + builder_params + "#playbook-builder")
-    tranche_line = (
-        f'<b>⑥ 차단·대기:</b> 재검토선 {_fmt_px(t2, ccy)} 대기'
-        if (overheated or ex_tb or p3 < 2)
-        else f'<b>⑥ {e(gtier)} 상한 분할 ({e(item["horizon"])}):</b> '
-        f'{sz["recommended_pct"]:.0f}% — 1차 {_fmt_px(t1, ccy)} · 2차 {_fmt_px(t2, ccy)} · 3차 {_fmt_px(t3, ccy)}'
-    )
-    verdict_short = cat_txt[:68] + ("…" if len(cat_txt) > 68 else "")
+def _value_panel(row):
+    v = row.get("valuation")
+    if not v:
+        return '<p>가치평가 근거 대기 · 목표가·안전마진·권고비중 보류</p>'
+    ccy = row["currency"]
+    prices = " / ".join(_fmt_px(row[k], ccy) for k in ("floor_price", "target_price", "bull_price"))
+    multiples = " / ".join(e(n) for n in v["multiples"])
+    ratio = row["asymmetry"]
+    ratio_text = "하방 손실 확인 필요" if ratio is None else f"{ratio:.2f}배"
     return (
-        f'<article class="era-card">'
-        f'<div class="spread"><div><span class="badge-info">#{rank} · {e(item["market"])} · {cat_m}M</span> '
-        f'{shield_badge} {p3_badge} {gov_badge}{held_badge}</div>'
-        f'<strong>{item["total"]:.1f}점</strong></div>'
-        f'<h3>{e(item["name"])} <small>({e(item["symbol"])} · {e(item["archetype_badge"].split("·")[0].strip())})</small></h3>'
-        f'<div class="kpi-mini">'
-        f'<div><small>관측가 (5Y {mult5:.1f}x · RSI {item["rsi"]:.0f})</small><b>{_fmt_px(item["price"], ccy)}</b></div>'
-        f'<div><small>1년 목표 ({item["asymmetry"]:.1f}배 비대칭)</small><b>{_fmt_px(item["target_price"], ccy)} (+{item["upside_pct"]:.0f}%)</b></div>'
-        f'<div><small>Half-Kelly · {e(gtier)} 상한</small><b>{sz["recommended_pct"]:.0f}%</b></div>'
-        f'</div><small>{_price_evidence(item)}</small>'
-        + _gap_bars(item["scores"])
-        + f'<p style="margin:.4rem 0;font-size:.84rem;color:#334155"><b>핵심 촉매:</b> {e(verdict_short)}</p>'
-        '<details><summary>촉매 · 5대 거버넌스 · 분할단가 · 철회조건 상세</summary>'
-        '<div class="era-lesson">'
-        f'<b>★ {cat_m}개월 촉매:</b> {e(cat_txt)}<br>'
-        f'<b>① 편견:</b> {e(item["crowd_fear"])} · <b>② 본질:</b> {e(item["moat_essence"])}<br>'
-        f'<b>③ 재무:</b> {e(solv_lbl)} · <b>④ 거버넌스 [{e(gtier)}]:</b> {e(gnote)}<br>'
-        f'<b>⑤ Time-Stop:</b> {e(tstop_txt)}<br>{tranche_line}<br>'
-        f'<b>⑦ Kill-Switch:</b> {e(item["kill_switch"])}'
-        '</div></details>'
-        f'<div class="spread"><small><a href="{e(item["source_url"])}" target="_blank" rel="noreferrer noopener">원문 ↗</a></small>'
-        f'<div><a class="chip" href="{builder_href}">계약서 설계 ↓</a> '
-        f'<a class="chip" href="{prefill}">가설 등록 →</a></div></div></article>'
+        f'<div class="kpi-mini"><div><small>약세 / 기준 / 강세 가치</small><b>{prices}</b></div>'
+        f'<div><small>안전마진</small><b>{row["margin_pct"]:.1f}%</b></div>'
+        f'<div><small>기준 상방 / 약세 하방</small><b>{ratio_text}</b></div></div>'
+        f'<details><summary>가치 산식과 출처</summary>'
+        f'<p>연간 희석 EPS {e(v["eps"])} {e(v["unit"])} × 비교기업 P/E 가정 {multiples}배. '
+        f'회계연도 말 {e(v["fiscal_end"])} · 공시 기준 {e(v["filing_as_of"])} · {chat_page.source_link(v["filing_url"])}</p>'
+        f'<p>배수 근거 기준 {e(v["multiple_as_of"])} · {chat_page.source_link(v["multiple_url"])} · '
+        f'보고서 기준 {e(v["as_of"])} · 유효 기한 {e(v["valid_until"])} · 보고서 <code>{e(v["report"])}</code></p></details>'
+        '<p>권고비중 보류 · 독립적으로 확인한 승률과 손익분포가 필요합니다.</p>'
+    )
+
+
+def _candidate_card(rank, item, is_held, base):
+    held_badge = ' <span class="badge-warn">내 보유 중</span>' if is_held else ""
+    if item.get("trap_shield_ok"):
+        status = "가치·위험 관문 통과"
+    elif item.get("valuation"):
+        status = "가치·위험 관문 미달"
+    else:
+        status = "가치평가 대기"
+    pid = (item.get("valuation") or {}).get("report", "")
+    params = dict(pb_market=item["market"], pb_symbol=item["symbol"], pb_name=item["name"],
+                  pb_arch=item["archetype"], pb_solvency=item.get("solvency_tier", ""),
+                  pb_gov=item["gov_tier"], pb_fscore=str(item["piotroski_3"]), pb_entry=str(item["price"]),
+                  pb_report=pid, pb_horizon=f'{item["catalyst_months"]}개월', pb_catalyst=item["catalyst_12m"],
+                  pb_tstop=item["time_stop"], pb_crowd=item["crowd_fear"], pb_insight=item["moat_essence"],
+                  pb_kill=item["kill_switch"], pb_url=item["source_url"])
+    builder = e(base + "/contrarian?" + urlencode(params) + "#playbook-builder")
+    research = ""
+    if (item.get("trap_shield_ok") and item["floor_price"] < item["price"] < item["target_price"] < item["bull_price"]):
+        href = _research_prefill(base, name=item["name"], symbol=item["symbol"], ccy=item["currency"],
+                                 entry=item["price"], floor=item["floor_price"], target=item["target_price"],
+                                 bull=item["bull_price"], url=item["price_source"], catalyst=item["catalyst_12m"],
+                                 kill_switch=item["kill_switch"], months=item["catalyst_months"])
+        research = f' <a class="chip" href="{href}">가설 등록</a>'
+    return (
+        f'<article class="era-card"><span class="badge-info">#{rank} · {e(item["market"])} · {status}</span>{held_badge}'
+        f'<h3>{e(item["name"])} <small>({e(item["symbol"])} · {e(item["archetype_badge"])})</small></h3>'
+        f'<p>관측가 <b>{_fmt_px(item["price"], item["currency"])}</b> · {_price_evidence(item)}</p>'
+        + _value_panel(item)
+        + f'<p><b>촉매 가설</b> {e(item["catalyst_12m"])}</p>'
+        f'<details><summary>재무 · 거버넌스 · 철회 조건</summary>'
+        f'<p>Piotroski {item["piotroski_3"]}/3 · {e(item["solvency_label"])} · {e(item["gov_tier"])} {e(item["gov_note"])}</p>'
+        f'<p>{e(item["crowd_fear"])} · {e(item["moat_essence"])}</p><p>{e(item["time_stop"])} · {e(item["kill_switch"])}</p>'
+        f'{chat_page.source_link(item["source_url"])}</details><a class="chip" href="{builder}">관찰 계획 작성</a>{research}</article>'
     )
 
 
 def _builder_section(base, csrf, query, saved):
     q = query or {}
-    open_attr = " open" if (q.get("pb_symbol") or q.get("done") == "saved" or not saved) else ""
-    arch_opts = "".join(
-        f'<option value="{e(k)}"{" selected" if q.get("pb_arch") == k else ""}>{e(v["badge"])} ({e(v["horizon"])} · 집중 {e(v["target_weight_range"])})</option>'
-        for k, v in contrarian.ARCHETYPES.items()
-    )
-    def_solv = q.get("pb_solvency", "net_cash")
-    solv_opts = "".join(
-        f'<option value="{e(k)}"{" selected" if def_solv == k else ""}>{e(v["label"])}</option>'
-        for k, v in contrarian.SOLVENCY_TIERS.items()
-    )
-    def_gov = str(q.get("pb_gov", "G1"))
-    gov_opts = "".join(
-        f'<option value="{k}"{" selected" if def_gov == k else ""}>{e(v["label"])}</option>'
-        for k, v in contrarian.GOVERNANCE_TIERS.items()
-    )
-    def_fscore = str(q.get("pb_fscore", "3"))
-    fscore_opts = "".join(
-        f'<option value="{v}"{" selected" if def_fscore == v else ""}>{lbl}</option>'
-        for v, lbl in (
-            ("3", "3/3점 · 수익성·현금·백로그 동시 개선 (Piotroski 기대오차 최고등급)"),
-            ("2", "2/3점 · 마진/수주 과도기 (3개월 1차 숫자 반등 확인 조건)"),
-            ("1", "1/3점 · 턴어라운드 초기 (신규 진입 보류 권장)"),
-        )
-    )
-    mkt_kr_sel = " selected" if q.get("pb_market", "KR") == "KR" else ""
-    mkt_us_sel = " selected" if q.get("pb_market") == "US" else ""
 
-    saved_cards = []
-    for p in saved:
-        ccy = p["currency"]
-        t1, t2, t3 = p["tranches"]
-        solv_key = p.get("solvency", "backlog_float")
-        p3_val = int(p.get("piotroski_3", 2))
-        gtier_p = p.get("gov_tier", "G1")
-        gnote_p = p.get("gov_note", contrarian.GOVERNANCE_AUDIT.get(p["symbol"], ("G1", "5대 비재무 리스크 점검 대상"))[1])
-        solv_lbl = p.get("solvency_label", contrarian.SOLVENCY_TIERS.get(solv_key, contrarian.SOLVENCY_TIERS["backlog_float"])["label"])
-        sz = p.get("sizing") or contrarian.compute_position_sizing(
-            upside_pct=p["upside_pct"],
-            downside_pct=p["downside_pct"],
-            piotroski_3=p3_val,
-            blocked=(solv_key == "distressed_block"),
-        )
-        if solv_key == "distressed_block":
-            status_badge = '<span class="badge-warn">집중 부적격 (시간함정·희석 위험 · 0% 기각)</span>'
-        elif p["passes"]:
-            status_badge = f'<span class="badge-pass">Half-Kelly 2축 적격 · {e(gtier_p)} 통과</span>'
-        else:
-            status_badge = '<span class="badge-warn">기대오차/비대칭 우위 부족 · 추가 할인 대기</span>'
-        grade_lbl = sz.get("grade_label") or f"{sz['recommended_pct']:.0f}%"
-        cat_line = p.get("catalyst_12m", p["variant_insight"])
-        tstop_line = p.get("time_stop", "3M 1차 점검(역주행 즉시 컷) / 6M 본 Time-Stop(무반응 시 전량 교체)")
-        prefill = _research_prefill(
-            base,
-            name=p["name"],
-            symbol=p["symbol"],
-            ccy=ccy,
-            entry=p["entry"],
-            floor=p["floor"],
-            target=p["target"],
-            bull=p["bull"],
-            url=p["url"],
-            catalyst=f"[{p['horizon']} 촉매 · Piotroski {p3_val}/3 · {gtier_p}] {cat_line}",
-            kill_switch=f"[Time-Stop] {tstop_line} / {p['kill_switch']}",
-            months=p.get("horizon_months", 9),
-        )
-        saved_cards.append(
-            f'<article class="investment-report">'
-            f'<div class="spread"><h3>{e(p["name"])} ({e(p["market"])}:{e(p["symbol"])}) · <small>{e(p["archetype_badge"])}</small></h3>'
-            f'{status_badge}</div>'
-            f'<p><b>진입 기준가 {_fmt_px(p["entry"], ccy)}</b> · 하방 바닥 <b>{_fmt_px(p["floor"], ccy)}</b>(-{p["downside_pct"]:.1f}%) · '
-            f'<b>12개월 내 목표가 {_fmt_px(p["target"], ccy)}</b>(+{p["upside_pct"]:.1f}%) → '
-            f'<b>비대칭 배수 {p["asymmetry"]:.2f}배</b> · 안전마진 <b>{p["margin_pct"]:.1f}%</b> · 승부 기한 <b>{e(p["horizon"])}</b> · <b>Piotroski {p3_val}/3</b><br>'
-            f'<span class="badge-pass">권장 비중: <b>{e(grade_lbl)}</b></span> '
-            f'<small>(Half-Kelly {sz.get("kelly_half_pct", 0):.1f}% · 상한 {sz.get("cap_pct", 50):.0f}% · 재무생존: {e(solv_lbl)})</small></p>'
-            f'<p><b>내림차순 3단 집중매집표:</b> 1차 진입(35%) <b>{_fmt_px(t1, ccy)}</b> &gt; 2차 군중투매(40%) <b>{_fmt_px(t2, ccy)}</b> &gt; 3차 바닥완성(25%) <b>{_fmt_px(t3, ccy)}</b></p>'
-            f'<p><b>★ 12개월 내 확정 촉매:</b> {e(cat_line)}<br>'
-            f'<b>5대 비재무 리스크([{e(gtier_p)}]):</b> {e(gnote_p)}<br>'
-            f'<b>시간손절(Time-Stop):</b> {e(tstop_line)}<br>'
-            f'<b>대중의 오해:</b> {e(p["crowd_view"])} / <b>독점 인사이트:</b> {e(p["variant_insight"])}<br>'
-            f'<b>본질 훼손 철회 조건(Kill-Switch):</b> {e(p["kill_switch"])}</p>'
-            f'<div class="spread"><small>설계 시각 {e(p["created"][:16].replace("T", " "))} · {chat_page.source_link(p["url"])}</small>'
-            f'<a class="chip" href="{prefill}">이 1년 승부안 그대로 가설 연구장(/research) 등록 →</a></div></article>'
-        )
+    def inp(label, name, key, default="", attrs="required"):
+        return f'<label>{label}<input name="{name}" {attrs} value="{e(q.get(key, default))}"></label>'
 
+    def select(label, name, key, options, default):
+        selected = q.get(key, default)
+        choices = "".join(f'<option value="{e(k)}"{" selected" if k == selected else ""}>{e(v)}</option>' for k, v in options)
+        return f'<label>{label}<select name="{name}">{choices}</select></label>'
+
+    fields = [
+        select("시장", "market", "pb_market", (("KR", "국내"), ("US", "미국")), "KR"),
+        inp("종목코드", "symbol", "pb_symbol"), inp("종목명", "name", "pb_name"),
+        select("유형", "archetype", "pb_arch", ((k, v["badge"]) for k, v in contrarian.ARCHETYPES.items()), ""),
+        select("재무 등급", "solvency", "pb_solvency", ((k, v["label"]) for k, v in contrarian.SOLVENCY_TIERS.items()), "net_cash"),
+        select("거버넌스", "gov_tier", "pb_gov", ((k, k) for k in contrarian.GOVERNANCE_TIERS), "G1"),
+        select("Piotroski", "piotroski_3", "pb_fscore", ((str(k), f"{k}/3") for k in range(1, 4)), "2"),
+        inp("진입 기준가", "entry", "pb_entry", attrs='type="number" step="any" min="0" required'),
+        inp("주식 가치평가 보고서 ID (선택)", "valuation_report", "pb_report", attrs='maxlength="64"'),
+        inp("검토 기한", "horizon", "pb_horizon", "6~12개월"),
+        inp("촉매·일정", "catalyst_12m", "pb_catalyst"), inp("시간 경과에 따른 재검토 조건", "time_stop", "pb_tstop"),
+        inp("시장 시각", "crowd_view", "pb_crowd"), inp("가치 가설", "variant_insight", "pb_insight"),
+        inp("철회 조건", "kill_switch", "pb_kill"), inp("공개 근거 URL", "url", "pb_url", attrs='type="url" required'),
+    ]
+    cards = []
+    for row in saved:
+        status = "저장 당시 가치·재무 관문 통과" if row.get("passes") else "관찰 계획"
+        cards.append(
+            f'<article class="investment-report"><h3>{e(row["name"])} ({e(row["market"])}:{e(row["symbol"])})</h3>'
+            f'<p>{status} · 계획 기준가 {_fmt_px(row.get("entry"), row["currency"])} · Piotroski {row.get("piotroski_3", "—")}/3</p>'
+            + _value_panel(row) + f'<p>{e(row.get("catalyst_12m", ""))} · {e(row.get("kill_switch", ""))}</p></article>'
+        )
     return (
-        f'<section id="playbook-builder"><h2>4. Half-Kelly 2축 압축(≤50%) · 12개월 승부 계약서 설계기</h2>'
-        '<p><b>13개월 초과 장기보유·5% 분산·단일 50% 초과 과베팅은 코드에서 모두 차단됩니다.</b> '
-        'Piotroski 기대오차(2점 이상)와 12개월 확정 촉매, 그리고 <b>3개월 1차 숫자 점검 + 6개월 본 Time-Stop</b>이 결합된 최선호 2종목(각 ≤50%)만 설계하세요.</p>'
-        f'<details{open_attr}><summary>1년 내 승부 · Half-Kelly 2축 압축 계약서 작성·검증하기</summary>'
-        f'<form class="research-form" method="post" action="{e(base)}/desk/manager/contrarian-plan">'
-        f'<input type="hidden" name="csrf" value="{e(csrf)}">'
-        f'<label>시장<select name="market"><option value="KR"{mkt_kr_sel}>한국 (KRW)</option><option value="US"{mkt_us_sel}>미국 (USD)</option></select></label>'
-        f'<label>종목코드·티커 (미개화·1년 촉매 후보)<input name="symbol" required maxlength="12" value="{e(q.get("pb_symbol", ""))}" placeholder="예: 058470, 240810, ONTO, MOH"></label>'
-        f'<label>종목명<input name="name" required maxlength="80" value="{e(q.get("pb_name", ""))}" placeholder="예: 리노공업, 원익IPS, Onto Innovation"></label>'
-        f'<label>적용할 1년 승부 대가 아키타입 (6종)<select name="archetype">{arch_opts}</select></label>'
-        f'<label>무차입 Half-Kelly 재무생존 등급<select name="solvency">{solv_opts}</select></label>'
-        f'<label>5대 비재무 리스크(오너·승계·정부·산업·글로벌)<select name="gov_tier">{gov_opts}</select></label>'
-        f'<label>Piotroski 기대오차 관문 (가치함정 57% 차단)<select name="piotroski_3">{fscore_opts}</select></label>'
-        f'<label>현재 진입 기준가격<input name="entry" type="number" min="0" step="any" required value="{e(q.get("pb_entry", ""))}"></label>'
-        f'<label>하방 콘크리트 바닥가 (순현금·청산가치·수주 근거)<input name="floor" type="number" min="0" step="any" required value="{e(q.get("pb_floor", ""))}"></label>'
-        f'<label>12개월 이내 복원 목표가치<input name="target" type="number" min="0" step="any" required value="{e(q.get("pb_target", ""))}"></label>'
-        f'<label>내 인사이트 적중 확신도 (%, 기본 60%)<input name="win_prob" type="number" min="25" max="85" step="any" value="{e(q.get("pb_prob", "60"))}"></label>'
-        f'<label>목표 승부 기한 (최대 12개월 이내만 허용 · 13개월↑ 입력 차단)<input name="horizon" required maxlength="40" value="{e(q.get("pb_horizon", "6~12개월"))}" placeholder="예: 6~9개월, 6~12개월"></label>'
-        f'<label>★ [필수] 향후 12개월 내 주가를 깨울 확정 촉매·일정 (Dated Catalyst)<textarea name="catalyst_12m" rows="2" required maxlength="320" placeholder="예: 4Q 이연물량 인식 / 부산 EDC 신공장 가동">{e(q.get("pb_catalyst", ""))}</textarea></label>'
-        f'<label>★ [필수] 2단계 시간손절 (3M 숫자 점검 + 6M 본 Time-Stop)<input name="time_stop" required maxlength="260" value="{e(q.get("pb_tstop", "3M 1차 점검: 영업익·수주 방향 역주행 시 조기 철수 / 6M 본 Time-Stop: 미확인 시 본전이어도 전량 교체"))}"></label>'
-        f'<label>① 지금 대중이 착각하거나 공포에 빠진 이유<textarea name="crowd_view" rows="2" required maxlength="300" placeholder="예: 일회성 재고조정·합병비용을 구조적 쇠퇴로 오인해 반토막 투매">{e(q.get("pb_crowd", ""))}</textarea></label>'
-        f'<label>② 대중이 놓친 독점 본질·병목 구조<textarea name="variant_insight" rows="2" required maxlength="400" placeholder="예: 영업이익률 50% 소모품 반복 매출 해자 및 무차입 순현금">{e(q.get("pb_insight", ""))}</textarea></label>'
-        f'<label>③ 즉시 0%로 철수할 본질 훼손 조건 (Kill-Switch)<textarea name="kill_switch" rows="2" required maxlength="300" placeholder="예: 인허가 거절, 핵심 수주 해지, 주주배정 유상증자">{e(q.get("pb_kill", ""))}</textarea></label>'
-        f'<label>검증 원문 URL (DART·SEC·IR·가격 출처 HTTPS)<input name="url" type="url" required value="{e(q.get("pb_url", ""))}" placeholder="https://dart.fss.or.kr/..."></label>'
-        '<button>12개월 이내 초집중 전략 검증 및 저장</button></form></details>'
-        '<div id="my-playbooks">'
-        + ("".join(saved_cards) if saved_cards else "<p><small>아직 저장한 12개월 승부 초집중 전략이 없습니다. 위 후보 카드를 불러오거나 직접 작성해 보세요.</small></p>")
-        + "</div></section>"
+        '<section id="playbook-builder"><details open><summary>관찰 계획 작성</summary>'
+        '<p>보고서 ID를 비워두면 최근 종목별 주식 보고서의 공시와 비교배수를 검사합니다. 자료가 부족하면 관찰 계획으로 저장합니다.</p>'
+        f'<form method="post" action="{e(base)}/desk/manager/contrarian-plan">'
+        f'<input type="hidden" name="csrf" value="{e(csrf)}">' + "".join(fields) + '<button>관찰 계획 저장</button></form></details>'
+        + '<div id="my-playbooks">' + ("".join(cards) or "<p>저장한 계획이 없습니다.</p>") + "</div></section>"
     )
 
 
@@ -450,35 +291,19 @@ def render(directory, package, base, csrf, query, css):
     out = [
         '<!doctype html><html lang="ko"><head><meta charset="utf-8">'
         '<meta name="viewport" content="width=device-width,initial-scale=1">'
-        f"<title>역발상 · Half-Kelly 2축 압축 12개월 촉매 전략실 · Whale Tracking</title><style>{css}</style></head><body>"
-        "<header><div><strong>Whale Tracking</strong><small>로컬 투자 관리 · 12개월 확정촉매 &amp; Half-Kelly 2축 압축(25~50%) 승부실</small></div></header>",
-        chat_page.navigation(base, "contrarian"),
-        '<main class="desk-main">',
-        '<div class="spread"><div><h1>역발상 · 12개월 촉매 미개화 발굴 &amp; Half-Kelly 2종목 압축 전략실</h1>'
-        "<p><b>5~10년 존버, 5%~8% 백화점 분산, 그리고 Full Kelly(75%) 단일 몰빵을 모두 거부합니다.</b> "
-        "Piotroski 기대오차(가치함정 57% 차단)와 5년 바닥권(≤3.6배)이 검증된 <b>서로 다른 12개월 확정 촉매 2종목에 Half-Kelly 각 25%~50%를 압축 배팅</b>하고 3M/6M Time-Stop으로 회전합니다.</p></div>"
+        f"<title>역발상 · 공시 기반 가치평가 · Whale Tracking</title><style>{css}</style></head><body>"
+        "<header><div><strong>Whale Tracking</strong><small>로컬 투자 관리</small></div></header>",
+        chat_page.navigation(base, "contrarian"), '<main class="desk-main">',
+        '<div class="spread"><div><h1>역발상 · 공시 기반 가치평가</h1>'
+        '<p>12개월 내 촉매와 공시 기반 시나리오를 검토합니다. 안전마진은 기준가치 대비 관측가 할인율입니다.</p></div>',
         f'<form method="post" action="{e(base)}/desk/manager/contrarian-run">'
         f'<input type="hidden" name="csrf" value="{e(csrf)}">'
         "<button>12개월 촉매 · 미개화 괴리 스캔</button></form></div>",
     ]
     if done == "refreshed" and doc.get("status") == "complete":
-        out.append('<p role="status" class="badge-pass">Half-Kelly(25~50%) · Piotroski 기대오차 · ≤12개월 촉매 불변식 검증을 통과한 후보군을 갱신했습니다.</p>')
+        out.append('<p role="status">후보 가격과 가치평가 근거를 갱신했습니다.</p>')
     elif done == "saved":
-        out.append('<p role="status" class="badge-pass">12개월 승부 · Half-Kelly 2축 압축 계약서를 검증·저장했습니다.</p>')
-
-    out.append(
-        visuals.flow_svg("Half-Kelly 2축 압축 & 2단계 Time-Stop 핵심 프로토콜", [
-            ("1관문", "미개화·비버블", "5Y≤3.6x · 버블/칼날 0% 차단", "#b93829"),
-            ("2관문", "Piotroski 3/3", "3Q 실적·OPM + G0/G1 거버넌스", "#2b5b84"),
-            ("3배분", "Half-Kelly 25~50%", "5~8% 분산·Full Kelly(75%) 금지", "#0b5d46"),
-            ("4규율", "3M/6M Time-Stop", "3M 숫자 점검 + 6M 무반응 전량 교체", "#6c3fb5"),
-        ])
-        + '<div class="rebalance-bar"><small><b>핵심 철칙:</b> 3M 숫자 점검 + 6M 본 Time-Stop · Piotroski 3점 &amp; 미개화 배제 · '
-        'Half-Kelly 2종목 압축(25%~50%) — 상세 12편 논문·CoT 감사 표는 아래 아코디언에서 확인하세요.</small></div>'
-    )
-
-    out.append(_archetype_section())
-    out.append(_validation_section())
+        out.append('<p role="status">관찰 계획을 저장했습니다.</p>')
 
     # Section 3: 12-Month Catalyst Uncrowded Radar
     out.append('<section id="contrarian-radar"><h2>3. 실시간 ‘3~12개월 내 촉매 임박’ 미개화 발굴 레이더</h2>')
@@ -515,29 +340,13 @@ def render(directory, package, base, csrf, query, css):
             '<code>python3 -m private_accounts contrarian --refresh</code>를 실행하세요.</div>'
         )
     else:
-        pts = []
-        top_bars = []
-        for c in all_cands:
-            wt = float((c.get("sizing") or {}).get("recommended_pct") or 0.0)
-            st = "pass" if c.get("trap_shield_ok") else ("wait" if c.get("overheated") or int(c.get("piotroski_3", 2)) == 2 else "drop")
-            pts.append((c["symbol"], float(c.get("downside_pct", 13.0)), float(c.get("upside_pct", 55.0)), wt, st))
-            if wt > 0:
-                top_bars.append((f'{c["name"]} ({c["symbol"]})', wt, "#0b5d46" if st == "pass" else "#c26a1b", c.get("gov_tier", "G1")))
-        top_bars.sort(key=lambda r: -r[1])
-        fig_html = (
-            '<div class="figure-grid">'
-            + visuals.scatter_svg("역발상 20종목 하방 손실폭 vs 1년 상승여력 4분면", "하방 손실폭 (%)", "1년 상승여력 (%)", pts)
-            + visuals.hbar_svg("Half-Kelly 적격·심사 상위 종목 권장 비중(%)", top_bars[:6] or [("적격 대기", 0.0, "#8a999d", "0%")], unit="%", limit=50.0, limit_label="단일 상한 50%")
-            + "</div>"
-        )
         out.append(
             '<div class="kpi-strip">'
             f'<div class="kpi-box info"><small>최근 스캔 시각</small><strong>{e(doc.get("updated", "")[:16].replace("T", " "))}</strong></div>'
-            f'<div class="kpi-box pass"><small>12개월 내 초집중 적격</small><strong>{pass_count}종목</strong></div>'
+            f'<div class="kpi-box pass"><small>가치·위험 관문 통과</small><strong>{pass_count}종목</strong></div>'
             f'<div class="kpi-box pass"><small>6개월 이내 임박 촉매</small><strong>{fast_6m_count}종목</strong></div>'
             f'<div class="kpi-box warn"><small>저장된 내 1년 승부안</small><strong>{len(saved_plans)}건</strong></div>'
             '</div>'
-            + fig_html
             + '<div class="era-grid">'
         )
         for idx, item in enumerate(filtered, 1):
@@ -548,5 +357,6 @@ def render(directory, package, base, csrf, query, css):
     out.append("</section>")
 
     out.append(_builder_section(base, csrf, query, saved_plans))
+    out.append('<details><summary>전략 연구와 과거 사례</summary>' + _archetype_section() + _validation_section() + '</details>')
     out.append("</main></body></html>")
     return "".join(out).encode()

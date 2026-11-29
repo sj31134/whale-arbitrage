@@ -3,10 +3,12 @@ from pathlib import Path
 import json
 import math
 import re
+from decimal import Decimal
+from zoneinfo import ZoneInfo
 from urllib.parse import unquote, urlencode, urlsplit
 
 from agents import intelligence as intel
-from private_accounts import crash_risk, crash_risk_page, live_valuation, store
+from private_accounts import crash_risk, crash_risk_page, live_valuation, price_history, store
 
 
 NOW = datetime(2026, 11, 29, 11, 30, tzinfo=intel.KST)
@@ -29,7 +31,13 @@ def _fx(pkg, when):
                    ("fx", "USD/KRW", "KRW", "", "", "1300", when.isoformat(), "", "", "fx", 1, when.isoformat()))
 
 
-def test_crash_risk_correlation_and_privacy_isolation(tmp_path):
+def _bar(package, inst, day, price, seen):
+    with live_valuation.connection(package, write=True) as db:
+        price_history.install(db)
+        price_history.persist(db, inst, "https://example.org/daily", [(day, *([str(price)] * 4))], seen.isoformat())
+
+
+def test_crash_risk_correlation_and_privacy_isolation(tmp_path, monkeypatch):
     pkg = tmp_path.resolve() / "project"
     directory = tmp_path.resolve() / "vault"
     pkg.mkdir()
@@ -38,9 +46,15 @@ def test_crash_risk_correlation_and_privacy_isolation(tmp_path):
     # Local portfolio overloaded in AI/Semis + Tier 3 RWA + 0% cash
     with store.database(directory, True) as db:
         store.save(db, "kis", "main", now.isoformat(), [("NVDA", "USD", "10", "150"), ("005930", "KRW", "5", "180000"), ("USD", "USD", "1", "1"), ("KRW", "KRW", "1", "1")])
-        store.save(db, "binance", "main", now.isoformat(), [("NVDAX", "USD", "10", "150"), ("USD", "USD", "1", "1")])
+        store.save(db, "binance", "main", now.isoformat(), [("NVDAB", "USD", "10", "150"), ("USD", "USD", "1", "1")])
 
     _fx(pkg, now)
+    _bar(pkg, ("KRX", "005930", "KRW"), "2026-11-27", 36000, now)
+    _bar(pkg, ("NASDAQ", "NVDA", "USD"), "2026-11-27", 15, now)
+    _bar(pkg, ("BINANCE_B", "NVDAB", "USDT"), "2026-11-28", 15, now)
+    with live_valuation.connection(pkg, write=True) as db:
+        db.execute("INSERT INTO quote VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                   ("fx", "USDT/USD", "USD", "", "", "1", now.isoformat(), "", "", "usdt_usd", 1, now.isoformat()))
     doc = crash_risk.refresh(pkg, directory, fetcher=_fake_macro_yahoo, now=now)
     assert doc["exposures"]["ai_semi_pct"] > 45.0
     assert doc["exposures"]["cash_pct"] < 35
@@ -50,8 +64,11 @@ def test_crash_risk_correlation_and_privacy_isolation(tmp_path):
     assert doc["risks"][0]["score"] >= doc["risks"][-1]["score"]
     assert doc["limits"]["ai_cap"] == "초과" and doc["limits"]["cash_floor"] == "미달"
     assert doc["worst_combo_dd"] < 0.0
+    limits_at_review = crash_risk.cash_limits(directory, pkg, now=now)
+    monkeypatch.setattr(crash_risk, "cash_limits", lambda *_: limits_at_review)
     assert crash_risk_page.render(directory, pkg, "/sample", "fixture", {}, "").count(b"<svg") >= 4
     assert len(doc["heatmap"]["matrix"]) == 6
+    assert doc["heatmap"]["observed_only"] and all(r["corr_basis"] == "모형 추정" for r in doc["risks"])
 
     # Verify zero private balance amounts or alias strings persisted in public radar json
     saved_text = (pkg / ".local" / crash_risk.FILE).read_text()
@@ -104,6 +121,7 @@ def test_missing_stale_and_legacy_sources_never_produce_current_limits(tmp_path)
     pending = crash_risk.refresh(pkg, directory.resolve(), fetcher=offline, now=NOW)
     assert pending["limits"]["ai_cap"] == pending["limits"]["cash_floor"] == "미확인"
     assert not pending["risks"]
+    assert all(value is None for row in pending["heatmap"]["matrix"] for value in row)
     assert all(row["cur"] is None and row["as_of"] is None for row in pending["macro_stats"])
     _fx(pkg, NOW - timedelta(days=10))
     assert crash_risk.refresh(pkg, directory.resolve(), fetcher=offline, now=NOW)["exposures"] is None
@@ -123,11 +141,15 @@ def test_unrounded_limits_and_unclassified_factor_bounds(tmp_path):
         with store.database(directory.resolve(), True) as db:
             store.save(db, "kis", "fixture", stamp.isoformat(), rows)
         return crash_risk.refresh(pkg, directory.resolve(), fetcher=_fake_macro_yahoo, now=stamp)["limits"]
+    for symbol in ("005930", "OTHER", "NONAI"):
+        _bar(pkg, ("KRX", symbol, "KRW"), "2026-11-27", 1, NOW)
+    pid = intel.position_id("kis", "fixture", "NONAI", "KRW")
+    intel.update_json(pkg, intel.NOTES, {}, lambda _: {"tags": {pid: ["factor:non_ai_semi"]}})
     def row(sym, v):
-        return (sym, "KRW", "1", str(v))
-    exact = check(0, [row("SOXX", 45), row("KRW", 35), row("USDC", 20)])
+        return (sym, "KRW", str(v), str(v))
+    exact = check(0, [row("005930", 45), row("KRW", 35), row("NONAI", 20)])
     assert exact["ai_cap"] == exact["cash_floor"] == "충족"
-    over = check(1, [row("SOXX", "45.01"), row("KRW", "34.99"), row("USDC", 20)])
+    over = check(1, [row("005930", "45.01"), row("KRW", "34.99"), row("NONAI", 20)])
     assert (over["ai_cap"], over["cash_floor"]) == ("초과", "미달")
     ambiguous = check(2, [row("OTHER", 66), row("KRW", 34)])
     assert (ambiguous["ai_cap"], ambiguous["cash_floor"]) == ("미확인", "미달")
@@ -159,3 +181,126 @@ def test_explicit_zero_cash_evidence_in_workbook_is_dated_and_currency_specific(
     assert not crash_risk._cash_coverage([account], path, NOW + timedelta(days=5))
     by_account[("kis", "fixture")]["rows"] = [("USD", "USD", "0", "0")]
     assert not crash_risk._cash_coverage([account], path, NOW)
+
+
+def _quote(venue, symbol, currency, at, session, *, price="200", seen=None):
+    feed = "KOSPI" if venue == "KRX" else venue
+    return dict(venue=venue, symbol=symbol, currency=currency, feed=feed, page=1,
+                price=price, at=at.isoformat(), seen=(seen or at).isoformat(), session=session)
+
+
+def test_intraday_quote_and_cash_require_separate_closing_evidence(tmp_path):
+    pkg, vault = tmp_path / "project", (tmp_path / "vault").resolve()
+    pkg.mkdir()
+    opens = datetime(2026, 11, 30, 9, 5, tzinfo=intel.KST)
+    close = opens.replace(hour=15, minute=30)
+    review = opens.replace(hour=16, minute=40)
+    instrument = ("KRX", "005930", "KRW")
+    stock = dict(symbol="005930", instrument=instrument, currency="KRW", qty="2", value="1")
+    cash = dict(symbol="KRW", currency="KRW", qty="600", value="600")
+    account = dict(provider="kis", account="fixture", source="workbook", as_of=opens.isoformat(), marks=[stock, cash])
+    def check(now, row):
+        qb = live_valuation.QuoteBook([row])
+        return crash_risk.cash_limits(vault, pkg, [account], qb, now)
+
+    morning = _quote(*instrument, opens, "OPEN")
+    early = check(opens + timedelta(minutes=1), morning)
+    assert early["mode"] == "장중 추정" and early["cash_floor"] == "충족"
+    assert early["total_krw"] == Decimal("1000") and early["cash_krw"] == Decimal("600")
+    assert early["price_dates"]["KR"] == [opens.isoformat()] * 2
+
+    late = check(review, morning)
+    assert late["mode"] == "확인 대기" and late["total_krw"] is None
+    assert any("종가" in r for r in late["reasons"]) and any("예수금" in r for r in late["reasons"])
+    closing = _quote(*instrument, close, "CLOSE", price="210")
+    cash_missing = check(review, closing)
+    assert cash_missing["cash_floor"] == "미확인" and len(cash_missing["reasons"]) == 1
+    account["as_of"] = review.isoformat()
+    verified = check(review, closing)
+    assert verified["mode"] == "마감 확정" and not verified["reasons"]
+    assert verified["total_krw"] == Decimal("1020")
+    assert verified["account_totals"][("kis", "fixture", "KRW")]["cash"] == Decimal("600")
+    assert verified["market_days"] == {"US": "2026-11-27", "KR": "2026-11-30"}
+    for invalid in (_quote(*instrument, close - timedelta(minutes=1), "CLOSE"),
+                    _quote(*instrument, close, "OPEN"), _quote(*instrument, close, "CLOSE", seen=opens),
+                    _quote(*instrument, close - timedelta(days=3), "CLOSE"),
+                    _quote(*instrument, close, "CLOSE", seen=review + timedelta(seconds=1))):
+        assert check(review, invalid)["cash_floor"] == "미확인"
+
+    _bar(pkg, instrument, "2026-11-30", 300, opens)
+    assert check(review, morning)["mode"] == "확인 대기"
+    _bar(pkg, instrument, "2026-11-30", 210, review)
+    assert check(review, morning)["mode"] == "마감 확정"
+
+
+def test_short_us_session_fx_and_venue_are_independently_verified(tmp_path):
+    pkg, vault = tmp_path / "project", (tmp_path / "vault").resolve()
+    pkg.mkdir()
+    zone = ZoneInfo("America/New_York")
+    close = datetime(2026, 11, 27, 13, tzinfo=zone)
+    now = close + timedelta(hours=4)
+    instrument = ("NASDAQ", "NVDA", "USD")
+    account = dict(provider="kis", account="fixture", source="snapshot", as_of=now.isoformat(), marks=[
+        dict(symbol="NVDA", instrument=instrument, currency="USD", qty="1", value="0"),
+        dict(symbol="USD", currency="USD", qty="300", value="300")])
+    fx = dict(venue="fx", symbol="USD/KRW", currency="KRW", at=close.isoformat(), seen=now.isoformat(),
+              price="1300", feed="fx", page=1)
+    def check(quote, fx_row):
+        return crash_risk.cash_limits(vault, pkg, [account], live_valuation.QuoteBook([quote, fx_row]), now)
+    regular = _quote(*instrument, close, "CLOSE")
+    complete = check(regular, fx)
+    assert complete["mode"] == "마감 확정" and complete["fx_at"] == fx["at"]
+    assert check(_quote(*instrument, close.replace(hour=16), "CLOSE"), fx)["total_krw"] is None
+    assert check(dict(regular, venue="NYSE"), fx)["cash_floor"] == "미확인"
+    stale_fx = dict(fx, at=(close - timedelta(days=5)).isoformat())
+    assert any("환율" in reason for reason in check(regular, stale_fx)["reasons"])
+    assert check(regular, dict(fx, seen=(close - timedelta(seconds=1)).isoformat()))["total_krw"] is None
+    assert complete["cash_krw"] == Decimal("390000")
+
+
+def test_explicit_snapshot_zero_and_holiday_cutoff_are_preserved(tmp_path):
+    pkg, vault = tmp_path / "project", (tmp_path / "vault").resolve()
+    pkg.mkdir()
+    previous = datetime(2026, 11, 25, 16, tzinfo=ZoneInfo("America/New_York"))
+    review = previous + timedelta(days=1, hours=1)
+    with store.database(vault, True) as db:
+        store.save(db, "kis", "fixture", review.isoformat(),
+                   [("NVDA", "USD", "1", "20"), ("USD", "USD", "0", "0")])
+    _bar(pkg, ("NASDAQ", "NVDA", "USD"), "2026-11-25", 20, review)
+    _fx(pkg, review)
+    days = {"KR": "2026-11-26", "US": "2026-11-25"}
+    assert crash_risk.cash_limits(vault, pkg, now=review)["cash_floor"] == "미확인"
+    checked = crash_risk.cash_limits(vault, pkg, now=review, completed_days=days)
+    assert checked["cash_floor"] == "미달" and checked["cash_krw"] == 0
+    assert checked["market_days"] == days and checked["mode"] == "마감 확정"
+
+
+
+def test_stablecoin_denominator_needs_both_rates_and_separate_fiat_evidence(tmp_path):
+    pkg, vault = tmp_path / "project", (tmp_path / "vault").resolve()
+    pkg.mkdir()
+    ccy = dict(symbol="USDT", currency="USDT", qty="100", value="100")
+    usd = dict(symbol="USD", currency="USD", qty="10", value="10")
+    account = dict(provider="binance", account="fixture", source="snapshot", as_of=NOW.isoformat(), marks=[ccy, usd])
+    fx = dict(venue="fx", symbol="USD/KRW", currency="KRW", at=NOW.isoformat(), seen=NOW.isoformat(), price="1000")
+    usdt = dict(fx, symbol="USDT/USD", currency="USD", price="0.90")
+    def check(rows):
+        return crash_risk.cash_limits(vault, pkg, [account], live_valuation.QuoteBook(rows), NOW)
+
+    result = check([fx, usdt])
+    assert result["cash_krw"] == 10000 and result["total_krw"] == 100000
+    assert result["currency_totals"]["USDT"]["cash"] == 0
+    assert result["cash_floor"] == "미달" and result["usdt_at"] == usdt["at"]
+    assert check([fx])["cash_floor"] == "미확인"
+    absent = check([])
+    assert any("원/달러" in r for r in absent["reasons"]) and any("USDT/USD" in r for r in absent["reasons"])
+    account["marks"] = [ccy]
+    assert check([fx, usdt])["cash_floor"] == "미확인"
+
+
+def test_unobservable_correlation_has_no_numeric_fallback():
+    series = [(str(i), 100) for i in range(40)]
+    assert crash_risk._corr(series, series) is None
+    assert crash_risk._corr(series, series[:10]) is None
+    svg = crash_risk_page.visuals.heatmap_svg("공개 종가", ["A"], ["B"], [[None]])
+    assert "미확인" in svg and "+0.00" not in svg

@@ -43,10 +43,11 @@ def local_watch(package, accounts):
     return dict(state="검증 일봉 기준 · 미연결 상품 제외", rows=sorted(records, key=lambda r: (r["venue"], r["symbol"])))
 
 
-def replay(bars, venue, rule, scale=1, window=126):
+def replay(bars, venue, rule, scale=1, window=126, *, detail=False, initially_held=False):
     start = len(bars) - window
-    if start < 60 or window < 1:
-        raise ValueError("60거래일 준비 자료와 평가 기간이 필요합니다.")
+    warmup = 61 if initially_held else 60
+    if start < warmup or window < 1:
+        raise ValueError(f"{warmup}거래일 준비 자료와 평가 기간이 필요합니다.")
     closes = [float(b["close"]) for b in bars]
     fee = quant.costs(venue)
     shares, cash = 0.0, 1.0
@@ -54,13 +55,26 @@ def replay(bars, venue, rule, scale=1, window=126):
     peak = 1.0
     drawdown = 0.0
     signals = []
+    trades = []
+    pending_since = None
     curve = []
+    if initially_held:
+        # Both alternatives own one unit of wealth at the first open. Its original entry cost is sunk.
+        shares, cash = 1.0 / float(bars[start]["open"]), 0.0
+        if rule == "trend" and risk_at(closes, start - 1):
+            desired = False
+            pending_since = start - 1
+            signals.append(pending_since)
     for t in range(start, len(bars)):
         opening = float(bars[t]["open"])
         if desired and not shares:
             shares, cash = cash / (opening * (1 + fee.side(False, scale))), 0.0
+            if detail:
+                trades.append((pending_since, t, "매수"))
         elif not desired and shares:
             cash, shares = shares * opening * (1 - fee.side(True, scale)), 0.0
+            if detail:
+                trades.append((pending_since, t, "매도"))
         nav = cash + shares * closes[t]
         peak = max(peak, nav)
         drawdown = min(drawdown, nav / peak - 1)
@@ -68,18 +82,24 @@ def replay(bars, venue, rule, scale=1, window=126):
         if rule == "first":
             if desired and closes[t] < closes[t - 1]:
                 desired = False
+                pending_since = t
         elif rule == "trend":
             if desired:
                 if risk_at(closes, t):
                     desired = False
                     signals.append(t)
+                    pending_since = t
             elif all(closes[j] > mean(closes[j-19:j+1]) for j in (t-1, t)):
                 desired = True
+                pending_since = t
         elif rule != "hold":
             raise ValueError("알 수 없는 규칙")
     matured = [t for t in signals if t + 20 < len(closes)]
     hits = sum(min(closes[t+1:t+21]) <= 0.9 * closes[t] for t in matured)
-    return dict(net=curve[-1]-1, drawdown=drawdown, signals=len(signals), matured=len(matured), hits=hits)
+    result = dict(net=curve[-1]-1, drawdown=drawdown, signals=len(signals), matured=len(matured), hits=hits)
+    if detail:
+        result.update(trades=trades, signal_days=[bars[t]["day"] for t in signals])
+    return result
 
 
 def study(package):

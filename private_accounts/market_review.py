@@ -129,9 +129,15 @@ def overnight_close(now):
     return datetime.combine(day, time(13 if day.isoformat() in US_EARLY_CLOSE else 16), scan.ZONE["US"])
 
 
-def overnight_watch(package, now):
+def overnight_watch(package, now, *, completed_day=None):
     """Same-session US closes available by the review time. No portfolio input."""
-    close = overnight_close(now)
+    if completed_day is None:
+        close = overnight_close(now)
+    else:
+        day = date_key(completed_day)
+        close = datetime.combine(day, time(13 if completed_day in US_EARLY_CLOSE else 16), scan.ZONE["US"])
+        if day.weekday() >= 5 or close > now:
+            raise ValueError("미국 완료 거래일과 마감 시각을 확인하세요.")
     target = close.date().isoformat()
     feeds = intel.private_json(package, FILE, {}).get("feeds", {})
     cases = intel.private_json(package, CASES, {})

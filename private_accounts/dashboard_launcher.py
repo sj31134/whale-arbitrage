@@ -55,7 +55,8 @@ def entry(key, port=None):
 def build_id(package):
     # Use source bytes so Finder can upgrade a running instance after a checkout or an edit.
     files = [*package.glob("*.py"), package / "monitor.css", package / "live.js", package / "launcher.js",
-             *(package.parent / "agents").glob("*.py"), package.parent / "agents/equities/daily_bars.py"]
+             *(package.parent / "agents").glob("*.py"), package.parent / "agents/equities/daily_bars.py",
+             package.parent / "agents/equities/cash_review.py"]
     digest = hashlib.sha256()
     for path in sorted(p for p in files if p.is_file()):
         digest.update(path.name.encode() + b"\x00" + path.read_bytes())

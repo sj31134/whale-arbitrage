@@ -562,6 +562,8 @@ shared,private_accounts/reports.py,,shared
 shared,private_accounts/research_archive.py,,shared
 shared,private_accounts/research_book.py,,shared
 equities,private_accounts/research_quotes.py,,research
+equities,private_accounts/contrarian_value.py,,research
+equities,private_accounts/hold_replay.py,,research
 shared,private_accounts/research_page.py,,shared
 shared,private_accounts/store.py,,shared
 shared,private_accounts/view.py,,shared
@@ -817,6 +819,7 @@ equities,tests/test_discovery.py,,tests
 equities,private_accounts/contrarian.py,,research
 equities,private_accounts/contrarian_page.py,,research
 equities,tests/test_contrarian.py,,tests
+equities,tests/test_hold_replay.py,,tests
 equities,private_accounts/tournament.py,,research
 equities,private_accounts/tournament_page.py,,research
 equities,tests/test_tournament.py,,tests

@@ -173,6 +173,7 @@ def server(directory, port=8765, package=None, *, identity_key=None):
             portfolio = self.allowed(parts.path, route + "/portfolio")
             details = self.allowed(parts.path, route + "/accounts")
             journal = self.allowed(parts.path, route + "/research")
+            replay = self.allowed(parts.path, route + "/hold-replay")
             quant = self.allowed(parts.path, route + "/quant")
             strategies = self.allowed(parts.path, route + "/strategies")
             discover = self.allowed(parts.path, route + "/discover")
@@ -180,7 +181,7 @@ def server(directory, port=8765, package=None, *, identity_key=None):
             tournament_rt = self.allowed(parts.path, route + "/tournament")
             risks_rt = self.allowed(parts.path, route + "/risks")
             room = desks.get(parts.path)
-            if not (details or home or portfolio or journal or quant or strategies or discover or contrarian_rt or tournament_rt or risks_rt or (room and self.allowed(parts.path, route + "/desk/" + room))):
+            if not (details or home or portfolio or journal or replay or quant or strategies or discover or contrarian_rt or tournament_rt or risks_rt or (room and self.allowed(parts.path, route + "/desk/" + room))):
                 self.reply(404, ('<!doctype html><html lang="ko"><meta charset="utf-8"><title>대시보드 주소 확인</title>'
                                  '<h1>이 주소로는 대시보드를 열 수 없습니다</h1>'
                                  '<p>Mac의 프로젝트 폴더에서 <code>python3 -m private_accounts dashboard --open</code>을 '
@@ -216,6 +217,9 @@ def server(directory, port=8765, package=None, *, identity_key=None):
                     data = quant_page.render(directory, package, route, query, monitor.CSS)
                 elif journal:
                     data = research_page.render(package, route, csrf, monitor.CSS, query.get("done"), query=query)
+                elif replay:
+                    from . import hold_replay
+                    data = hold_replay.render(package, route, query, monitor.CSS)
                 elif details:
                     data = render(directory, package, route)
                 else:

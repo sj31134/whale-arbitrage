@@ -1,9 +1,4 @@
-"""Public contrarian variant-perception scanner and 12-month catalyst-driven 2-pick concentrated engine.
-Never accepts personal portfolio holdings in public collection.
-Enforces hard empirical & CoT anti-regression invariants:
-  1. Zero single-digit dilution AND zero >50% Full-Kelly single-stock overbetting (Half-Kelly 25% ~ 50% per leg across 2 uncorrelated catalysts, else 0% pass).
-  2. Zero ex-post tenbagger hindsight bias (5-year trough multiple <= 3.6x).
-  3. Zero multi-year 'buy & hope' dead-money traps (target horizon <= 12M + Piotroski Expectation-Error filter + 3M check-in & 6M Time-Stop)."""
+"""Public contrarian screening using dated price history and independent per-share valuation reports."""
 
 from datetime import date, datetime, timedelta
 from decimal import Decimal
@@ -18,15 +13,15 @@ from zoneinfo import ZoneInfo
 
 from agents import intelligence as intel
 from agents.equities import daily_bars
-from . import discovery, live_valuation, price_history
+from . import contrarian_value, discovery, live_valuation, price_history, reports
+
+VALUATION_MODEL = contrarian_value.MODEL
 
 FILE = "contrarian_radar.json"
 PLAYBOOK_FILE = "contrarian_playbooks.json"
 
 EX_TENBAGGER_CEILING = 3.6
 MAX_HORIZON_MONTHS = 12
-MIN_SINGLE_WEIGHT_PCT = 25.0
-MAX_SINGLE_WEIGHT_PCT = 50.0
 
 # Forensic CoT Self-Audit: Why previous agent iterations failed & how code invariants permanently block recurrence
 AGENT_COT_POSTMORTEM = (
@@ -284,41 +279,16 @@ VALIDATION_MATRIX = dict(
 )
 
 SOLVENCY_TIERS = {
-    "net_cash": dict(
-        label="S급 재무요새 · 무차입 순현금·고마진 FCF (Half-Kelly 38~50% 최선호 2축 적격)",
-        cap_pct=50.0,
-        min_pct=38.0,
-        portfolio_guide="Half-Kelly 2종목 압축 중 1축 · 3M 점검 + 6M Time-Stop",
-        ok=True,
-    ),
-    "backlog_float": dict(
-        label="A급 확정수주·현금흐름 · 선수금·영업흑자 건전 (Half-Kelly 32~45% 주력 적격)",
-        cap_pct=45.0,
-        min_pct=32.0,
-        portfolio_guide="Half-Kelly 2~3종목 압축 · 3M 점검 + 6M Time-Stop",
-        ok=True,
-    ),
-    "turnaround_watch": dict(
-        label="B급 턴어라운드 · 12개월 내 흑자/레버리지 촉매 임박 (Half-Kelly 25~35% 적격)",
-        cap_pct=35.0,
-        min_pct=25.0,
-        portfolio_guide="Half-Kelly 3종목 이내 · 3개월 분기 반전 미확인 시 즉시 철수",
-        ok=True,
-    ),
-    "distressed_block": dict(
-        label="집중 부적격 · 유상증자·차환 위험 또는 12개월 내 촉매 부재 (0% 기각)",
-        cap_pct=0.0,
-        min_pct=0.0,
-        portfolio_guide="베팅 기각 (Pass — 시간함정·희석 위험 종목은 1주도 사지 않음)",
-        ok=False,
-    ),
+    "net_cash": dict(label="무차입 순현금 · 고마진 FCF", ok=True),
+    "backlog_float": dict(label="확정 수주 · 선수금 및 영업흑자", ok=True),
+    "turnaround_watch": dict(label="턴어라운드 · 12개월 내 흑자 전환 검토", ok=True),
+    "distressed_block": dict(label="유상증자·차환 위험 또는 촉매 부재", ok=False),
 }
 
-# 5-Axis Non-Financial & Structural Risk Audit (Owner · Succession · Government/DAPA · Sector Peak · Global/Tariff/Debt)
 GOVERNANCE_TIERS = {
-    "G0": dict(label="G0 청정 · 오너·승계·정부 5대 리스크 낮음 (Half-Kelly 상한 50% 유지)", penalty=0.0, cap_pct=50.0),
-    "G1": dict(label="G1 주의 · 단일 거버넌스·규제·부채 유의 (-4점 · 단일 상한 35%)", penalty=4.0, cap_pct=35.0),
-    "G2": dict(label="G2 고위험 · 오너사익/승계장벽·정부규제/파업 중첩 (-10점 · 상한 25% 하드캡)", penalty=10.0, cap_pct=25.0),
+    "G0": dict(label="G0 · 주요 거버넌스 위험 낮음", penalty=0.0),
+    "G1": dict(label="G1 · 거버넌스·규제·부채 유의", penalty=4.0),
+    "G2": dict(label="G2 · 거버넌스·규제 위험 중첩", penalty=10.0),
 }
 
 GOVERNANCE_AUDIT = {
@@ -567,84 +537,17 @@ def parse_horizon_months(horizon_text):
 
 
 def validate_contrarian_invariants(record_or_cand, *, is_playbook=False):
-    """Hard runtime harness enforcing <=12M catalysts, Half-Kelly 2-stock cap (25~50%), and Anti-Hindsight (<=3.6x)."""
+    """Enforce the verified inputs available for a plan or current candidate."""
     h_months = parse_horizon_months(record_or_cand.get("horizon", ""))
     if h_months > MAX_HORIZON_MONTHS:
         raise ValueError("CoT 불변식 위반: 12개월 초과 보유 호흡은 허용되지 않습니다.")
     if not str(record_or_cand.get("catalyst_12m", "")).strip() or not str(record_or_cand.get("time_stop", "")).strip():
         raise ValueError("CoT 불변식 위반: 12개월 내 확정 촉매 일정과 시간손절(Time-Stop) 기준이 누락되었습니다.")
-    sz = record_or_cand.get("sizing", {})
-    rec_w = float(sz.get("recommended_pct", 0.0))
-    if 0.0 < rec_w < MIN_SINGLE_WEIGHT_PCT:
-        raise ValueError(f"CoT 불변식 위반: 한 자릿수·분산 비중({rec_w}%) 오염 감지. 통과 종목은 Half-Kelly 25~50%, 미달은 0% 기각이어야 합니다.")
-    gov_tier = record_or_cand.get("gov_tier")
-    gov_cap = GOVERNANCE_TIERS[gov_tier]["cap_pct"] if gov_tier in GOVERNANCE_TIERS else MAX_SINGLE_WEIGHT_PCT
-    eff_limit = min(MAX_SINGLE_WEIGHT_PCT, gov_cap)
-    if rec_w > eff_limit:
-        raise ValueError(f"Half-Kelly/거버넌스 단일 상한({eff_limit:.0f}%) 초과 비중({rec_w}%) 금지: 5대 비재무 리스크·추정오차 상한을 준수해야 합니다.")
+    if record_or_cand.get("sizing", {}).get("recommended_pct") is not None:
+        raise ValueError("검증된 승률·손익분포가 없는 권고비중은 보류합니다.")
     if not is_playbook and record_or_cand.get("trap_shield_ok"):
         if record_or_cand.get("ex_tenbagger") or float(record_or_cand.get("mult_5y_low", 99.0)) > EX_TENBAGGER_CEILING:
             raise ValueError("CoT 불변식 위반: 기성 급등주(5년 저점 대비 >3.6배)가 통과 목록에 포함되었습니다.")
-
-
-def compute_position_sizing(*, upside_pct, downside_pct, win_prob=0.60, cap_pct=50.0, min_pct=30.0, piotroski_3=3, blocked=False):
-    """Half-Kelly 2-Pick Compression Sizing capped by solvency AND 5-axis governance risk tier (25%~50%, or <=25%/35% for G2/G1)."""
-    eff_cap = min(MAX_SINGLE_WEIGHT_PCT, float(cap_pct))
-    if blocked or eff_cap <= 0 or upside_pct <= 0 or downside_pct <= 0:
-        return dict(
-            kelly_full_pct=0.0,
-            kelly_half_pct=0.0,
-            kelly_quarter_pct=0.0,
-            recommended_pct=0.0,
-            cap_pct=max(0.0, round(eff_cap, 1)),
-            grade_label="0% · 베팅 기각 (촉매·확신·생존 미달 시 5% 정찰도 금지)",
-            portfolio_guide="매수 보류 (Pass)",
-        )
-    p = _clamp(float(win_prob), 0.25, 0.85)
-    q = 1.0 - p
-    b = max(float(upside_pct) / max(float(downside_pct), 1.0), 0.1)
-    full_kelly = max(0.0, (p * b - q) / b) * 100.0
-    half_kelly = full_kelly * 0.5
-    if full_kelly < 18.0:
-        return dict(
-            kelly_full_pct=round(full_kelly, 1),
-            kelly_half_pct=round(half_kelly, 1),
-            kelly_quarter_pct=round(full_kelly * 0.25, 1),
-            recommended_pct=0.0,
-            cap_pct=round(eff_cap, 1),
-            grade_label="0% · 1년 기대 우위 부족 (어중간한 분산 진입 금지)",
-            portfolio_guide="추가 할인 또는 촉매 임박 대기",
-        )
-    eff_min = min(eff_cap, max(MIN_SINGLE_WEIGHT_PCT, float(min_pct)))
-    blend_alpha = 0.55 if int(piotroski_3) >= 3 else 0.25
-    slot_target = _clamp(half_kelly + max(0.0, eff_cap - half_kelly) * blend_alpha, eff_min, eff_cap)
-    rec = round(min(slot_target, eff_cap), 1)
-    if rec >= 43.0:
-        grade = f"최선호 압축(Half-Kelly) · {rec:.0f}% (한·미 2종목 중 1축)"
-        guide = "2종목 압축 배정 (1종목 상한 50%) · 3M 점검 + 6M Time-Stop"
-    elif rec >= 34.0:
-        grade = f"주력 압축(Half-Kelly) · {rec:.0f}% (서로 다른 촉매 2종목)"
-        guide = "2~3종목 압축 배정 · 3M 점검 + 6M Time-Stop"
-    else:
-        grade = f"선발 집중(Half-Kelly) · {rec:.0f}% (2~3종목 이내)"
-        guide = "촉매 확인 전 3개월 점검 연동 · 6M Time-Stop"
-    return dict(
-        kelly_full_pct=round(full_kelly, 1),
-        kelly_half_pct=round(half_kelly, 1),
-        kelly_quarter_pct=round(full_kelly * 0.25, 1),
-        recommended_pct=rec,
-        cap_pct=round(eff_cap, 1),
-        grade_label=grade,
-        portfolio_guide=guide,
-    )
-
-
-def _monotonic_tranches(entry_val, floor_val, rnd):
-    span = max(0.0, float(entry_val) - float(floor_val))
-    t1 = rnd(float(entry_val))
-    t2 = rnd(float(entry_val) - span * 0.45)
-    t3 = rnd(float(entry_val) - span * 0.85)
-    return [t1, t2, t3]
 
 
 def _yahoo_series(spec, interval, get_bytes, now, completed_day):
@@ -676,7 +579,7 @@ def _yahoo_series(spec, interval, get_bytes, now, completed_day):
     return closes
 
 
-def _score_candidate(spec, db_bars, cur_price, five_yr_closes=None):
+def _score_candidate(spec, db_bars, cur_price, five_yr_closes=None, *, valuation=None):
     (
         sym, market, venue, ccy, name, arch_id, solv_key, essence, piotroski_3,
         cat_months, catalyst_12m, time_stop, moat_txt, fear_txt, kill_txt
@@ -688,7 +591,8 @@ def _score_candidate(spec, db_bars, cur_price, five_yr_closes=None):
         closes.append(float(cur_price))
     if len(closes) < 25:
         return None
-    cur = closes[-1]
+    cur = float(cur_price) if cur_price is not None else closes[-1]
+    closes[-1] = cur
     window_1y = closes[-252:] if len(closes) >= 252 else closes
     high52 = max(window_1y)
     low52 = min(window_1y)
@@ -753,32 +657,16 @@ def _score_candidate(spec, db_bars, cur_price, five_yr_closes=None):
         gap_pts -= 6.0
     gap_score = round(_clamp(gap_pts, 2.0, 35.0), 1)
 
-    # Realistic 12-Month Catalyst Re-Rating Target (60%~160% 1-year re-rating, NOT fantasy 10-year price!)
-    sorted_1y = sorted(window_1y)
-    p10_floor = sorted_1y[max(0, int(0.08 * (len(sorted_1y) - 1)))]
-    floor_px = min(cur * 0.87, max(low52 * 0.94, min(cur * 0.88, p10_floor)))
-    target_px = max(cur * 1.55, min(cur * 2.35, max(high52 * 0.88, high5y * 0.72)))
-    bull_px = max(target_px * 1.25, min(cur * 3.0, high52 * 1.05))
-
-    downside_pct = max(5.0, (1.0 - floor_px / cur) * 100)
-    upside_pct = (target_px / cur - 1.0) * 100
-    asymmetry_ratio = round(upside_pct / downside_pct, 2)
-    margin_pct = round((1.0 - cur / target_px) * 100, 1)
-
-    asym_pts = _clamp(asymmetry_ratio * 4.4, 3.0, 30.0)
-    asym_score = round(asym_pts, 1)
-
+    value = contrarian_value.scenarios(valuation, cur)
+    ratio = value["asymmetry"]
+    asym_score = round(_clamp(ratio * 4.4, 0.0, 30.0), 1) if ratio is not None else None
     gov_tier, gov_note = GOVERNANCE_AUDIT.get(sym, ("G1", "개별 거버넌스·규제·글로벌 공급망 리스크 표준 점검 대상"))
     gov_meta = GOVERNANCE_TIERS[gov_tier]
-    variant_total = round(max(1.0, essence + gap_score + asym_score - gov_meta["penalty"]), 1)
+    variant_total = (round(max(1.0, essence + gap_score + asym_score - gov_meta["penalty"]), 1)
+                     if asym_score is not None else None)
     arch = ARCHETYPES[arch_id]
 
     rnd = (lambda v: round(v)) if ccy == "KRW" else (lambda v: round(v, 2))
-    buy_1, buy_2, buy_3 = _monotonic_tranches(cur, floor_px, rnd)
-    floor_r = rnd(floor_px)
-    target_r = rnd(target_px)
-    bull_r = rnd(bull_px)
-
     solv_meta = SOLVENCY_TIERS[solv_key]
     overheated = bool(rsi >= 68.0 or (-dd52 < 10.0 and -dd5y < 15.0))
     blocked = bool(overheated or ex_tenbagger or falling_knife or not solv_meta["ok"] or int(piotroski_3) < 2)
@@ -786,19 +674,8 @@ def _score_candidate(spec, db_bars, cur_price, five_yr_closes=None):
         not blocked
         and int(piotroski_3) >= 2
         and essence >= 30
-        and asymmetry_ratio >= arch["min_asymmetry"]
-        and margin_pct >= 25.0
-    )
-    eff_cap_pct = min(solv_meta["cap_pct"], gov_meta["cap_pct"])
-    win_p = 0.64 if (piotroski_3 >= 3 and essence >= 33 and cat_months <= 6) else (0.59 if piotroski_3 >= 3 else 0.55)
-    sizing = compute_position_sizing(
-        upside_pct=upside_pct,
-        downside_pct=downside_pct,
-        win_prob=win_p,
-        cap_pct=eff_cap_pct,
-        min_pct=min(solv_meta["min_pct"], eff_cap_pct),
-        piotroski_3=piotroski_3,
-        blocked=blocked,
+        and ratio is not None and ratio >= arch["min_asymmetry"]
+        and value["margin_pct"] >= 25.0
     )
     if bubble_hangover:
         live_fear = f"[버블 후유증 차단: 52주 고점이 5년 저점 대비 {peak52_mult:.1f}배 후 60일선 하회 하락 중 — 제외] {fear_txt}"
@@ -824,7 +701,6 @@ def _score_candidate(spec, db_bars, cur_price, five_yr_closes=None):
         name=name,
         archetype=arch_id,
         archetype_badge=arch["badge"],
-        target_weight_range=arch["target_weight_range"],
         horizon=f"{max(3, cat_months - 3)}~{cat_months}개월 (1년 내 승부)",
         piotroski_3=int(piotroski_3),
         piotroski_label=(
@@ -839,7 +715,7 @@ def _score_candidate(spec, db_bars, cur_price, five_yr_closes=None):
         catalyst_months=cat_months,
         catalyst_12m=catalyst_12m,
         time_stop=time_stop,
-        price=rnd(cur),
+        price=cur,
         high52=rnd(high52),
         dd52=round(dd52, 1),
         dd5y=dd5y,
@@ -848,14 +724,7 @@ def _score_candidate(spec, db_bars, cur_price, five_yr_closes=None):
         pct20=round(pct20, 1),
         pct60=round(pct60, 1),
         rsi=round(rsi, 1),
-        floor_price=floor_r,
-        target_price=target_r,
-        bull_price=bull_r,
-        upside_pct=round(upside_pct, 1),
-        downside_pct=round(downside_pct, 1),
-        asymmetry=asymmetry_ratio,
-        margin_pct=margin_pct,
-        tranches=[buy_1, buy_2, buy_3],
+        **value,
         scores=dict(essence=essence, gap=gap_score, asymmetry=asym_score),
         total=variant_total,
         overheated=overheated,
@@ -864,16 +733,28 @@ def _score_candidate(spec, db_bars, cur_price, five_yr_closes=None):
         gov_tier=gov_tier,
         gov_label=gov_meta["label"],
         gov_note=gov_note,
-        sizing=sizing,
+        sizing=dict(recommended_pct=None),
         trap_shield_ok=shield_ok,
         moat_essence=moat_txt,
         crowd_fear=live_fear,
-        execution_rule=arch["execution_rule"],
         kill_switch=kill_txt,
         source_url=src_url,
     )
     validate_contrarian_invariants(item, is_playbook=False)
     return item
+
+
+def valuation_cutoff(market, price_as_of, now):
+    """Restrict report availability to the quote instant or the market's closing bell."""
+    if "T" in price_as_of:
+        price_time = datetime.fromisoformat(price_as_of)
+        if price_time.tzinfo is None:
+            raise ValueError("가격 시각의 시간대를 확인하세요.")
+    else:
+        zone = intel.KST if market == "KR" else ZoneInfo("America/New_York")
+        _, closing = discovery._session_hours(market, price_as_of)
+        price_time = datetime.combine(date.fromisoformat(price_as_of), closing, zone)
+    return min(now, price_time)
 
 
 def refresh(package, *, fetcher=None, now=None, completed_days=None):
@@ -892,6 +773,7 @@ def refresh(package, *, fetcher=None, now=None, completed_days=None):
             db_series[sym] = [dict(day=r["day"], close=float(r["closing"]), source=source)
                               for r in rows[-260:] if float(r["closing"]) > 0]
 
+    ledger = reports.read(package) if package is not None else {}
     candidates = []
     for spec in CONTRARIAN_UNIVERSE:
         sym, market, venue, ccy = spec[:4]
@@ -915,12 +797,16 @@ def refresh(package, *, fetcher=None, now=None, completed_days=None):
             continue
         if not five_year:
             continue
-        scored = _score_candidate(spec, [r["close"] for r in bars], price["price"], five_yr_closes=five_year)
+        # Keep historical close selections point-in-time even when refreshed days later.
+        cutoff = valuation_cutoff(market, price["price_as_of"], stamp_dt)
+        model = contrarian_value.valuation(ledger, market, sym, ccy, cutoff)
+        scored = _score_candidate(spec, [r["close"] for r in bars], price["price"], five_yr_closes=five_year,
+                                  valuation=model)
         if scored is not None:
             scored.update(price)
             candidates.append(scored)
 
-    candidates.sort(key=lambda r: (not r["trap_shield_ok"], -r.get("piotroski_3", 2), r["catalyst_months"], -r["total"], -r["asymmetry"], r["symbol"]))
+    candidates.sort(key=lambda r: (not r["trap_shield_ok"], -r.get("piotroski_3", 2), r["catalyst_months"], -(r["total"] or 0), -(r["asymmetry"] or 0), r["symbol"]))
     status = "complete" if len(candidates) == len(CONTRARIAN_UNIVERSE) else ("partial" if candidates else "unavailable")
 
     def merge(old):
@@ -935,14 +821,51 @@ def refresh(package, *, fetcher=None, now=None, completed_days=None):
 
     if package is not None:
         intel.update_json(package, FILE, {}, merge)
-        return intel.private_json(package, FILE, {})
+        return read(package, now=stamp_dt)
     return merge({})
 
 
-def read(package):
+def _hold_valuation(row):
+    row.update(contrarian_value.scenarios(None, None), sizing=dict(recommended_pct=None))
+    for key in ("floor", "target", "bull", "tranches", "target_weight_range", "execution_rule"):
+        row.pop(key, None)
+    tier = row.get("solvency_tier") or row.get("solvency")
+    if tier in SOLVENCY_TIERS:
+        row["solvency_label"] = SOLVENCY_TIERS[tier]["label"]
+    if row.get("gov_tier") in GOVERNANCE_TIERS:
+        row["gov_label"] = GOVERNANCE_TIERS[row["gov_tier"]]["label"]
+    if "passes" in row:
+        row["passes"] = False
+    if "trap_shield_ok" in row:
+        row.update(trap_shield_ok=False, total=None)
+        if "scores" in row:
+            row["scores"]["asymmetry"] = None
+
+
+def read(package, *, now=None):
     if package is None:
         return {}
-    return intel.private_json(package, FILE, {})
+    doc = intel.private_json(package, FILE, {})
+    moment = now or datetime.now(intel.KST)
+    ledger = reports.read(package)
+    for row in doc.get("previous_candidates", []):
+        _hold_valuation(row)
+    for row in doc.get("candidates", []):
+        value = row.get("valuation")
+        if value and row.get("valuation_model") == VALUATION_MODEL:
+            current = contrarian_value.valuation(ledger, row["market"], row["symbol"], row["currency"], moment)
+            if value == current:
+                try:
+                    at_price = valuation_cutoff(row["market"], row["price_as_of"], moment)
+                    expected = contrarian_value.scenarios(current, row["price"])
+                    if (datetime.fromisoformat(value["published"]) <= at_price
+                            and all(row.get(k) == v for k, v in expected.items())):
+                        row["sizing"] = dict(recommended_pct=None)
+                        continue
+                except (ArithmeticError, KeyError, TypeError, ValueError, OverflowError):
+                    pass
+        _hold_valuation(row)
+    return doc
 
 
 def save_playbook(package, fields):
@@ -980,12 +903,10 @@ def save_playbook(package, fields):
 
     try:
         entry = Decimal(str(fields.get("entry", "")).strip())
-        floor = Decimal(str(fields.get("floor", "")).strip())
-        target = Decimal(str(fields.get("target", "")).strip())
-    except Exception as exc:
-        raise ValueError("기준가·하방 바닥가·1년 내 목표 가치를 숫자로 입력하세요.") from exc
-    if not (Decimal(0) < floor < entry < target):
-        raise ValueError("하방 바닥가 < 현재 진입 기준가 < 1년 내 복원 목표가 순서를 확인하세요.")
+        if not entry.is_finite() or not Decimal("1e-12") <= entry <= Decimal("1e15"):
+            raise ValueError
+    except (ArithmeticError, TypeError, ValueError) as exc:
+        raise ValueError("양수인 진입 기준가격을 입력하세요.") from exc
 
     parsed = urlsplit(url)
     if parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password:
@@ -1015,44 +936,20 @@ def save_playbook(package, fields):
         raise ValueError("Piotroski 기대오차 점수(1~3)를 확인하세요.") from exc
     if piotroski_3 not in (1, 2, 3):
         raise ValueError("Piotroski 기대오차 점수는 1~3점 범위여야 합니다.")
-    try:
-        win_prob_pct = float(str(fields.get("win_prob", "60")).strip() or "60")
-    except ValueError as exc:
-        raise ValueError("예상 적중 확률(%)을 숫자로 입력하세요.") from exc
-    if not (25.0 <= win_prob_pct <= 85.0):
-        raise ValueError("예상 적중 확률(25~85%) 범위를 확인하세요.")
-
     ccy = "KRW" if market == "KR" else "USD"
-    upside_pct = float((target / entry - 1) * 100)
-    downside_pct = float((1 - floor / entry) * 100)
-    asymmetry = round(upside_pct / max(downside_pct, 0.1), 2)
-    margin_pct = round(float((1 - entry / target) * 100), 1)
-    min_req = ARCHETYPES[archetype]["min_asymmetry"]
+    moment = datetime.now(intel.KST)
+    ref = str(fields.get("valuation_report", "")).strip()
+    model = contrarian_value.valuation(reports.read(package), market, symbol, ccy, moment, ref or None)
+    if ref and model is None:
+        raise ValueError("주식 보고서의 종목·통화·공시·배수 근거와 유효기간을 확인하세요.")
+    value = contrarian_value.scenarios(model, entry)
+    ratio = value["asymmetry"]
     solv_meta = SOLVENCY_TIERS[solvency]
-    eff_cap_pct = min(solv_meta["cap_pct"], gov_meta["cap_pct"])
-    sizing = compute_position_sizing(
-        upside_pct=upside_pct,
-        downside_pct=downside_pct,
-        win_prob=win_prob_pct / 100.0,
-        cap_pct=eff_cap_pct,
-        min_pct=min(solv_meta["min_pct"], eff_cap_pct),
-        piotroski_3=piotroski_3,
-        blocked=not solv_meta["ok"],
-    )
-    passes = bool(
-        solv_meta["ok"]
-        and piotroski_3 >= 2
-        and horizon_months <= MAX_HORIZON_MONTHS
-        and asymmetry >= min_req
-        and margin_pct >= 25.0
-        and MIN_SINGLE_WEIGHT_PCT <= sizing["recommended_pct"] <= min(MAX_SINGLE_WEIGHT_PCT, gov_meta["cap_pct"])
-    )
-
-    rnd = (lambda v: str(round(float(v)))) if ccy == "KRW" else (lambda v: f"{float(v):.2f}")
-    t1, t2, t3 = _monotonic_tranches(entry, floor, rnd)
-
-    now = datetime.now(intel.KST).isoformat(timespec="seconds")
-    pid = hashlib.sha256(f"{market}:{symbol}:{archetype}:{entry}:{target}:{horizon}".encode()).hexdigest()[:16]
+    passes = bool(solv_meta["ok"] and piotroski_3 >= 2 and ratio is not None
+                  and ratio >= ARCHETYPES[archetype]["min_asymmetry"] and value["margin_pct"] >= 25)
+    now = moment.isoformat(timespec="seconds")
+    input_id = [market, symbol, archetype, str(entry), horizon, model["report"] if model else None]
+    pid = hashlib.sha256(json.dumps(input_id).encode()).hexdigest()[:16]
     record = dict(
         id=pid,
         created=now,
@@ -1068,17 +965,9 @@ def save_playbook(package, fields):
         gov_label=gov_meta["label"],
         gov_note=gov_note,
         piotroski_3=piotroski_3,
-        win_prob=round(win_prob_pct, 1),
-        sizing=sizing,
-        entry=rnd(entry),
-        floor=rnd(floor),
-        target=rnd(target),
-        bull=rnd(target * Decimal("1.25")),
-        tranches=[t1, t2, t3],
-        upside_pct=round(upside_pct, 1),
-        downside_pct=round(downside_pct, 1),
-        asymmetry=asymmetry,
-        margin_pct=margin_pct,
+        sizing=dict(recommended_pct=None),
+        entry=str(entry),
+        **value,
         passes=passes,
         horizon=horizon,
         horizon_months=horizon_months,
@@ -1103,4 +992,12 @@ def save_playbook(package, fields):
 def playbooks(package):
     if package is None:
         return []
-    return intel.private_json(package, PLAYBOOK_FILE, {}).get("items", [])
+    items = intel.private_json(package, PLAYBOOK_FILE, {}).get("items", [])
+    ledger = reports.read(package)
+    now = datetime.now(intel.KST)
+    for row in items:
+        v = row.get("valuation")
+        if not (v and row.get("valuation_model") == VALUATION_MODEL and
+                v == contrarian_value.valuation(ledger, row["market"], row["symbol"], row["currency"], now)):
+            _hold_valuation(row)
+    return items

@@ -38,14 +38,14 @@ def args_for(argv):
     screen.add_argument("--us-day", required=True)
     commands.add_parser("market-crosscheck", help="공개 이상 움직임과 보유분의 로컬 대조 저장")
     bracket = commands.add_parser("tournament", help="최신 연구 자료로 세 리그 결과를 로컬에 저장")
-    commands.add_parser("crash_risk", help="시장 충격과 포트폴리오 한도 점검을 로컬에 저장")
+    radar = commands.add_parser("crash_risk", help="시장 충격과 포트폴리오 한도 점검을 로컬에 저장")
     disc = commands.add_parser("discover", help="6대 변수 기반 공개 시장 대장주 발굴·갱신")
     disc.add_argument("--refresh", action="store_true", help="공개 수급·차트·SNS·지정학 원천을 새로 분석해 저장")
     disc.add_argument("--market", choices=("all", "KR", "US"), default="all")
     cont = commands.add_parser("contrarian", help="역발상 시장 시선 괴리 스캔 및 1종목 비대칭 후보 조회")
     cont.add_argument("--refresh", action="store_true", help="공개 해자·52주 낙폭·비대칭 괴리 레이더를 새로 스캔해 저장")
     cont.add_argument("--market", choices=("all", "KR", "US"), default="all")
-    for command in (disc, cont, bracket):
+    for command in (disc, cont, bracket, radar):
         command.add_argument("--kr-day", help="거래소에서 확인한 한국 완료 거래일")
         command.add_argument("--us-day", help="거래소에서 확인한 미국 완료 거래일")
     commands.add_parser("price-history", help="공개 일봉 및 로컬 계좌 시점평가를 저장")
@@ -105,10 +105,10 @@ def run(argv, directory, source_root=None):
     args = args_for(argv)
     package = source_root / "private_accounts" if source_root else None
     completed_days = None
-    if args.cmd in ("discover", "contrarian", "tournament") and (args.kr_day or args.us_day):
+    if args.cmd in ("discover", "contrarian", "tournament", "crash_risk") and (args.kr_day or args.us_day):
         if not (args.kr_day and args.us_day):
             raise ValueError("한국과 미국의 완료 거래일을 함께 지정하세요.")
-        if args.cmd != "tournament" and not args.refresh:
+        if args.cmd in ("discover", "contrarian") and not args.refresh:
             raise ValueError("완료 거래일을 지정할 때는 --refresh가 필요합니다.")
         completed_days = {"KR": args.kr_day, "US": args.us_day}
         now = datetime.now(timezone.utc)
@@ -267,7 +267,7 @@ def run(argv, directory, source_root=None):
         tournament.run_tournament(package, completed_days=completed_days)
         print("토너먼트 결과 저장 완료")
     elif args.cmd == "crash_risk":
-        crash_risk.refresh(package, directory)
+        crash_risk.refresh(package, directory, completed_days=completed_days)
         print("로컬 리스크 점검 저장 완료")
     elif args.cmd == "discover":
         doc = discovery.refresh(package, completed_days=completed_days) if args.refresh else discovery.read(package)
@@ -290,8 +290,10 @@ def run(argv, directory, source_root=None):
         print(json.dumps({"updated": doc.get("updated"), "status": doc.get("status", "미확인"),
                           "count": len(rows), "candidates": rows[:15]}, ensure_ascii=False, indent=2))
     elif args.cmd == "price-history":
+        from . import hold_replay
         price_history.snapshots(directory,package)
         price_history.refresh(package)
+        hold_replay.refresh_prices(package)
         print("로컬 가격 이력 점검 완료")
     elif args.cmd == "daily-review":
         if package is None:
@@ -299,11 +301,13 @@ def run(argv, directory, source_root=None):
         flows = (daily_review.read_flows(sys.stdin, datetime.now(daily_review.KST).date())
                  if args.public_flows else None)
         if args.refresh:
+            from . import hold_replay
             market_review.refresh_overnight(package)
             intelligence.collect(package)
             if not dashboard_launcher.recent_stock_feed(package):
                 live_valuation.refresh(package)
             price_history.refresh(package)
+            hold_replay.refresh_prices(package)
         price_history.snapshots(directory, package)
         # The public strategy study has a separate ledger. The account review can
         # still be saved if that optional store is temporarily unavailable.

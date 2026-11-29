@@ -11,6 +11,7 @@ from agents.portfolio import CASH_NAMES
 from . import (
     account_performance,
     chat_page,
+    crash_risk,
     daily_review,
     history_panel,
     live_panel,
@@ -93,53 +94,46 @@ def totals(accounts):
     ]
 
 
-def concentration_panel(positions, package, route):
+def concentration_panel(positions, package, route, limits):
     ideas = [r for r in research_book.entries(package) if not r["result"]] if package else []
     qualifying = sum(research_book.metrics(r["a"])["qualifies"] for r in ideas)
-    buckets = {}
+    weights = {}
     for p in positions:
-        if p["weight_pct"] is None:
-            continue
         key = (p["provider"], p["account"], p["currency"])
-        b = buckets.setdefault(key, dict(cash=Decimal(0), stable=Decimal(0), weights=[]))
-        w = Decimal(p["weight_pct"])
-        if p["role"] == "cash" or p["symbol"].upper() in CASH_NAMES:
-            b["cash"] += w
-        elif p["symbol"].upper() in ("USDT", "USDC"):
-            b["stable"] += w
-        else:
-            b["weights"].append(w)
+        rows = weights.setdefault(key, [])
+        if p["role"] != "cash" and p["symbol"].upper() not in CASH_NAMES:
+            rows.append(p["weight_pct"])
+    reasons = " · ".join(e(reason) for reason in limits["reasons"])
     out = [
-        '<section id="concentration-guide" class="guide-banner">'
+        '<section id="concentration-guide" data-watch class="guide-banner">'
         "<h2>소수 집중 · 현금 버퍼 실전 점검</h2>"
-        "<p>하락·고변동장(1단계)에서는 계좌별 <b>현금 버퍼 35% 이상</b>(원화 RP·달러 SGOV 단기금리 파킹 활용)을 확보해 바닥권 손절(휩소)을 막고, "
-        "주식 비중은 <b>가설 3관문을 통과한 소수 핵심 종목</b>으로 압축합니다.</p>"
-        f'<div class="chips"><a class="chip" href="{e(route)}/research">'
+        f'<p>전체 포트폴리오 현금 하한 35% · <b>{e(limits["cash_floor"])}</b> · '
+        f'{e(limits["mode"])}</p>'
+        + (f"<p>{reasons}</p>" if reasons else "")
+        + f'<div class="chips"><a class="chip" href="{e(route)}/research">'
         f"가설 연구장 · 집중 후보 {qualifying}건 / 추적 {len(ideas)}건</a>"
         f'<a class="chip" href="{e(route)}/strategies#capital-charter">3단 자본배분·IPS 한도 헌장</a>'
         f'<a class="chip" href="{e(route)}/strategies#historical-backtests">4대 위기 백테스트 비교</a>'
         f'<a class="chip" href="{e(route)}/quant">종목별 권장 비중·차트</a></div>'
     ]
-    if buckets:
+    if weights:
         out.append(
             '<div class="comparison"><table><thead><tr><th>계좌 · 통화</th><th>보유 종목 수</th>'
-            "<th>상위 2종목 집중도</th><th>현재 현금 비중</th><th>1단계 현금 버퍼(≥35%) 점검</th></tr></thead><tbody>"
+            "<th>원장 평가 기준 상위 2종목 집중도</th><th>계좌·통화 내 현금 비중</th></tr></thead><tbody>"
         )
-        for (provider, alias, currency), b in sorted(buckets.items()):
-            top2 = sum(sorted(b["weights"], reverse=True)[:2], Decimal(0))
-            cash = b["cash"]
-            stable = b["stable"]
-            ok = (cash + stable) >= Decimal(35) and cash >= Decimal(35)
-            if ok:
-                badge = '<span class="badge-pass">버퍼 확보</span>'
-            elif stable > 0 and (cash + stable) >= Decimal(35):
-                badge = f'<span class="badge-info">스테이블코인 포함 {cash + stable:.1f}% (페그 리스크 분리)</span>'
-            else:
-                badge = '<span class="badge-warn">비중 미달 종목 정리로 현금 보강 권장</span>'
-            cash_txt = f"<b>{cash:.1f}%</b>" + (f" <small>(+스테이블 {stable:.1f}%)</small>" if stable > 0 else "")
+        by_account = limits.get("account_totals", {})
+        for key, rows in sorted(weights.items()):
+            provider, alias, currency = key
+            totals = by_account.get(key)
+            cash_text = top_text = "미확인"
+            if totals and totals["total"] > 0:
+                cash_text = f'{totals["cash"] / totals["total"] * 100:.1f}%'
+                if None not in rows:
+                    top2 = sum(sorted(map(Decimal, rows), reverse=True)[:2], Decimal(0))
+                    top_text = f"{top2:.1f}%"
             out.append(
                 f"<tr><td>{e(store.PROVIDERS[provider])} · {e(alias)} · {e(currency)}</td>"
-                f'<td>{len(b["weights"])}종목</td><td>{top2:.1f}%</td><td>{cash_txt}</td><td>{badge}</td></tr>'
+                f'<td>{len(rows)}종목</td><td>{top_text}</td><td>{cash_text}</td></tr>'
             )
         out.append("</tbody></table></div>")
     return "".join(out) + "</section>"
@@ -396,6 +390,7 @@ def render(directory, package, route, csrf, query):
     book = live_valuation.read(package)
     b = intel.board(directory, package, quote_book=book)
     accounts, positions, cats = b["accounts"], b["positions"], b["categories"]
+    limits = crash_risk.cash_limits(directory, package, accounts=accounts, quote_book=book)
     active = query.get("agent")
     provider = query.get("provider")
     chosen = next((p for p in positions if p["id"] == query.get("position")), None)
@@ -433,10 +428,10 @@ def render(directory, package, route, csrf, query):
         metric("보유 행 · 계좌별", len(positions)),
         metric("정보가 있는 범주", f'{sum(bool(c["observations"]) for c in cats.values())} / {len(cats)}'),
         "</div></section>",
-        research_page.action_cockpit(directory, package, route, quote_book=book, accounts=accounts),
-        concentration_panel(positions, package, route),
+        research_page.action_cockpit(directory, package, route, quote_book=book, accounts=accounts, limits=limits),
+        concentration_panel(positions, package, route, limits),
         tax_shelter.panel(directory, package, route, quote_book=book, accounts=accounts),
-        live_panel.panel(directory, package, book, accounts, detail_base=route),
+        live_panel.panel(directory, package, book, accounts, detail_base=route, limits=limits),
         history_panel.position_history(package, accounts, route, query.get("position"),query.get("frame","day")),
     ]
     if set(store.PROVIDERS) - cov:

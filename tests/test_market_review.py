@@ -131,3 +131,18 @@ def test_daily_refresh_collects_only_missing_public_closes(tmp_path, monkeypatch
     review.refresh_overnight(tmp_path, collector=collect)
     assert review.overnight_watch(tmp_path, Clock.now(timezone.utc))["state"].startswith("경보")
     review.refresh_overnight(tmp_path, collector=lambda *_a, **_k: pytest.fail("duplicate collection"))
+
+
+def test_verified_us_session_survives_holiday_and_checks_early_close(tmp_path):
+    checked = "2026-11-25T16:04:00-05:00"
+    rows = [dict(case(symbol=symbol, kind=kind, source=url, change_pct="-5"), day="2026-11-25")
+            for symbol, (kind, url) in review.OVERNIGHT_SAMPLES.items()]
+    review.import_cases(tmp_path, "market-cases", checked, rows)
+    before = datetime.fromisoformat("2026-11-27T12:59:59-05:00")
+    watch = review.overnight_watch(tmp_path, before, completed_day="2026-11-25")
+    assert watch["day"] == "2026-11-25" and watch["state"].startswith("경보")
+    for incomplete in ("2026-11-27", "2026-11-28", "2026-11-30"):
+        with pytest.raises(ValueError):
+            review.overnight_watch(tmp_path, before, completed_day=incomplete)
+    after = datetime.fromisoformat("2026-11-27T13:00:00-05:00")
+    assert review.overnight_watch(tmp_path, after, completed_day="2026-11-27")["samples"] == {}

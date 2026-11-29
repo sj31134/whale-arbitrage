@@ -9,7 +9,7 @@ from urllib.parse import urlencode
 from agents import intelligence as intel
 from agents.equities.daily_bars import BSTOCKS
 from agents.portfolio import CASH_NAMES, normalize, portfolio_accounts
-from . import chat_page, live_panel, live_valuation, price_history, reports, research_book as book, store, visuals
+from . import chat_page, crash_risk, live_panel, live_valuation, price_history, reports, research_book as book, store, visuals
 
 e = escape
 
@@ -140,14 +140,19 @@ def _tech_snapshot(db, key, cur_price=None):
     return dict(cur=cur, ma20=ma20, ma60=ma60, pct20=pct20, pct60=pct60, dd60=dd60, rsi=rsi, label=label)
 
 
-def action_cockpit(directory, package, base, quote_book=None, accounts=None):
+def action_cockpit(directory, package, base, quote_book=None, accounts=None, *, limits=None):
     """Plain-Korean loss post-mortem, market/technical verdict, and per-holding action table."""
     if package is None and directory is None and accounts is None:
         return ""
     qb = quote_book if quote_book is not None else live_valuation.read(package)
     accs = accounts if accounts is not None else portfolio_accounts(directory, package, include_pnl=True, quote_book=qb)
     if not any(a.get("marks") for a in accs):
-        return ""
+        return '<div id="action-cockpit" data-watch></div>'
+
+    if limits is None:
+        limits = crash_risk.cash_limits(directory, package, accs, qb)
+    cash_ready = limits["cash_floor"] in ("충족", "미달")
+    currency_totals = limits["currency_totals"]
 
     # Map registered active hypotheses by normalized name and 6-digit KRX/US symbol
     idea_map = {}
@@ -187,12 +192,10 @@ def action_cockpit(directory, package, base, quote_book=None, accounts=None):
                 val = Decimal(m["value"]) if m["value"] is not None else None
                 gain = Decimal(m["gain"]) if m.get("gain") is not None else None
                 is_cash = m["symbol"].upper() in CASH_NAMES or m["state"].startswith("통화 잔액")
-                bucket = ccy_totals.setdefault(ccy, dict(val=Decimal(0), cash=Decimal(0), net_gain=Decimal(0),
+                bucket = ccy_totals.setdefault(ccy, dict(val=Decimal(0), net_gain=Decimal(0),
                                                          gross_loss=Decimal(0), losers=[], count=0))
                 if val is not None:
                     bucket["val"] += val
-                    if is_cash:
-                        bucket["cash"] += val
                 if is_cash:
                     continue
                 bucket["count"] += 1
@@ -223,7 +226,7 @@ def action_cockpit(directory, package, base, quote_book=None, accounts=None):
                 ))
 
     if not holdings:
-        return ""
+        return '<div id="action-cockpit" data-watch></div>'
 
     # Multi-account & US-stock + Binance-RWA canonical duplicate map
     dup_map = {}
@@ -241,7 +244,6 @@ def action_cockpit(directory, package, base, quote_book=None, accounts=None):
     for ccy, b in sorted(ccy_totals.items()):
         if b["val"] <= 0:
             continue
-        cash_pct = (b["cash"] / b["val"] * 100) if b["val"] > 0 else Decimal(0)
         rec_pct = (max(-b["net_gain"], Decimal(0)) / b["val"] * 100) if b["val"] > 0 else Decimal(0)
         top_losers = sorted(b["losers"], key=lambda x: x[0])[:3]
         if top_losers and b["gross_loss"] > 0:
@@ -254,17 +256,10 @@ def action_cockpit(directory, package, base, quote_book=None, accounts=None):
             )
         else:
             loss_bullets.append(
-                f"<li><b>{e(ccy)} 계좌 현황:</b> 보유 {b['count']}개 행 · 현금 비중 <b>{cash_pct:.1f}%</b></li>"
+                f"<li><b>{e(ccy)} 계좌 현황:</b> 보유 {b['count']}개 행</li>"
             )
-    kr_cash_pct = (ccy_totals["KRW"]["cash"] / ccy_totals["KRW"]["val"] * 100) if ccy_totals.get("KRW", {}).get("val") else Decimal(0)
-    total_names = len({(h["ccy"], h["symbol"]) for h in holdings})
     loss_bullets.append(
-        f"<li><b>왜 손실이 커졌나 (구조적 원인):</b> ① 현금 방어막 부족(원화 현금 <b>{kr_cash_pct:.1f}%</b> vs 권장 <b>35%</b>)으로 "
-        f"시장 급락을 그대로 맞았고, ② <b>{total_names}개 종목</b>으로 자금이 흩어져 있어 폭락 땐 동반 하락하고 반등 땐 약한 종목이 발목을 잡고 있습니다.</li>"
-    )
-    loss_bullets.append(
-        "<li><b>수익 극대화 핵심 원리:</b> 상승 여력이 낮은 종목을 '본전 올 때까지' 붙잡고 있으면 복구가 가장 늦습니다. "
-        "<b>반등하는 날 비핵심주를 팔아 현금 총알을 만들고, 실적이 뒷받침되는 1등 주도주 2~3개로 압축</b>해야 가장 빠르고 크게 복구됩니다.</li>"
+        "<li>손실 원인을 검토할 때에는 하락 이전의 원장과 당시 확인할 수 있었던 경보를 대조합니다.</li>"
     )
 
     # Build Box 2: Whole-Market & Technical Analysis Verdict
@@ -279,28 +274,13 @@ def action_cockpit(directory, package, base, quote_book=None, accounts=None):
             + (f', <abbr title="0~100 단기 과열·침체 지표 (30 이하 과매도, 70 이상 과열)">RSI</abbr> <b>{kr_bench["rsi"]:.0f}</b>' if kr_bench["rsi"] is not None else "")
             + "</li>"
         )
-        if kr_bench["pct20"] < 0:
-            tech_bullets.append(
-                "<li><b>지금 취할 시장 전술 (11/27 장마감 복기 반영):</b> 투매 공포는 진정됐으나 아직 20일·60일 추세선 아래입니다. "
-                "① <b>장 초반(09:00~09:30) 흔들기 매도·칼손절은 금지</b>하고, ② 반등장에서도 탄력이 약한 '최우선 현금화 종목'부터 정리하되 "
-                "외국인·기관 수급이 오후까지 가속되는 추세일에는 <b>15:10~15:20 마감 동시호가 전후</b>에 매도 및 핵심주 동시교체(Switch)를 실행하세요.</li>"
-            )
-        elif (kr_bench["rsi"] is not None and kr_bench["rsi"] >= 75) or kr_bench["pct20"] >= 10:
-            tech_bullets.append(
-                "<li><b>지금 취할 시장 전술 (단기 과열 브레이크):</b> 단기 급등으로 과열(RSI≥75 또는 20일선 +10% 이상 이격) 구간입니다. "
-                "<b>시초·종가 추격 매수를 멈추고</b>, 비핵심주 현금화 후 핵심주는 20일선 눌림목 지정가로만 대기하세요.</li>"
-            )
-        else:
-            tech_bullets.append(
-                "<li><b>지금 취할 시장 전술:</b> 단기 20일 추세선 위로 올라섰습니다. 비핵심주 정리 자금을 15:15 수급 확인 종가 선발진입(40%)과 20일선 눌림(60%)으로 핵심 종목에 실으세요.</li>"
-            )
     else:
-        tech_bullets.append("<li><b>시장 차트 점검:</b> 지수 이동평균선 확인 전까지는 현금 버퍼 35%와 소수 핵심주 압축 원칙을 우선합니다.</li>")
+        tech_bullets.append("<li>한국 지수 완료 일봉과 이동평균선을 확인하는 중입니다.</li>")
     if us_bench:
         tech_bullets.append(
             f'<li><b>미국 시장 차트(SPY 기준):</b> <abbr title="최근 20거래일 평균 주가">20일선</abbr> 대비 <b>{us_bench["pct20"]:+.1f}%</b>'
             + (f', <abbr title="0~100 단기 과열·침체 지표">RSI</abbr> <b>{us_bench["rsi"]:.0f}</b>' if us_bench["rsi"] is not None else "")
-            + " · 해외·코인 자산도 20일선 안착 확인 전까지는 무리한 물타기보다 핵심주 유지가 유리합니다.</li>"
+            + "</li>"
         )
 
     # Classify each holding into unmistakable action buckets (Core / Semi-Core Hold / Priority Trim / Watch)
@@ -372,7 +352,28 @@ def action_cockpit(directory, package, base, quote_book=None, accounts=None):
         gross = ccy_totals.get(ccy, {}).get("gross_loss", Decimal(0))
         loss_share = (f" · 손실비중 {(-h['gain'] / gross * 100):.0f}%"
                       if h["gain"] is not None and h["gain"] < 0 and gross > 0 else "")
-        if idea and idea["m"]["qualifies"]:
+        trim_for_cash = False
+        if not cash_ready:
+            if idea:
+                if idea["m"]["qualifies"]:
+                    group, label = "core", "등록 가설 · 3관문 충족"
+                elif _is_semicore(idea) or _is_trend_hold(idea, tech):
+                    group, label = "semicore", "등록 가설 · 준코어·추세 검토"
+                else:
+                    group, label = "watch", "등록 가설 검토"
+                counts[group] += 1
+                badge = f'<span class="badge-info">{label}</span>' + extra_badges
+                guide = (f"가설 등록 당시 기대수익 {idea['m']['expected']:+.1f}% · "
+                         f"안전마진 {idea['m']['margin']:.1f}%. 현재 차트와 철회 조건을 대조하세요.")
+            else:
+                counts["watch"] += 1
+                label = ("가설 미등록 주요 보유주 · 검증 시급"
+                         if h.get("weight") is not None and Decimal(h["weight"]) >= 10 else "가설 미등록")
+                badge = f'<span class="badge-info">{label}</span>' + extra_badges
+                guide = "목표가와 가설을 철회할 조건을 확인하세요."
+                if h.get("price") is not None:
+                    guide += f' <a class="chip" href="{_holding_prefill_href(base, h)}">원클릭 가설 검증 채우기 →</a>'
+        elif idea and idea["m"]["qualifies"]:
             counts["core"] += 1
             badge = '<span class="badge-pass">1순위 · 핵심 집중·보유</span>' + extra_badges
             m_info, a_info = idea["m"], idea["a"]
@@ -423,12 +424,8 @@ def action_cockpit(directory, package, base, quote_book=None, accounts=None):
                 + rwa_tip
             )
         elif idea and not idea["m"]["qualifies"]:
+            trim_for_cash = True
             counts["trim"] += 1
-            if ccy == "KRW" and h["val"] is not None:
-                if sheltered:
-                    trim_sheltered_krw += h["val"]
-                else:
-                    trim_general_krw += h["val"]
             badge = '<span class="badge-warn">2순위 · 최우선 현금화</span>' + extra_badges
             m_info, a_info = idea["m"], idea["a"]
             tax_tip = (
@@ -447,11 +444,6 @@ def action_cockpit(directory, package, base, quote_book=None, accounts=None):
             )
         elif ccy == "KRW":
             counts["trim"] += 1
-            if h["val"] is not None:
-                if sheltered:
-                    trim_sheltered_krw += h["val"]
-                else:
-                    trim_general_krw += h["val"]
             w_dec = Decimal(h["weight"]) if h.get("weight") is not None else Decimal(0)
             prefill_btn = (
                 f' <a class="chip" href="{_holding_prefill_href(base, h)}">원클릭 가설 검증 채우기 →</a>'
@@ -466,6 +458,7 @@ def action_cockpit(directory, package, base, quote_book=None, accounts=None):
                     + prefill_btn
                 )
             else:
+                trim_for_cash = h.get("weight") is not None
                 badge = '<span class="badge-warn">비중 점검 · 반등 시 축소 검토</span>' + shelter_badge
                 ma_txt = f"20일선({_fmt_num(tech['ma20'], ccy)}) 부근 반등 시 " if tech else "장중 반등 시 "
                 tax_tip = " 절세계좌이므로 출금 대신 계좌 내 핵심주 교체가 유리합니다." if sheltered else ""
@@ -491,6 +484,12 @@ def action_cockpit(directory, package, base, quote_book=None, accounts=None):
             else:
                 guide = "변동성이 큰 해외·디지털 자산입니다. 추가 물타기 없이 현 비중 내에서 추세 회복을 먼저 확인하세요." + us_prefill
 
+        if trim_for_cash and ccy == "KRW" and h["val"] is not None:
+            if sheltered:
+                trim_sheltered_krw += h["val"]
+            else:
+                trim_general_krw += h["val"]
+
         cur_vs_be = f"현재 {_fmt_num(h['price'], ccy)}<br><small>본전 {_fmt_num(h['breakeven'], ccy)}</small>"
         pnl_txt = (f"<b>{_fmt_num(h['gain'], ccy)}</b> {e(ccy)}{_kor_unit(h['gain'], ccy)}<br>"
                    f"<small>{h['rate']:+.1f}%{loss_share}</small>"
@@ -507,35 +506,30 @@ def action_cockpit(directory, package, base, quote_book=None, accounts=None):
             f"<td class='cockpit-why'>{guide}</td></tr>"
         )
 
-    rebalance_html = ""
-    kr_b = ccy_totals.get("KRW")
-    if kr_b and kr_b["val"] > 0:
-        kr_total, kr_cash = kr_b["val"], kr_b["cash"]
-        kr_target = kr_total * Decimal("0.35")
-        kr_deficit = max(Decimal(0), kr_target - kr_cash)
-        deployable = max(Decimal(0), kr_cash + trim_general_krw - kr_target)
-        rp_yield_yr = kr_target * Decimal("0.0325")
-        rp_note = f" · 목표 버퍼 원화 RP·KOFR(연 3.25%) 파킹 시 연 약 <b>{_fmt_num(rp_yield_yr, 'KRW')}원{_kor_unit(rp_yield_yr, 'KRW')}</b> 무위험 이자 확보(0% 방치 금지)"
-        if kr_deficit > 0:
-            reb_main = (
-                f"<div><b>현금 35% 목표 시뮬레이터:</b> 현재 원화 현금 <b>{_fmt_num(kr_cash, 'KRW')}원{_kor_unit(kr_cash, 'KRW')} ({kr_cash_pct:.1f}%)</b> → "
-                f"<b>목표 35% 달성까지 +{_fmt_num(kr_deficit, 'KRW')}원{_kor_unit(kr_deficit, 'KRW')} 추가 현금화 필요</b></div>"
-                f"<small>일반계좌 축소 후보 정리 시 최대 <b>{_fmt_num(trim_general_krw, 'KRW')}원{_kor_unit(trim_general_krw, 'KRW')}</b> 확보 가능 · "
-                f"현금 버퍼 35%를 먼저 채운 뒤 1순위 핵심·신규 대장주 교체 가용액 <b>{_fmt_num(deployable, 'KRW')}원{_kor_unit(deployable, 'KRW')}</b>"
-                + (
-                    f" · 절세계좌(ISA·연금) 내 조정분 {_fmt_num(trim_sheltered_krw, 'KRW')}원{_kor_unit(trim_sheltered_krw, 'KRW')}은 인출 없이 계좌 내 교체 권장"
-                    if trim_sheltered_krw > 0 else ""
-                )
-                + rp_note + "</small>"
+    if cash_ready:
+        total, cash = limits["total_krw"], limits["cash_krw"]
+        difference = cash - total * Decimal("0.35")
+        label = "하한까지 부족액" if difference < 0 else "하한 대비 여유액"
+        cash_summary = (
+            f"평가자산의 법정통화 현금 <b>{cash / total * 100:.1f}%</b> · "
+            f"원화 환산 {label} <b>{_fmt_num(abs(difference), 'KRW')}원</b>"
+        )
+        if trim_general_krw or trim_sheltered_krw:
+            projected_difference = difference + trim_general_krw
+            projected_label = "예상 부족액" if projected_difference < 0 else "예상 여유액"
+            cash_summary += (
+                f"<br><small>원화 축소 후보 전량 정리 가정 · 일반계좌 평가액 "
+                f"{_fmt_num(trim_general_krw, 'KRW')}원 · 전체 현금 하한 대비 {projected_label} "
+                f"{_fmt_num(abs(projected_difference), 'KRW')}원. 거래비용·세금·체결가는 미반영입니다."
+                f" 절세계좌 내 재배치 검토액 {_fmt_num(trim_sheltered_krw, 'KRW')}원은 별도입니다.</small>"
             )
-        else:
-            surplus = kr_cash - kr_target
-            reb_main = (
-                f"<div><b>현금 35% 목표 시뮬레이터:</b> 원화 현금 <b>{_fmt_num(kr_cash, 'KRW')}원{_kor_unit(kr_cash, 'KRW')} ({kr_cash_pct:.1f}%)</b>로 "
-                f"방어 버퍼 확보 완료 · 즉시 활용 가능한 초과 현금 <b>{_fmt_num(surplus, 'KRW')}원{_kor_unit(surplus, 'KRW')}</b></div>"
-                f"<small>{rp_note.lstrip(' · ')}</small>"
-            )
-        rebalance_html = f'<div class="rebalance-bar">{reb_main}</div>'
+    else:
+        cash_summary = e(" · ".join(limits["reasons"]) or "원장과 평가 근거를 확인하세요.")
+    rebalance_html = (
+        '<div class="rebalance-bar" id="cockpit-cash"><b>전체 포트폴리오 현금 하한(35%) · '
+        f'{e(limits["cash_floor"])}</b> · {e(limits["mode"])}<br>{cash_summary}'
+        f'<br><small>점검 {e(limits["checked"])} · <a href="{e(base)}/risks">한도 점검 근거</a></small></div>'
+    )
 
     # US Evening Session Readiness Banner (live 24/7 xStocks lead indicators + single-stock token noise filter)
     us_b = ccy_totals.get("USD")
@@ -559,9 +553,9 @@ def action_cockpit(directory, package, base, quote_book=None, accounts=None):
             else "정규장 23:30 개장 ~ 익일 06:00 마감 (KST)"
         )
         usd_cash_txt = ""
-        if us_b and us_b["val"] > 0:
-            u_pct = us_b["cash"] / us_b["val"] * 100
-            usd_cash_txt = f" · 내 달러(USD) 현금 <b>${_fmt_num(us_b['cash'], 'USD')} ({u_pct:.1f}% · SGOV 4.5% 파킹 기준)</b>"
+        usd = currency_totals.get("USD")
+        if cash_ready and usd and usd["total"] > 0:
+            usd_cash_txt = f" · 달러 평가분의 법정통화 현금 <b>${_fmt_num(usd['cash'], 'USD')}</b>"
         idx_gap = max(abs(gap_map.get("SPYX", Decimal(0))), abs(gap_map.get("QQQX", Decimal(0))))
         nvda_gap = abs(gap_map.get("NVDAX", Decimal(0)))
         token_noise_warn = (
@@ -570,23 +564,21 @@ def action_cockpit(directory, package, base, quote_book=None, accounts=None):
             else ""
         )
         lead_line = (("24시간 토큰주가 직전 종가 대비 · " + " · ".join(lead_parts) + token_noise_warn) if lead_parts else "개장 전 선물·반도체(SOXX·NVDA) 호가 점검")
-        exec_slot = (
-            "장 중반 호가 안정 구간(<b>00:30~02:00 KST</b>, 마감 직전 얇은 MOC 슬리피지 회피)"
-            if is_short_us
-            else "장 중반 또는 마감 20분 전(05:40 KST)"
-        )
         rebalance_html += (
             '<div class="networth-banner">'
             f'<div><b>저녁 미국장 실전 준비 ({session_tag}):</b> {lead_line}{usd_cash_txt}</div>'
-            '<small>① <b>신규 매수·손절은 23:30~00:00 금지</b>(단, 2순위 비핵심주의 +1.5%↑ 갭업 지정가 매도는 시초 게시 유리) → '
-            f'② <b>{exec_slot}</b> 지정가 대응 및 VIX 급락일 방어주 대신 반도체·AI 병목 대장주 우선 → '
-            f'③ <a href="{e(base)}/strategies#mistake-notes"><b>11/27 미국장 오답노트</b></a> 확인</small></div>'
+            f'<small><a href="{e(base)}/strategies#mistake-notes">미국장 오답노트</a></small></div>'
         )
 
+    trim_title = "2순위 현금화 검토" if cash_ready else "현금화 분류 보류"
+    trim_count = str(counts["trim"]) + "개 보유 행" if cash_ready else "미확인"
+    core_title = "1순위 핵심 집중·보유" if cash_ready else "등록 가설 · 3관문 충족"
+    semicore_title = "준코어 · 반등 추세 유예" if cash_ready else "등록 가설 · 준코어·추세 검토"
+    holding_count = len(holdings)
     return (
-        '<section id="action-cockpit" class="cockpit">'
+        '<section id="action-cockpit" data-watch class="cockpit">'
         '<div class="cockpit-head"><div><h2>한눈에 보는 내 계좌 손실 복기 &amp; 오늘 행동 답안지</h2>'
-        '<small>어려운 용어 없이 · ① 왜 손실 났나 → ② 지금 시장 차트가 어떤가 → ③ 얼마를 현금화해 어디에 집중할까</small></div>'
+        '<small>어려운 용어 없이 · 평가손익과 시장 추세 · 현금 한도 · 보유 가설</small></div>'
         f'<a class="btn" href="{e(base)}/discover">내 포트폴리오 외 신규 대장주 발굴 보기 →</a></div>'
         + rebalance_html
         + '<div class="cockpit-grid">'
@@ -597,21 +589,21 @@ def action_cockpit(directory, package, base, quote_book=None, accounts=None):
         + "".join(tech_bullets)
         + '</ul></article>'
         + visuals.donut_svg(
-            "보유 행 행동 분류 분포",
+            "보유 행 분류 분포",
             [
-                ("1순위 핵심 집중", counts["core"], "#0b5d46"),
-                ("준코어·추세 유예", counts["semicore"], "#2b5b84"),
-                ("2순위 현금화 대상", counts["trim"], "#b93829"),
-                ("해외·코인 관찰", counts["watch"], "#c26a1b"),
+                (core_title, 100 * counts["core"] / holding_count, "#0b5d46"),
+                (semicore_title, 100 * counts["semicore"] / holding_count, "#2b5b84"),
+                (trim_title, 100 * counts["trim"] / holding_count, "#b93829"),
+                ("관찰·가설 점검", 100 * counts["watch"] / holding_count, "#c26a1b"),
             ],
-            "총 행", str(sum(counts.values())),
+            "총 행", str(holding_count),
         )
         + '</div>'
         '<div class="kpi-strip">'
-        f'<div class="kpi-box pass"><small>1순위 핵심 집중·보유</small><strong>{counts["core"]}개 보유 행</strong></div>'
-        f'<div class="kpi-box info"><small>준코어 · 반등 추세 유예</small><strong>{counts["semicore"]}개 보유 행</strong></div>'
-        f'<div class="kpi-box warn"><small>2순위 최우선 현금화 대상</small><strong>{counts["trim"]}개 보유 행</strong></div>'
-        f'<div class="kpi-box info"><small>추세 확인할 해외·코인 행</small><strong>{counts["watch"]}개 보유 행</strong></div>'
+        f'<div class="kpi-box pass"><small>{core_title}</small><strong>{counts["core"]}개 보유 행</strong></div>'
+        f'<div class="kpi-box info"><small>{semicore_title}</small><strong>{counts["semicore"]}개 보유 행</strong></div>'
+        f'<div class="kpi-box warn"><small>{trim_title}</small><strong>{trim_count}</strong></div>'
+        f'<div class="kpi-box info"><small>관찰·가설 점검</small><strong>{counts["watch"]}개 보유 행</strong></div>'
         '</div>'
         '<details open><summary>3. 내 보유 전 종목 행동 지침표 (위에서부터 순서대로 대응하세요)</summary>'
         '<div class="comparison"><table class="cockpit-table"><thead><tr>'
@@ -818,6 +810,7 @@ def show(row, ledger, base, csrf):
         out.append(f'<a href="{e(base)}/desk/{e(report["desk"])}?all=1#report-{e(report["id"])}">{e(report["title"])}</a>')
     else:
         out.append("<strong>참조 보고서 확인 필요</strong>")
+    out.append(f'<p><a href="{e(base)}/hold-replay?idea={e(row["id"])}">이 가설의 홀드 판단 복기</a></p>')
     payoff = f'{m["payoff"]:.2f}배' if m["payoff"] is not None else "산정 보류"
     gate = "세 수치 기준 충족" if m["qualifies"] else "미충족 또는 산정 보류"
     out.append(gate_cards(m) + price_gauge(a, m))

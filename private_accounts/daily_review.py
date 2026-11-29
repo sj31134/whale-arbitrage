@@ -168,6 +168,15 @@ def save(directory, package, flows=None):
         previous = history.get(day, {})
         if previous.get("generated", "") > report["generated"]:
             return history
+        # Preserve when each distinct watch became available, even if a later
+        # same-day run clears the signal or cannot read the price panel.
+        revisions = list(previous.get("price_watch_revisions", []))
+        if not revisions and "price_watch" in previous:
+            revisions.append({"generated": previous["generated"], "price_watch": previous["price_watch"]})
+        if not revisions or revisions[-1]["price_watch"] != report["price_watch"]:
+            revisions.append({"generated": datetime.now(KST).isoformat(timespec="microseconds"),
+                              "price_watch": report["price_watch"]})
+        report["price_watch_revisions"] = revisions
         # Keep distinct source marks from same-day reruns for later cash-flow reconciliation.
         def point_key(row):
             return tuple(row[k] for k in ("provider", "account", "currency", "source", "as_of"))

@@ -429,6 +429,29 @@ def test_daily_review_signed_loss_and_latest_source(workbook_setup, local, capsy
     assert (src/".local"/daily_review.FILE).stat().st_mode & 0o777 == 0o600
 
 
+def test_daily_watch_changes_survive_same_day_rerun(workbook_setup, local, monkeypatch):
+    from agents import intelligence
+    from agents.equities import cash_review
+    from private_accounts import daily_review
+    package = workbook_setup / "private_accounts"
+    (package / "accounts_stocks.xlsx").chmod(0o600)
+    watch = {"state": "준비", "rows": []}
+    monkeypatch.setattr(cash_review, "local_watch", lambda *args: watch.copy())
+    daily_review.save(local, package)
+    watch.update(state="점검", rows=[{"venue": "KRX", "symbol": "DEMO",
+                                   "day": "2025-02-04", "status": "위험 재검토"}])
+    daily_review.save(local, package)
+    daily_review.save(local, package)
+    watch.update(state="원천 대기", rows=[])
+    daily_review.save(local, package)
+    reviews = intelligence.private_json(package, daily_review.FILE, {})
+    row = reviews[max(reviews)]
+    archive = row["price_watch_revisions"]
+    assert [r["price_watch"]["state"] for r in archive] == ["준비", "점검", "원천 대기"]
+    assert archive[0]["generated"] < archive[1]["generated"] < archive[2]["generated"]
+    assert row["price_watch"] == archive[-1]["price_watch"]
+
+
 def test_daily_flows_compare_like_periods_and_reject_bad_input():
     import io
     from datetime import date

@@ -32,6 +32,10 @@ CREATE TABLE IF NOT EXISTS holdings (
     snapshot INTEGER NOT NULL REFERENCES snapshots(id), symbol TEXT NOT NULL, currency TEXT NOT NULL,
     quantity TEXT NOT NULL, market_value TEXT, PRIMARY KEY(snapshot, symbol, currency)
 );
+CREATE TABLE IF NOT EXISTS explicit_zero_cash (
+    snapshot INTEGER NOT NULL REFERENCES snapshots(id), currency TEXT NOT NULL,
+    PRIMARY KEY(snapshot, currency)
+);
 """
 
 
@@ -166,10 +170,23 @@ def registered(con, provider, alias, enabled):
                    DO UPDATE SET registered=excluded.registered""", (provider, alias, int(enabled)))
 
 
+def fiat_cash(symbol, currency):
+    name = symbol.strip().upper()
+    return currency in ("KRW", "USD") and (name == currency or name in ("현금", "예수금") or
+            (name, currency) in (("원화", "KRW"), ("달러", "USD")))
+
+
+def zero_cash_currencies(con, snapshot):
+    if not con.execute("SELECT 1 FROM sqlite_master WHERE name='explicit_zero_cash'").fetchone():
+        return set()
+    return {r[0] for r in con.execute("SELECT currency FROM explicit_zero_cash WHERE snapshot=?", (snapshot,))}
+
+
 def save(con, provider, alias, when, rows):
     rows = sorted(rows, key=lambda row: row[:2])
     if len({r[:2] for r in rows}) != len(rows):
         raise ValueError("동일 종목·통화가 중복되었습니다. 같은 계좌의 잔고를 한 행으로 합치세요.")
+    zero_cash = {ccy for sym, ccy, qty, _ in rows if qty == "0" and fiat_cash(sym, ccy)}
     rows = [r for r in rows if r[2] != "0"]
     con.execute("INSERT OR IGNORE INTO profiles(provider,alias) VALUES(?,?)", (provider, alias))
     key = (provider, alias, when)
@@ -177,9 +194,11 @@ def save(con, provider, alias, when, rows):
     if old:
         if positions(con, old[0]) != rows:
             raise ValueError("같은 계좌·시각에 다른 잔고가 이미 있습니다.")
-        return
-    snapshot = con.execute("INSERT INTO snapshots(provider,alias,as_of) VALUES(?,?,?)", key).lastrowid
-    con.executemany("INSERT INTO holdings VALUES(?,?,?,?,?)", ((snapshot, *r) for r in rows))
+        snapshot = old[0]
+    else:
+        snapshot = con.execute("INSERT INTO snapshots(provider,alias,as_of) VALUES(?,?,?)", key).lastrowid
+        con.executemany("INSERT INTO holdings VALUES(?,?,?,?,?)", ((snapshot, *r) for r in rows))
+    con.executemany("INSERT OR IGNORE INTO explicit_zero_cash VALUES(?,?)", ((snapshot, c) for c in zero_cash))
 
 
 def positions(con, snapshot):

@@ -1,11 +1,11 @@
 """Private, server-rendered valuation and market variable panels."""
 from datetime import datetime
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from html import escape
 
 from agents import intelligence as intel, market_prices
 from agents.portfolio import portfolio_accounts
-from . import live_valuation, store
+from . import crash_risk, live_valuation, store
 
 
 def e(value):
@@ -39,45 +39,88 @@ def script(base):
     return f'<script defer src="{e(base)}/live.js"></script>'
 
 
-def networth_reference(accounts, book):
-    """Reference-only KRW-converted total net worth & Kimchi premium badge. Keeps accounting denominators separate."""
-    if not accounts or book is None or not book.fx:
+def _reference_rates(book):
+    rates = {}
+    now = datetime.now(intel.KST)
+    for pair, field in (("USD/KRW", "fx"), ("USDT/USD", "usdt_usd")):
+        row = getattr(book, field, None) or {}
+        try:
+            rate = Decimal(str(row.get("price")))
+            at = datetime.fromisoformat(row["at"])
+            valid = rate.is_finite() and rate > 0 and at.utcoffset() is not None and at <= now
+        except (KeyError, InvalidOperation, TypeError, ValueError):
+            valid = False
+        rates[pair] = (rate, f'{pair} {fmt(rate)} · 기준 {time(row["at"])}') if valid else (
+            None, f"{pair} 환율·기준시각 미확인")
+    return rates
+
+
+def _krw_subtotal(marks, rates):
+    total = gain = Decimal(0)
+    valued = gains = 0
+    notes = set()
+    for mark in marks:
+        ccy = mark["currency"]
+        multiplier = Decimal(1)
+        pairs = {"KRW": (), "USD": ("USD/KRW",), "USDT": ("USDT/USD", "USD/KRW")}.get(ccy)
+        if pairs is None:
+            notes.add(f"{e(ccy)} 원화 환산 미지원")
+            continue
+        for pair in pairs:
+            rate, note = rates[pair]
+            notes.add(note)
+            if rate is None:
+                multiplier = None
+            elif multiplier is not None:
+                multiplier *= rate
+        if "환율 미확인" in mark.get("state", ""):
+            notes.add("평가통화 환산 환율 미확인")
+            continue
+        if mark.get("value") is None:
+            notes.add("평가액 미확인")
+            continue
+        if multiplier is None:
+            continue
+        total += Decimal(mark["value"]) * multiplier
+        valued += 1
+        if mark.get("gain") is not None:
+            gain += Decimal(mark["gain"]) * multiplier
+            gains += 1
+    return total, gain, valued, gains, notes
+
+
+def networth_reference(accounts, book, limits=None):
+    """Show the coverage and quote timestamps for a KRW reference valuation."""
+    marks = [m for a in accounts for m in a.get("marks", ())]
+    if not marks:
         return ""
-    fx = Decimal(book.fx["price"])
-    usdt_rate = Decimal(book.usdt_usd["price"]) if getattr(book, "usdt_usd", None) else Decimal(1)
-    total_krw = Decimal(0)
-    gain_krw = Decimal(0)
-    has_foreign = False
-    has_gain = False
-    for a in accounts:
-        for m in a.get("marks", ()):
-            if m["value"] is None:
-                continue
-            mult = Decimal(1)
-            if m["currency"] == "USD":
-                mult, has_foreign = fx, True
-            elif m["currency"] == "USDT":
-                mult, has_foreign = fx * usdt_rate, True
-            total_krw += Decimal(m["value"]) * mult
-            if m.get("gain") is not None:
-                gain_krw += Decimal(m["gain"]) * mult
-                has_gain = True
-    if not has_foreign or total_krw <= 0:
-        return ""
-    man_won = total_krw / Decimal(10000)
-    gain_txt = f" · 환산 총평가손익 {signed(gain_krw)}원" if has_gain else ""
-    kimp_txt = ""
-    up_btc = book.match("upbit", "BTC", "KRW")
-    bn_btc = book.match("binance", "BTC", "USDT")
-    if up_btc and bn_btc and Decimal(bn_btc["price"]) > 0:
-        fair_krw = Decimal(bn_btc["price"]) * usdt_rate * fx
-        kimp = (Decimal(up_btc["price"]) / fair_krw - 1) * 100
-        kimp_txt = f' <span class="badge-info">BTC 김치프리미엄 {kimp:+.2f}%</span>'
+    rates = _reference_rates(book)
+    total, gain, valued, gains, notes = _krw_subtotal(marks, rates)
+    if limits and limits["cash_krw"] is None:
+        notes.update(e(reason) for reason in limits["reasons"])
+    complete = valued == len(marks) and (limits is None or limits["cash_krw"] is not None)
+    label = "수신 계좌 원화 환산 합계" if complete else "원화 환산 가능분 소계"
+    amount = f"{fmt(total)}원" if valued else "산출 보류"
+    gain_txt = f" · 평가손익 확인분 {signed(gain)}원 ({gains}/{len(marks)}행)" if gains else ""
+    premium = ""
+    up_btc = book.match("upbit", "BTC", "KRW") if book else None
+    bn_btc = book.match("binance", "BTC", "USDT") if book else None
+    if up_btc and bn_btc:
+        fx, fx_note = rates["USD/KRW"]
+        usdt, usdt_note = rates["USDT/USD"]
+        notes.update((fx_note, usdt_note))
+        if fx is None or usdt is None:
+            premium = ' <span class="badge-info">BTC 김치프리미엄 환산 보류</span>'
+        elif Decimal(bn_btc["price"]) > 0 and Decimal(up_btc["price"]) > 0:
+            fair_krw = Decimal(bn_btc["price"]) * usdt * fx
+            kimp = (Decimal(up_btc["price"]) / fair_krw - 1) * 100
+            premium = f' <span class="badge-info">BTC 김치프리미엄 {kimp:+.2f}%</span>'
+    detail = " · " + " · ".join(sorted(notes)) if notes else ""
     return (
         '<div class="networth-banner">'
-        f'<div><small>환율({fmt(fx)}원/USD) 반영 전체 계좌 단순 합산 참고치</small> '
-        f'<strong>총 {fmt(total_krw)}원 (약 {man_won:,.0f}만 원)</strong>{gain_txt}{kimp_txt}</div>'
-        '<small>계좌·통화별 공식 비중 분모와는 분리된 통합 참고 지표입니다.</small></div>'
+        f'<div><small>{label} · 평가 {valued}/{len(marks)}행</small> '
+        f'<strong>{amount}</strong>{gain_txt}{premium}</div>'
+        f'<small>원장·수신 시세 기준 참고치{detail}</small></div>'
     )
 
 
@@ -92,50 +135,48 @@ def _canonical_symbol(provider, sym):
     return normalize(up).replace(" ", "") or up
 
 
-AI_FACTOR_KEYS = {
-    "000660", "005930", "005935", "267260", "010120", "034020", "042700",
-    "NVDA", "AVGO", "MSFT", "GOOG", "GOOGL", "TSM", "ASML", "MU", "CEG", "AMD", "INTC", "ARM", "VRT", "SMCI",
-    "sk하이닉스", "삼성전자", "삼성전자우", "hd현대일렉트릭", "ls일렉트릭", "두산에너빌리티", "한미반도체", "엔비디아", "브로드컴",
-}
-
-
 def multi_account_overlap(accounts, book=None):
     """Highlight non-cash symbols (including US stock + Binance RWA bStock pairs and cross-venue BTC) split across 2+ accounts."""
     from agents.equities.daily_bars import BSTOCKS
     from agents.portfolio import CASH_NAMES
     grouped = {}
-    btc_accs, btc_krw_eq = set(), Decimal(0)
-    fx = Decimal(book.fx["price"]) if (book is not None and getattr(book, "fx", None)) else None
-    usdt_rate = Decimal(book.usdt_usd["price"]) if (book is not None and getattr(book, "usdt_usd", None)) else Decimal(1)
-
+    btc_marks = []
+    btc_accounts = set()
     for a in accounts or ():
         for m in a.get("marks", ()):
             sym = m["symbol"].strip()
-            if sym.upper() in CASH_NAMES or m["state"].startswith("통화 잔액") or m["value"] is None:
+            if sym.upper() in CASH_NAMES or m["state"].startswith("통화 잔액"):
                 continue
-            acc_lbl = f'{store.PROVIDERS[a["provider"]]}({a["account"]})'
-            if sym.upper() == "BTC" and fx:
-                mult = Decimal(1) if m["currency"] == "KRW" else (fx * usdt_rate if m["currency"] == "USDT" else fx)
-                btc_accs.add(acc_lbl)
-                btc_krw_eq += Decimal(m["value"]) * mult
+            account = (a["provider"], a["account"])
+            if sym.upper() == "BTC":
+                btc_accounts.add(account)
+                btc_marks.append(m)
             key = (m["currency"], _canonical_symbol(a["provider"], sym))
-            entry = grouped.setdefault(key, dict(symbols=[], total=Decimal(0), accs=set(), has_rwa=False))
+            entry = grouped.setdefault(key, dict(symbols=[], values=[], accs=set(), has_rwa=False))
             if sym not in entry["symbols"]:
                 entry["symbols"].append(sym)
-            entry["total"] += Decimal(m["value"])
-            entry["accs"].add(acc_lbl)
+            entry["values"].append(m["value"] if "환율 미확인" not in m["state"] else None)
+            entry["accs"].add(account)
             if a["provider"] == "binance" and sym.upper() in BSTOCKS:
                 entry["has_rwa"] = True
-    overlaps = [
-        f'<b>{e(" + ".join(v["symbols"]))}</b> {len(v["accs"])}개 계좌 합산 {fmt(v["total"])} {e(ccy)}'
-        + (' <span class="badge-warn">본주+RWA 기초자산 중복</span>' if v["has_rwa"] else "")
-        for (ccy, _), v in sorted(grouped.items())
-        if len(v["accs"]) >= 2
-    ]
-    if len(btc_accs) >= 2 and btc_krw_eq > 0:
-        overlaps.append(
-            f'<b>BTC (거래소·통화 통합)</b> {len(btc_accs)}개 거래소 환산 합산 약 {fmt(btc_krw_eq / Decimal(10000))}만 원'
-        )
+    overlaps = []
+    if len(btc_accounts) >= 2:
+        total, _, valued, _, notes = _krw_subtotal(btc_marks, _reference_rates(book))
+        label = "환산 합계" if valued == len(btc_marks) else "환산 가능분 소계"
+        amount = f"{fmt(total)}원" if valued else "산출 보류"
+        detail = " · " + " · ".join(sorted(notes)) if notes else ""
+        overlaps.append(f'<b>BTC (거래소·통화 통합)</b> {len(btc_accounts)}개 계좌 {label} {amount} '
+                        f'(평가 {valued}/{len(btc_marks)}행){detail}')
+    for (ccy, _), entry in sorted(grouped.items()):
+        if len(entry["accs"]) < 2:
+            continue
+        values = [Decimal(v) for v in entry["values"] if v is not None]
+        coverage = f' ({len(values)}/{len(entry["values"])}행)' if len(values) < len(entry["values"]) else ""
+        label = "평가 가능분 소계" if coverage else "합산"
+        amount = f"{fmt(sum(values))} {e(ccy)}" if values else "산출 보류"
+        badge = ' <span class="badge-warn">본주+RWA 기초자산 중복</span>' if entry["has_rwa"] else ""
+        overlaps.append(f'<b>{e(" + ".join(entry["symbols"]))}</b> {len(entry["accs"])}개 계좌 '
+                        f'{label} {amount}{coverage}{badge}')
     if not overlaps:
         return ""
     return (
@@ -145,102 +186,43 @@ def multi_account_overlap(accounts, book=None):
     )
 
 
-def institutional_risk_strip(accounts, book):
-    """Look-through Factor Exposure, Custody 3-Tier Limit, and Cash Parking Yield monitor (6-Persona Institutional/Bank VOC)."""
-    from agents.portfolio import CASH_NAMES
-    if not accounts or book is None or not book.fx:
-        return ""
-    fx = Decimal(book.fx["price"])
-    usdt_rate = Decimal(book.usdt_usd["price"]) if getattr(book, "usdt_usd", None) else Decimal(1)
-    total_krw = Decimal(0)
-    ai_factor_krw = Decimal(0)
-    tier3_offshore_krw = Decimal(0)
-    tier2_kr_crypto_krw = Decimal(0)
-    free_krw_cash = Decimal(0)
-    sheltered_krw_cash = Decimal(0)
-    usd_fiat_cash = Decimal(0)
-    usdt_cash = Decimal(0)
-
-    for a in accounts:
-        prov = a["provider"]
-        alias_low = (a.get("account") or "").lower()
-        is_sheltered = any(t in alias_low for t in ("isa", "pension", "irp", "연금", "퇴직", "절세"))
-        for m in a.get("marks", ()):
-            if m["value"] is None:
-                continue
-            ccy = m["currency"]
-            val = Decimal(m["value"])
-            mult = Decimal(1) if ccy == "KRW" else (fx if ccy == "USD" else (fx * usdt_rate if ccy == "USDT" else Decimal(0)))
-            if mult <= 0:
-                continue
-            krw_eq = val * mult
-            total_krw += krw_eq
-            if prov == "binance":
-                tier3_offshore_krw += krw_eq
-            elif prov == "upbit":
-                tier2_kr_crypto_krw += krw_eq
-
-            sym_up = m["symbol"].strip().upper()
-            is_cash = sym_up in CASH_NAMES or m["state"].startswith("통화 잔액")
-            if is_cash:
-                if ccy == "KRW":
-                    if is_sheltered:
-                        sheltered_krw_cash += val
-                    else:
-                        free_krw_cash += val
-                elif ccy == "USD":
-                    usd_fiat_cash += val
-                continue
-            if sym_up in ("USDT", "USDC"):
-                usdt_cash += val
-                continue
-
-            canon = _canonical_symbol(prov, m["symbol"])
-            inst_code = m["instrument"][1].upper() if m.get("instrument") else ""
-            if canon.upper() in AI_FACTOR_KEYS or canon in AI_FACTOR_KEYS or inst_code in AI_FACTOR_KEYS:
-                ai_factor_krw += krw_eq
-
-    if total_krw <= 0:
-        return ""
-    ai_pct = (ai_factor_krw / total_krw) * 100
-    t3_pct = (tier3_offshore_krw / total_krw) * 100
-    t1_pct = max(Decimal(0), 100 - t3_pct - (tier2_kr_crypto_krw / total_krw) * 100)
-    est_yield_krw = (free_krw_cash + sheltered_krw_cash) * Decimal("0.0325") + (usd_fiat_cash * fx) * Decimal("0.045")
-
-    ai_badge = (
-        f'<span class="badge-warn">IPS 팩터 상한(45%) 초과 · {ai_pct:.1f}%</span>'
-        if ai_pct > Decimal(45)
-        else f'<span class="badge-pass">AI·반도체·전력 팩터 {ai_pct:.1f}% (한도 ≤45%)</span>'
-    )
-    cust_badge = (
-        f'<span class="badge-warn">해외거래소·RWA 수탁 {t3_pct:.1f}% (권고 ≤15% 초과)</span>'
-        if t3_pct > Decimal(15)
-        else f'<span class="badge-info">제도권 예탁 {t1_pct:.0f}% · 해외수탁 {t3_pct:.1f}%</span>'
-    )
-    liq_parts = [f"D+0 자유원화 {fmt(free_krw_cash / Decimal(10000))}만 원"]
-    if sheltered_krw_cash > 0:
-        liq_parts.append(f"절세계좌내 원화 {fmt(sheltered_krw_cash / Decimal(10000))}만 원")
-    if usd_fiat_cash > 0:
-        liq_parts.append(f"달러예수금 ${fmt(usd_fiat_cash)}")
-    if usdt_cash > 0:
-        liq_parts.append(f"해외거래소 스테이블 {fmt(usdt_cash)} USDT (페그·출금 분리)")
-    yield_note = (
-        f" · 유휴 현금 단기금리(원화 RP 3.25%·달러 SGOV 4.5%) 파킹 시 연 약 <b>{fmt(est_yield_krw / Decimal(10000))}만 원</b> 이자 보강 가능"
-        if est_yield_krw >= Decimal(10000)
-        else ""
-    )
+def institutional_risk_strip(limits):
+    """Display the same checked portfolio limits as the risk radar."""
+    cash_state = limits["cash_floor"]
+    ai_state = limits["ai_cap"]
+    ai_tone = {"충족": "pass", "초과": "warn"}.get(ai_state, "info")
+    cash_tone = {"충족": "pass", "미달": "warn"}.get(cash_state, "info")
+    details = [e(reason) for reason in limits["reasons"]]
+    cash = limits["cash_krw"]
+    if cash is not None:
+        total = limits["total_krw"]
+        details.append(f"전체 법정통화 현금 {fmt(cash)}원 · 원화 환산 평가액 {fmt(total)}원")
+        by_currency = limits["currency_totals"]
+        if "USD" in by_currency:
+            details.append(f"달러 현금 {fmt(by_currency['USD']['cash'])} USD")
+        if by_currency and by_currency.keys() <= {"KRW", "USD"}:
+            won = by_currency.get("KRW", {}).get("cash", Decimal(0))
+            estimate = won * Decimal("0.0325") + (cash - won) * Decimal("0.045")
+            if estimate >= Decimal(10000):
+                details.append(f"연 수익 단순 가정 {fmt(estimate / Decimal(10000))}만 원 "
+                               "(원화 RP 3.25% · 달러 SGOV 4.5% 가정, 세금·비용 전)")
+    custody = limits.get("tier3_pct")
+    if custody is not None:
+        details.append(f"해외거래소·RWA 수탁 {custody:.1f}% · 권고 한도 15%")
     return (
-        '<div class="networth-banner">'
-        f'<div><small>기관·은행 통합 리스크 점검:</small> {ai_badge} {cust_badge}</div>'
-        f'<small>유동성 사다리: {" / ".join(liq_parts)}{yield_note}</small></div>'
+        '<div class="networth-banner"><div><b>포트폴리오 한도 점검</b> · '
+        f'{e(limits["mode"])} · {time(limits["checked"])} '
+        f'<span class="badge-{cash_tone}">현금 하한(35%) {e(cash_state)}</span> '
+        f'<span class="badge-{ai_tone}">IPS 팩터 상한(45%) {e(ai_state)}</span></div>'
+        f'<small>{" · ".join(details)}</small></div>'
     )
 
 
-def networth_and_cards(accounts, book):
+def networth_and_cards(accounts, book, limits):
     return (
-        networth_reference(accounts, book)
+        networth_reference(accounts, book, limits)
         + multi_account_overlap(accounts, book)
-        + institutional_risk_strip(accounts, book)
+        + institutional_risk_strip(limits)
         + currency_cards(accounts)
     )
 
@@ -316,7 +298,7 @@ def variables(package):
     return "".join(out) + "</div>"
 
 
-def panel(directory, package, book=None, accounts=None, *, manager_base=None, detail_base=None):
+def panel(directory, package, book=None, accounts=None, *, manager_base=None, detail_base=None, limits=None):
     from .history_panel import eligible
     if book is None:
         book = live_valuation.read(package)
@@ -336,11 +318,13 @@ def panel(directory, package, book=None, accounts=None, *, manager_base=None, de
         badge,tone = f"주식 원천 {len(recent)}/{len(stock_feeds)} 최근 수신","pending"
     else:
         badge,tone = ("주식 시세 갱신 대기 · 저장값 표시" if book.sources else "주식 시세 연결 대기"),"pending"
+    if limits is None:
+        limits = crash_risk.cash_limits(directory, package, accounts=accounts, quote_book=book, now=now)
     manager = manager_base is not None
     title = "내 포트폴리오" if manager else "계좌 평가"
     out = ['<section id="live-values" data-watch class="live-values"><div class="value-head">'
            f'<h2>{title}</h2><span class="live-badge {tone}">{badge}</span></div>',
-           networth_and_cards(accounts, book)]
+           networth_and_cards(accounts, book, limits)]
     books = [a["as_of"] for a in accounts if a["source"] == "workbook"]
     ticks = [m["at"] for a in accounts for m in a["marks"] if m.get("at")]
     out.append('<div class="valuation-dates"><span>화면 자료 조회 <b>' + time(now.isoformat())

@@ -118,9 +118,12 @@ def heatmap_svg(title, row_labels, col_labels, matrix):
         y = top + i * ch
         cells.append(f'<text x="4" y="{y + 19}" font-size="11" font-weight="650" fill="#E2E8F0">{e(r_lbl[:14])}</text>')
         for j, _ in enumerate(col_labels):
-            v = float(matrix[i][j])
+            v = matrix[i][j]
+            label = "미확인" if v is None else f"{v:+.2f}"
             x = left + j * cw
-            if v >= 0.65:
+            if v is None:
+                bg, fg = "#334155", "#CBD5E1"
+            elif v >= 0.65:
                 bg, fg = "#F23645", "#fff"
             elif v >= 0.35:
                 bg, fg = "#F59E0B", "#0F172A"
@@ -132,7 +135,7 @@ def heatmap_svg(title, row_labels, col_labels, matrix):
                 bg, fg = "#1E293B", "#34D399"
             cells.append(
                 f'<rect x="{x + 2}" y="{y + 2}" width="{cw - 4}" height="{ch - 4}" rx="5" fill="{bg}"/>'
-                f'<text x="{x + cw / 2:.1f}" y="{y + 19}" text-anchor="middle" font-size="11" font-weight="700" fill="{fg}">{v:+.2f}</text>'
+                f'<text x="{x + cw / 2:.1f}" y="{y + 19}" text-anchor="middle" font-size="11" font-weight="700" fill="{fg}">{label}</text>'
             )
     return (
         '<div class="figure-card tv-dark">'

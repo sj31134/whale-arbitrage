@@ -7,19 +7,38 @@ from . import chat_page, crash_risk, visuals
 e = escape
 
 
-def _limits_panel(doc):
-    history = doc.get("limit_history", [])
-    if not history:
-        return '<p>검증된 한도 점검 기록 대기</p>'
+def _limits_summary(limits):
+    days = limits["market_days"]
+    dates = [f'{e(m)} {e(span[0])}' + (f' ~ {e(span[1])}' if span[0] != span[1] else '')
+             for m, span in limits["price_dates"].items()]
+    if limits.get("balance_dates"):
+        lo, hi = limits["balance_dates"]
+        dates.append("원장 " + e(lo) + (" ~ " + e(hi) if lo != hi else ""))
+    if limits.get("fx_at"):
+        dates.append("원/달러 " + e(limits["fx_at"]))
+    if limits.get("usdt_at"):
+        dates.append("USDT/USD " + e(limits["usdt_at"]))
+    reasons = "".join(f"<li>{e(reason)}</li>" for reason in limits["reasons"])
+    return (f'<p><b>{e(limits["mode"])}</b> · AI·반도체 상한 {e(limits["ai_cap"])} · '
+            f'현금 하한 {e(limits["cash_floor"])} · 점검 {e(limits["checked"])}</p>'
+            f'<p>시장별 완료일 KR {e(days["KR"])} · US {e(days["US"])}</p>'
+            + ('<p>자료 기준일·시각 ' + ' · '.join(dates) + '</p>' if dates else '')
+            + (f'<ul>{reasons}</ul>' if reasons else ''))
+
+
+def _limits_panel(doc, limits):
     rows = "".join(
-        f'<tr><td>{e(row["checked"])}</td><td>{e(row["ai_cap"])}</td><td>{e(row["cash_floor"])}</td>'
+        f'<tr><td>{e(row["checked"])}</td><td>{e(row.get("mode", "기존 기록 · 마감 미검증"))}</td>'
+        f'<td>{e(row["ai_cap"])}</td><td>{e(row["cash_floor"])}</td>'
         f'<td>{e(row["us_day"])} · {e(row["us_alert"])}</td></tr>'
-        for row in reversed(history[-10:])
+        for row in reversed(doc.get("limit_history", [])[-10:])
     )
-    return ('<section><h2>최근 한도 점검</h2><p>AI·반도체 분류가 불명확하면 가능한 노출 범위로 상한을 검사합니다. '
-            '대상은 원장에 기록된 자산입니다. 계좌·통화별 현금 기재(0 포함), 환율·평가액·기준일이 부족하면 판정을 보류합니다.</p>'
-            '<table><thead><tr><th>점검 시각 (KST)</th><th>AI·반도체 ≤45%</th><th>현금 ≥35%</th>'
-            f'<th>미국 거래일 · SOXX·NVDA 동반 급락</th></tr></thead><tbody>{rows}</tbody></table></section>')
+    return ('<section><h2>현재 한도 점검</h2>' + _limits_summary(limits)
+            + '<h3>저장한 한도 점검 이력</h3>'
+            + ('<table><thead><tr><th>점검 시각 (KST)</th><th>판정 기준</th><th>AI·반도체 ≤45%</th>'
+               '<th>현금 ≥35%</th><th>미국 거래일 · SOXX·NVDA 동반 급락</th></tr></thead>'
+               f'<tbody>{rows}</tbody></table>' if rows else '<p>검증된 한도 점검 기록 대기</p>')
+            + '</section>')
 
 
 def _macro_panel(doc):
@@ -35,12 +54,22 @@ def _macro_panel(doc):
             '<th>종가</th><th>수집 상태</th></tr></thead><tbody>' + "".join(rows) + '</tbody></table></section>')
 
 
-def alert_strip(directory, package, base):
+def _current_ranking(doc, limits):
+    saved = doc.get("limits", {})
+    evidence = ("mode", "market_days", "price_dates", "balance_dates", "fx_at", "usdt_at", "ai_cap", "cash_floor")
+    return (limits["cash_floor"] != "미확인" and doc.get("risks") and doc.get("heatmap", {}).get("observed_only")
+            and all(limits.get(key) == saved.get(key) for key in evidence))
+
+
+def alert_strip(directory, package, base, limits=None):
     """Compact Top-3 Crash-Risk strip embedded cleanly inside ★ 종합 상황판."""
     doc = crash_risk.read(package)
-    if not doc.get("limits") or not doc.get("risks"):
-        return ('<section id="risk-alert-strip"><h2>폭락 리스크 점검</h2>'
-                f'<p>관측 근거 부족으로 복합충격 순위 산정 대기 · <a href="{e(base)}/risks">한도·근거 확인</a></p></section>')
+    if limits is None:
+        limits = crash_risk.cash_limits(directory, package)
+    if not _current_ranking(doc, limits):
+        return ('<section id="risk-alert-strip" data-watch><h2>폭락 리스크 점검</h2>'
+                + _limits_summary(limits)
+                + f'<p>현재 자료 기준 복합충격 순위 산정 대기 · <a href="{e(base)}/risks">한도·근거 확인</a></p></section>')
     top3 = doc["risks"][:3]
     cards = []
     for idx, r in enumerate(top3, 1):
@@ -48,16 +77,16 @@ def alert_strip(directory, package, base):
         cards.append(
             '<article class="era-card">'
             f'<div class="spread"><b>#{idx} [{e(r["kind"])}] {e(r["title"])}</b>'
-            f'<span class="{cls}">{e(r["status"])} · ρ {r["corr"]:+.2f}</span></div>'
+            f'<span class="{cls}">{e(r["status"])} · {e(r["corr_basis"])} ρ {r["corr"]:+.2f}</span></div>'
             f'<div style="font-size:1.08rem;font-weight:750;margin:.35rem 0;color:#933327">'
             f'-20% 충격 시 {r["stress_loss_pct"]:+.1f}% (노출 {r["exposure_pct"]:.1f}%)</div>'
             f'<small>대응: {e(r["action"])}</small></article>'
         )
     return (
-        '<section id="risk-alert-strip" style="background:#fffaf6;border:2px solid #c26a1b;border-radius:12px;padding:1rem;margin:1rem 0">'
+        '<section id="risk-alert-strip" data-watch style="background:#fffaf6;border:2px solid #c26a1b;border-radius:12px;padding:1rem;margin:1rem 0">'
         '<div class="spread">'
         f'<div><h2 style="margin:0">🚨 내 포트폴리오 핵심 폭락 리스크 TOP 3 (위험점수 {doc["composite_score"]:.0f}/100)</h2>'
-        f'<small>복합충격 예상낙폭 <b>{doc["worst_combo_dd"]:+.1f}%</b> · 발동 경보 <b>{doc["alert_count"]}건</b></small></div>'
+        f'<small>저장한 스캔 {e(doc["updated"])} · 복합충격 예상낙폭 <b>{doc["worst_combo_dd"]:+.1f}%</b> · 발동 경보 <b>{doc["alert_count"]}건</b></small></div>'
         f'<a class="desk-link" href="{e(base)}/risks"><b>전체 매크로·마이크로 차트 &amp; 히트맵 열기 ↗</b></a>'
         '</div>'
         f'<div class="era-grid" style="margin-top:.75rem">{"".join(cards)}</div></section>'
@@ -81,8 +110,9 @@ def render(directory, package, base, csrf, query, css):
         f'<form method="post" action="{e(base)}/desk/manager/risks-run"><input type="hidden" name="csrf" value="{e(csrf)}">'
         '<button type="submit">오늘 폭락 리스크 재스캔</button></form></div>'
     )
-    evidence = _limits_panel(doc) + _macro_panel(doc)
-    if not doc.get("limits") or not doc.get("risks"):
+    live_limits = crash_risk.cash_limits(directory, package)
+    evidence = _limits_panel(doc, live_limits) + _macro_panel(doc)
+    if not _current_ranking(doc, live_limits):
         return (header + '<style>' + css + '</style><main>' + chat_page.navigation(base, "risks")
                 + toolbar + done_banner + evidence
                 + '<p>포트폴리오 평가 또는 매크로 완료 일봉을 확인할 때까지 복합충격 순위 산정을 보류합니다.</p></main></html>').encode()
@@ -98,7 +128,7 @@ def render(directory, package, base, csrf, query, css):
         )
 
     risk_bars = [
-        (r["title"][:16], r["stress_loss_pct"], "#b93829" if r["status"] == "발동 경보" else "#c26a1b", f'ρ {r["corr"]:+.2f}')
+        (r["title"][:16], r["stress_loss_pct"], "#b93829" if r["status"] == "발동 경보" else "#c26a1b", f'{r["corr_basis"]} ρ {r["corr"]:+.2f}')
         for r in doc["risks"][:6]
     ]
     non_ai = max(0.0, round(exp["kr_eq_pct"] + exp["us_rwa_pct"] - exp["ai_semi_pct"], 1))
@@ -112,12 +142,12 @@ def render(directory, package, base, csrf, query, css):
     hm = doc["heatmap"]
     rows_html = []
     for idx, r in enumerate(doc["risks"], 1):
-        cls = "badge-warn" if r["status"] == "발동 경보" else ("badge-info" if r["status"] == "주의" else "badge-pass")
+        cls = "badge-warn" if r["status"] == "발동 경보" else ("badge-info" if r["status"] in ("주의", "미확인") else "badge-pass")
         rows_html.append(
             f'<tr><td><b>#{idx}</b></td>'
             f'<td><span class="badge-info">{e(r["kind"])}</span></td>'
             f'<td><b>{e(r["title"])}</b><br><small>{e(r["trigger"])}</small></td>'
-            f'<td class="num"><b>{r["corr"]:+.2f}</b></td>'
+            f'<td class="num"><b>{r["corr"]:+.2f}</b><br><small>{e(r["corr_basis"])}</small></td>'
             f'<td class="num">{r["exposure_pct"]:.1f}%</td>'
             f'<td class="num" style="color:#933327;font-weight:700">{r["stress_loss_pct"]:+.1f}%</td>'
             f'<td><span class="{cls}">{e(r["status"])}</span><br><small>{e(r["action"])}</small></td></tr>'
@@ -149,7 +179,7 @@ def render(directory, package, base, csrf, query, css):
         + visuals.hbar_svg("상위 6대 리스크 -20% 충격 시 계좌 손실(%)", risk_bars, unit="%", limit=20, limit_label="MDD 한도 -20%")
         + '</div>',
         '<div class="figure-grid">'
-        + visuals.heatmap_svg("6대 매크로 상관 (공통 관측 부족 시 모형 가정)", hm["labels"], hm["labels"], hm["matrix"])
+        + visuals.heatmap_svg("6대 매크로 상관 · 공통 종가 25일 이상", hm["labels"], hm["labels"], hm["matrix"])
         + visuals.flow_svg("매일 폭락 리스크 방어 루틴", [
             ("1단계", "트리거 확인", "10Y≥5%·VIX≥25·AI>45% 적신호 체크", "#b93829"),
             ("2단계", "현금 35% 충전", "반등일 비핵심주 매도→RP/SGOV", "#c26a1b"),

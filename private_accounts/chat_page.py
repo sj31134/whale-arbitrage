@@ -16,7 +16,7 @@ def e(value):
 def navigation(base, active):
     core_items = [
         ("manager", "★ 홈 상황판", f"{base}/desk/manager"),
-        ("tournament", "🏆 최종 우승", base + "/tournament"),
+        ("tournament", "트랙별 선발", base + "/tournament"),
         ("risks", "🚨 폭락 리스크", base + "/risks"),
         ("portfolio", "💼 내 계좌", base + "/portfolio"),
         ("discover", "🔎 대장주 발굴", base + "/discover"),
@@ -24,6 +24,7 @@ def navigation(base, active):
     ]
     lab_items = [
         ("research", "가설 연구장", base + "/research"),
+        ("hold-replay", "홀드 판단 복기", base + "/hold-replay"),
         ("strategies", "전략·백테스트", base + "/strategies"),
         ("quant", "퀀트·차트 검증", base + "/quant"),
     ]
@@ -302,15 +303,16 @@ def manager_research(board, ordered, base):
 
 
 def manager_sections(directory, package, base, screen, *, ordered=None, research_update=True, position=None, frame="day"):
-    from . import crash_risk_page, live_valuation, research_page, tax_shelter, tournament_page
+    from . import crash_risk, crash_risk_page, live_valuation, research_page, tax_shelter, tournament_page
     book = live_valuation.read(package)
     board = intel.board(directory, package, quote_book=book) if research_update else None
     accounts = board["accounts"] if board else live_panel.portfolio_accounts(directory, package, quote_book=book)
+    limits = crash_risk.cash_limits(directory, package, accounts, book)
     banner = tournament_page.champion_banner(package, base)
-    risks_bar = crash_risk_page.alert_strip(directory, package, base)
+    risks_bar = crash_risk_page.alert_strip(directory, package, base, limits=limits)
     tax_bar = tax_shelter.compact_strip(directory, package, base, quote_book=book, accounts=accounts)
-    cockpit = research_page.action_cockpit(directory, package, base, quote_book=book, accounts=accounts)
-    panel = live_panel.panel(directory, package, book, accounts, manager_base=base)
+    cockpit = research_page.action_cockpit(directory, package, base, quote_book=book, accounts=accounts, limits=limits)
+    panel = live_panel.panel(directory, package, book, accounts, manager_base=base, limits=limits)
     panel += history_panel.position_history(package, accounts, base, position, frame, manager=True, screen=screen)
     panel = banner + risks_bar + tax_bar + cockpit + '<div class="account-workspace">' + panel + "</div>"
     if board is not None:
@@ -338,7 +340,7 @@ def render(directory, package, base, csrf, room, css, show_all=False, feedback_o
         f'<div class="desk-title"><h1>{e(research.NAMES[room])}</h1><details><summary>담당 역할·판단 기준</summary>'
         f'<b>{e(persona.role)}</b><p>{e(persona.lens)}</p>'
         f'<p>{e(persona.reconsider)}</p></details></div>',
-        ('<nav class="manager-jumps" aria-label="매니저 화면 섹션"><a href="#tournament-champions">🏆 최종 우승</a>'
+        ('<nav class="manager-jumps" aria-label="매니저 화면 섹션"><a href="#tournament-champions">트랙별 선발</a>'
          '<a href="#risk-alert-strip">🚨 폭락 리스크</a>'
          '<a href="#action-cockpit">오늘 행동 답안지</a>'
          f'<a href="{e(base)}/discover">포트폴리오 외 신규 대장주 발굴</a>'

@@ -1,20 +1,14 @@
-"""Multi-league knockout tournament engine across accumulated stocks, strategies, and patterns.
-
-Reads only public/research caches and system rules (zero personal holdings or balances)
-to crown a single clear Champion Stock, Champion Strategy, and Champion Execution Pattern
-while preserving the complete elimination bracket and historical tournament ledger.
-"""
+"""Rank public research candidates within each track and keep dated decisions."""
 
 from datetime import date, datetime
 import hashlib
 import json
 import math
 from pathlib import Path
-from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
 from agents import intelligence as intel
-from . import contrarian, discovery, strategy_catalog
+from . import contrarian, contrarian_value, discovery, reports, strategy_catalog
 
 FILE = "tournament_board.json"
 HISTORY_FILE = "tournament_history.json"
@@ -64,7 +58,8 @@ def _has_session_close(row, days, now):
     if market not in days or row.get("price_session") != "close":
         return False
     try:
-        source = urlsplit(row["price_source"])
+        if not contrarian_value.public_document(row.get("price_source")):
+            return False
         stamp = row["price_as_of"]
         if len(stamp) == 10:
             day = date.fromisoformat(stamp)
@@ -72,12 +67,13 @@ def _has_session_close(row, days, now):
             at = datetime.fromisoformat(stamp)
             if not at.tzinfo or at > now:
                 return False
-            day = at.astimezone(intel.KST if market == "KR" else ZoneInfo("America/New_York")).date()
-        score = float(row["total"])
+            local = at.astimezone(intel.KST if market == "KR" else ZoneInfo("America/New_York"))
+            day = local.date()
+            _, close = discovery._session_hours(market, day.isoformat())
+            if local.time().replace(second=0, microsecond=0) != close:
+                return False
         price = float(row["price"])
-        return (day.isoformat() == days[market] and source.scheme == "https" and bool(source.hostname)
-                and not source.username and not source.password
-                and bool(row.get("symbol") and row.get("name")) and math.isfinite(score)
+        return (day.isoformat() == days[market] and bool(row.get("symbol") and row.get("name"))
                 and math.isfinite(price) and price > 0)
     except (KeyError, ValueError, TypeError, OverflowError):
         return False
@@ -95,150 +91,127 @@ def _match(round_name, side_a, side_b, winner_id, score_a, score_b, reason):
     )
 
 
-def _stock_tournament(package, radar, disc, regime, days, now):
-    sources = (radar, disc)
-    raw = [doc.get("candidates") or [] for doc in sources]
-    contrarian_cands, disc_cands = [
-        [row for row in rows if _has_session_close(row, days, now)]
-        if doc.get("status") in ("partial", "complete") else []
-        for doc, rows in zip(sources, raw)
-    ]
-    complete = (all(doc.get("status") == "complete" for doc in sources)
-                and all((contrarian_cands, disc_cands))
-                and len(contrarian_cands) + len(disc_cands) == sum(map(len, raw)))
-    playbooks = contrarian.playbooks(package) if package is not None else []
-    pb_by_sym = {p.get("symbol"): p for p in playbooks}
-
-    # Round 1: Hard Filter Elimination (Separating survivors from knocked-out candidates)
-    eliminated = []
-    survivors_contrarian = []
-    for c in contrarian_cands:
-        sym = c.get("symbol", "")
-        p3 = int(c.get("piotroski_3", 2))
-        gov = c.get("gov_tier", "G1")
-        rec_pct = float((c.get("sizing") or {}).get("recommended_pct") or 0.0)
-        if not c.get("trap_shield_ok") or rec_pct <= 0.0:
-            eliminated.append(dict(
-                symbol=sym, name=c.get("name", sym), league="역발상",
-                reason=(str(c.get("crowd_fear") or "관문 미달").split("]")[0].lstrip("[")[:60]),
-            ))
-        elif p3 < 3:
-            eliminated.append(dict(
-                symbol=sym, name=c.get("name", sym), league="역발상",
-                reason=f"Piotroski {p3}/3 감속 (3Q 실적 반전 검증 필요)",
-            ))
-        elif gov == "G2":
-            eliminated.append(dict(
-                symbol=sym, name=c.get("name", sym), league="역발상",
-                reason="거버넌스 G2 고위험 (단일 상한 25% 하드캡)",
-            ))
-        else:
-            survivors_contrarian.append(c)
-
-    # Sort contrarian survivors cleanly by Governance -> Playbook verification -> Score
-    def _c_rank(c):
-        gov_bonus = {"G0": 6.0, "G1": 2.0, "G2": -10.0}.get(c.get("gov_tier", "G1"), 0.0)
-        pb_bonus = 4.0 if c.get("symbol") in pb_by_sym else 0.0
-        return float(c.get("total", 0.0)) + gov_bonus + pb_bonus
-
-    survivors_contrarian.sort(key=_c_rank, reverse=True)
-
-    # Core Momentum Track (/discover): pick top KR and top US leader
-    def leader(market):
-        return max((c for c in disc_cands if c["market"] == market),
-                   key=lambda c: float(c["total"]), default=None)
-
-    kr_top, us_top = leader("KR"), leader("US")
-    matches = []
-    # Bracket Match 1: Contrarian Semi-Final (#1 vs #2 clean Piotroski 3/3)
-    if len(survivors_contrarian) >= 2:
-        c1, c2 = survivors_contrarian[0], survivors_contrarian[1]
-        matches.append(_match(
-            "역발상 4강 · Piotroski 3/3 + 추세 돌파",
-            f'{c1["name"]} ({c1["symbol"]} · {c1["gov_tier"]})',
-            f'{c2["name"]} ({c2["symbol"]} · {c2["gov_tier"]})',
-            c1["symbol"], _c_rank(c1), _c_rank(c2),
-            f'{c1["name"]}이 계약서 검증·펀더멘털/거버넌스 종합 점수 우위 ({_c_rank(c1):.1f} vs {_c_rank(c2):.1f})',
-        ))
-        contrarian_champ = c1
-        runner_up = c2
-    elif survivors_contrarian:
-        contrarian_champ = survivors_contrarian[0]
-        runner_up = None
-        matches.append(_match(
-            "역발상 단독 결승 진출",
-            f'{contrarian_champ["name"]} ({contrarian_champ["symbol"]})',
-            "추가 비교 후보 없음",
-            contrarian_champ["symbol"], _c_rank(contrarian_champ), 0.0,
-            "현재 검증된 표본에서 한 종목이 선발 조건을 충족했습니다.",
-        ))
+def _source_track(doc, days, now):
+    raw = doc.get("candidates") or []
+    rows = [row for row in raw if _has_session_close(row, days, now)]
+    if doc.get("status") not in ("complete", "partial"):
+        rows = []
+    if not rows:
+        status, reason = "unavailable", "목표 거래일의 공개 완료 종가를 확인할 수 없습니다."
+    elif doc.get("status") != "complete" or len(rows) != len(raw):
+        status, reason = "partial", "후보군의 완료 종가 또는 선발 입력이 일부 빠졌습니다."
     else:
-        contrarian_champ = None
-        runner_up = None
+        status, reason = "complete", ""
+    return rows, dict(status=status, reason=reason, count=len(rows), leader=None)
 
-    # Bracket Match 2: Discover Core KR Leader vs US Leader (adjusted by current regime)
-    core_champ = None
-    core_score = None
-    if kr_top and us_top and regime["phase1"] is not None:
-        kr_score = float(kr_top["total"]) - (5.0 if regime["phase1"] else 0.0)
-        us_score = float(us_top["total"])
-        core_champ = us_top if us_score >= kr_score else kr_top
-        core_score = max(kr_score, us_score)
-        matches.append(_match(
-            "코어 대장주 결승 · KR 1위 vs US 1위",
-            f'{kr_top["name"]} ({kr_top["symbol"]})', f'{us_top["name"]} ({us_top["symbol"]})',
-            core_champ["symbol"], kr_score, us_score, f'{regime["label"]} 적용 후 코어 트랙 최고 점수',
-        ))
 
-    champion = None
-    reason = "검증된 완료 종가 후보가 없습니다."
-    status = "unavailable"
-    if contrarian_cands or disc_cands:
-        status = "partial"
-        reason = "일부 표본 또는 국면 자료가 빠져 통합 우승을 보류합니다."
-    if complete and core_champ:
-        status = "no_qualifier"
-        reason = "역발상 관문 통과 종목이 없습니다."
-        if contrarian_champ:
-            c = contrarian_champ
-            pb = pb_by_sym.get(c["symbol"]) or {}
-            weight = (pb.get("sizing") or {}).get("recommended_pct")
-            if weight is None:
-                weight = c["sizing"]["recommended_pct"]
-            if 0 < float(weight) <= 100:
-                weight = float(weight)
+def _track_leader(candidate, score):
+    return dict(symbol=candidate["symbol"], name=candidate["name"], market=candidate["market"],
+                score=round(score, 1), price_as_of=candidate["price_as_of"],
+                price_source=candidate["price_source"])
+
+
+def _verified_value(candidate, ledger, now):
+    """Reproduce the independent scenarios from the report available at the price cutoff."""
+    if candidate.get("valuation_model") != contrarian_value.MODEL or not candidate.get("valuation"):
+        return False
+    try:
+        cutoff = contrarian.valuation_cutoff(candidate["market"], candidate["price_as_of"], now)
+        value = contrarian_value.valuation(ledger, candidate["market"], candidate["symbol"],
+                                           candidate["currency"], cutoff)
+        if not value or candidate["valuation"] != value:
+            return False
+        metrics = contrarian_value.scenarios(value, candidate["price"])
+        return (math.isfinite(float(candidate["total"])) and candidate["margin_pct"] == metrics["margin_pct"]
+                and candidate["target_price"] == metrics["target_price"])
+    except (KeyError, TypeError, ValueError, ArithmeticError):
+        return False
+
+
+def _stock_tournament(radar, disc, regime, days, now, ledger):
+    contrarian_cands, contrarian_track = _source_track(radar, days, now)
+    core_cands, core_track = _source_track(disc, days, now)
+    eliminated = []
+    survivors = []
+    for c in contrarian_cands:
+        if not _verified_value(c, ledger, now):
+            reason = "독립 가치평가의 공시·산정 근거 미확인"
+        elif c["margin_pct"] < 25.0:
+            reason = "독립 가치평가의 안전마진 25% 미달"
+        elif not c.get("trap_shield_ok"):
+            reason = "독립 가치평가·안전마진 또는 역발상 선별 관문 미달"
+        elif c.get("piotroski_3") != 3:
+            reason = "Piotroski 세 항목 중 일부 미충족"
+        elif c.get("gov_tier") not in ("G0", "G1"):
+            reason = "거버넌스 기준 미충족 또는 등급 미확인"
+        else:
+            survivors.append(c)
+            continue
+        eliminated.append(dict(symbol=c["symbol"], name=c["name"], league="역발상", reason=reason))
+
+    def contrarian_rank(c):
+        return float(c["total"]) + {"G0": 6.0, "G1": 2.0}[c["gov_tier"]]
+
+    survivors.sort(key=lambda c: (-contrarian_rank(c), c["market"], c["symbol"]))
+    matches = []
+    if contrarian_track["status"] == "complete":
+        if survivors:
+            candidate = survivors[0]
+            leader = _track_leader(candidate, contrarian_rank(candidate))
+            leader["valuation"] = {k: candidate["valuation"][k] for k in
+                                   ("as_of", "valid_until", "filing_url", "multiple_url", "report")}
+            reason = (f'공시 EPS와 평가 배수로 계산한 안전마진은 {candidate["margin_pct"]:.1f}%입니다. '
+                      '가격 필터와 사전 설정한 Piotroski 3/3·거버넌스 등급을 적용한 트랙 1위입니다.')
+            contrarian_track.update(leader=leader, reason=reason)
+            if len(survivors) > 1:
+                runner = survivors[1]
                 matches.append(_match(
-                    "최종 결승전 · 역발상 우승 vs 코어 우승",
-                    f'[역발상] {c["name"]} ({c["symbol"]})', f'[코어] {core_champ["name"]} ({core_champ["symbol"]})',
-                    c["symbol"], _c_rank(c), core_score, "기존 선발 규칙은 역발상 적격 후보를 최종 후보로 우선합니다.",
-                ))
-                champion = dict(symbol=c["symbol"], name=c["name"], market=c["market"],
-                                recommended_pct=weight, cash_reserve_pct=round(100 - weight, 1),
-                                track="역발상", score=round(_c_rank(c), 1), price_as_of=c["price_as_of"],
-                                price_source=c["price_source"], catalyst=c.get("catalyst_12m", ""),
-                                summary=f'검증 종가 기준의 연구 후보입니다. 모형 비중 {weight:.1f}%')
-                status, reason = "complete", "양쪽 후보군의 시장별 완료 종가를 대조했습니다."
-            else:
-                reason = "선정 후보의 모형 비중 조건을 충족하지 못했습니다."
+                    "역발상 트랙", candidate["name"] + " (" + candidate["symbol"] + ")",
+                    runner["name"] + " (" + runner["symbol"] + ")", candidate["symbol"],
+                    contrarian_rank(candidate), contrarian_rank(runner), contrarian_track["reason"]))
+        else:
+            reason = "독립 가치평가 또는 역발상 선발 요건을 확인한 후보가 없습니다."
+            contrarian_track.update(status="no_qualifier", reason=reason)
 
-    kr_watchlist = [
-        f'{c["name"]}({c["symbol"]})'
-        for c in contrarian_cands
-        if c.get("market") == "KR" and c.get("symbol") in ("035900", "000100")
-    ]
-    return dict(
-        pool_count=len(contrarian_cands) + len(disc_cands), status=status, reason=reason,
-        source_days={m: days[m] for m in days if any(c["market"] == m for rows in (disc_cands, contrarian_cands) for c in rows)},
-        contrarian_pass_count=len(survivors_contrarian),
-        champion=champion,
-        runner_up=(f'{runner_up["name"]} ({runner_up["symbol"]} · {runner_up.get("sizing", {}).get("recommended_pct", 0):.1f}%)' if runner_up else "없음"),
-        core_champion=f'{core_champ["name"]} ({core_champ["symbol"]})' if core_champ else "미확인",
-        core_score=core_score, runner_score=_c_rank(runner_up) if runner_up else None,
-        kr_watchlist=", ".join(kr_watchlist) if kr_watchlist else "없음 (과열/손익비 대기)",
-        matches=matches,
-        eliminated_sample=eliminated[:10],
-        eliminated_count=len(eliminated),
-    )
+    if core_track["status"] == "complete" and any(
+            c.get("inputs_partial") or not isinstance(c.get("total"), (int, float))
+            or not math.isfinite(c["total"]) for c in core_cands):
+        core_track.update(status="partial", reason="일부 코어 후보의 점수 근거가 부족합니다.")
+    if core_track["status"] == "complete":
+        market_leaders = {}
+        for market in ("KR", "US"):
+            pool = [c for c in core_cands if c["market"] == market]
+            if pool:
+                market_leaders[market] = min(pool, key=lambda c: (-float(c["total"]), c["symbol"]))
+        if len(market_leaders) < 2:
+            core_track.update(status="partial", reason="한·미 양 시장의 발굴 후보가 모두 필요합니다.")
+        elif regime["phase1"] is None:
+            core_track.update(status="partial", reason="양국 벤치마크의 목표 거래일 수익률 확인이 필요합니다.")
+        else:
+            kr, us = market_leaders["KR"], market_leaders["US"]
+            kr_score = float(kr["total"]) - (5.0 if regime["phase1"] else 0.0)
+            us_score = float(us["total"])
+            candidate = us if us_score >= kr_score else kr
+            reason = (f'{regime["label"]}의 공개 발굴 점수 순위입니다. 미국 가치 점수에는 사전 가정이 포함됩니다. '
+                      "방어 국면은 한국 후보에 5점 감점하며 동점이면 미국 후보를 우선합니다.")
+            core_track.update(leader=_track_leader(candidate, max(kr_score, us_score)), reason=reason)
+            matches.append(_match("코어 트랙", kr["name"] + " (" + kr["symbol"] + ")",
+                                  us["name"] + " (" + us["symbol"] + ")", candidate["symbol"],
+                                  kr_score, us_score, reason))
+
+    tracks = dict(contrarian=contrarian_track, core=core_track)
+    if all(t["status"] == "unavailable" for t in tracks.values()):
+        status = "unavailable"
+    elif all(t["status"] in ("complete", "no_qualifier") for t in tracks.values()):
+        status = "complete"
+    else:
+        status = "partial"
+    return dict(pool_count=len(contrarian_cands) + len(core_cands), status=status, champion=None,
+                reason="두 트랙의 같은 기간 비용 차감 수익률과 최대낙폭을 대조한 결과가 없어 통합 1위는 보류합니다.",
+                tracks=tracks, source_days={m: days[m] for m in days
+                    if any(c["market"] == m for c in contrarian_cands + core_cands)},
+                contrarian_pass_count=len(survivors), matches=matches,
+                eliminated_sample=eliminated[:10], eliminated_count=len(eliminated))
 
 
 def _strategy_tournament(package, regime):
@@ -363,12 +336,15 @@ def run_tournament(package=None, *, now=None, completed_days=None, persist=True)
             for m in ("KR", "US")}
     disc = discovery.read(package) or {}
     regime = _live_regime_phase(disc, days)
-    stocks = _stock_tournament(package, contrarian.read(package) or {}, disc, regime, days, now)
+    radar = contrarian.read(package, now=now) or {}
+    ledger = reports.read(package) if package is not None else {}
+    stocks = _stock_tournament(radar, disc, regime, days, now, ledger)
     strategies = _strategy_tournament(package, regime)
     patterns = _pattern_tournament(package)
     result = dict(days=days, stocks=stocks, strategies=strategies, patterns=patterns)
-    confirmed = stocks["status"] == "complete"
-    digest_src = json.dumps(result, sort_keys=True, ensure_ascii=False)
+    tracks = stocks["tracks"]
+    confirmed = any(t["leader"] for t in tracks.values())
+    digest_src = json.dumps(dict(days=days, tracks=tracks, regime=regime["label"]), sort_keys=True, ensure_ascii=False)
     battle_id = hashlib.sha256(digest_src.encode()).hexdigest()[:12] if confirmed else None
     board = dict(updated=stamp, battle_id=battle_id, regime=regime, **result)
     if package is None:
@@ -377,19 +353,20 @@ def run_tournament(package=None, *, now=None, completed_days=None, persist=True)
     legacy = intel.private_json(package, HISTORY_FILE, {}).get("items", [])
 
     def merge(old):
-        if "history" in old and old.get("updated", "") > stamp:
+        if "tracks" in old.get("stocks", {}) and old.get("updated", "") > stamp:
             return old
         items = list(old.get("history", legacy))
-        last = old.get("last_confirmed")
+        last = dict(old.get("last_track_results", {}))
         if confirmed:
-            champ = stocks["champion"]
-            label = f'{champ["name"]} ({champ["symbol"]})'
-            last = dict(champion=label, days=days, battle_id=battle_id, price_source=champ["price_source"])
-            if not any(row["battle_id"] == battle_id for row in items):
-                items.insert(0, dict(updated=stamp, battle_id=battle_id, days=days, regime=regime["label"],
-                                     champion_stock=label, champion_strategy=strategies["champion"]["name"],
+            for track, data in tracks.items():
+                if data["leader"]:
+                    last[track] = dict(days=days, leader=data["leader"], battle_id=battle_id)
+            if not any(row.get("battle_id") == battle_id for row in items):
+                strategy = strategies["champion"]
+                items.insert(0, dict(updated=stamp, battle_id=battle_id, days=days, tracks=tracks,
+                                     regime=regime["label"], champion_strategy=strategy["name"] if strategy else None,
                                      champion_pattern=patterns["champion"]["name"]))
-        return dict(board, last_confirmed=last, history=items[:100])
+        return dict(board, last_track_results=last, history=items[:100])
 
     if not persist:
         return merge(read(package))

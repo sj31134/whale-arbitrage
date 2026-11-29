@@ -7,7 +7,7 @@ from zoneinfo import ZoneInfo
 import pytest
 
 from agents import intelligence
-from private_accounts import contrarian, contrarian_page, store
+from private_accounts import contrarian, contrarian_page, contrarian_value, reports, store
 
 
 def _fake_yahoo_uncrowded(url):
@@ -64,45 +64,30 @@ def test_contrarian_half_kelly_piotroski_and_dual_time_stop(tmp_path):
         assert cand["catalyst_months"] <= contrarian.MAX_HORIZON_MONTHS
         assert cand["catalyst_12m"] and cand["time_stop"]
         assert cand["piotroski_3"] in (1, 2, 3)
-        if cand["symbol"] == "LULU":
-            assert not cand["trap_shield_ok"] and cand["sizing"]["recommended_pct"] == 0.0
-        if cand["trap_shield_ok"]:
-            assert cand["piotroski_3"] >= 2
-            assert 25.0 <= cand["sizing"]["recommended_pct"] <= 50.0
-            assert 0.0 < cand["sizing"]["kelly_half_pct"] < cand["sizing"]["kelly_full_pct"]
+        assert not cand["trap_shield_ok"]
+        assert all(cand[k] is None for k in ("target_price", "margin_pct", "asymmetry", "total"))
+        assert cand["sizing"]["recommended_pct"] is None
     top = doc["candidates"][0]
-    assert top["trap_shield_ok"] and top["piotroski_3"] == 3 and not top["ex_tenbagger"]
-    assert top["mult_5y_low"] <= contrarian.EX_TENBAGGER_CEILING
-    # Piotroski 3/3 candidates sort ahead of 2/3 candidates among passing 6M catalysts
-    p3_top = [c for c in doc["candidates"] if c["trap_shield_ok"] and c["piotroski_3"] == 3]
-    assert len(p3_top) >= 10
 
     # 2. CoT-ERR-01 & COT-ERR-04 Guardrails: >3.6x run-up, recent bubble hangover, AND falling knives are blocked to 0%
     bars_1y = [200.0 - 0.3 * i for i in range(150)] + [150.0 for _ in range(102)]
     bars_5y_run = [20.0] * 50 + [150.0] * 200  # 150 / 20 = 7.5x > 3.6x ceiling
     already_ran = contrarian._score_candidate(contrarian.CONTRARIAN_UNIVERSE[0], bars_1y, 150.0, five_yr_closes=bars_5y_run)
-    assert already_ran["ex_tenbagger"] and not already_ran["trap_shield_ok"] and already_ran["sizing"]["recommended_pct"] == 0.0
+    assert already_ran["ex_tenbagger"] and not already_ran["trap_shield_ok"] and already_ran["sizing"]["recommended_pct"] is None
 
     # COT-ERR-04a: Spiked 4.5x above 5Y low in past 52W, then crashed below 60MA (bubble hangover, even if cur/5Y_low <= 3.6)
     bars_bubble_1y = [90.0 - 0.25 * i for i in range(200)] + [40.0 for _ in range(52)]
     bubble_hang = contrarian._score_candidate(contrarian.CONTRARIAN_UNIVERSE[0], bars_bubble_1y, 35.0, five_yr_closes=[20.0] * 100 + bars_bubble_1y)
-    assert bubble_hang["ex_tenbagger"] and not bubble_hang["trap_shield_ok"] and bubble_hang["sizing"]["recommended_pct"] == 0.0
+    assert bubble_hang["ex_tenbagger"] and not bubble_hang["trap_shield_ok"] and bubble_hang["sizing"]["recommended_pct"] is None
 
     # COT-ERR-04b: Falling knife strictly below both 20MA (-1.5%+) and 60MA (-3.0%+)
     bars_knife = [160.0] * 120 + [140.0 - 0.45 * i for i in range(132)]
     knife_res = contrarian._score_candidate(contrarian.CONTRARIAN_UNIVERSE[0], bars_knife, 75.0, five_yr_closes=[85.0] * 100 + bars_knife)
-    assert not knife_res["trap_shield_ok"] and knife_res["sizing"]["recommended_pct"] == 0.0 and "낙하하는 칼날" in knife_res["crowd_fear"]
+    assert not knife_res["trap_shield_ok"] and knife_res["sizing"]["recommended_pct"] is None and "낙하하는 칼날" in knife_res["crowd_fear"]
 
-    # 3. CoT-ERR-02 & Half-Kelly Guardrails: BOTH 5~8% dilution AND >50% Full-Kelly overbetting raise ValueError
-    bad_diluted = dict(top, sizing=dict(top["sizing"], recommended_pct=8.0))
-    with pytest.raises(ValueError, match="분산 비중"):
-        contrarian.validate_contrarian_invariants(bad_diluted)
-    bad_overbet = dict(top, sizing=dict(top["sizing"], recommended_pct=65.0))
-    with pytest.raises(ValueError, match="단일 상한"):
-        contrarian.validate_contrarian_invariants(bad_overbet)
-    bad_g2_cap = dict(top, gov_tier="G2", sizing=dict(top["sizing"], recommended_pct=35.0))
-    with pytest.raises(ValueError, match="단일 상한"):
-        contrarian.validate_contrarian_invariants(bad_g2_cap)
+    for weight in (0, 8, 25, 35, 65):
+        with pytest.raises(ValueError, match="권고비중"):
+            contrarian.validate_contrarian_invariants(dict(top, sizing=dict(recommended_pct=weight)))
 
     # 4. CoT-ERR-03 Guardrail: >12M multi-year buy-and-hold horizons are strictly rejected
     for bad_horizon in ("24개월", "36개월", "3년", "5~10년 존버", "장기보유"):
@@ -123,7 +108,7 @@ def test_contrarian_half_kelly_piotroski_and_dual_time_stop(tmp_path):
     with pytest.raises(ValueError):
         contrarian.save_playbook(pkg, dict(
             market="KR", symbol="058470", name="리노공업", archetype="hynix_bottleneck",
-            entry="52400", floor="60000", target="120000", horizon="6~9개월",
+            entry="-1", floor="60000", target="120000", horizon="6~9개월",
             crowd_view="스마트폰 둔화 우려", variant_insight="AI 칩 R&D 소켓 독점", kill_switch="점유율 이탈",
             url="https://dart.fss.or.kr/",
         ))
@@ -143,10 +128,9 @@ def test_contrarian_half_kelly_piotroski_and_dual_time_stop(tmp_path):
         crowd_view="스마트폰 업황 둔화·일회성 파업 감익으로 -59% 과매도", variant_insight="OPM 47.7% + 2배 증설 가동 임박",
         kill_switch="초미세 소켓 점유율 하락", url="https://dart.fss.or.kr/",
     ))
-    assert saved["passes"] and saved["horizon_months"] == 9 and saved["piotroski_3"] == 3 and saved["gov_tier"] == "G2"
-    assert saved["sizing"]["recommended_pct"] == 25.0
-    t1, t2, t3 = [float(x) for x in saved["tranches"]]
-    assert t1 > t2 > t3 >= float(saved["floor"])
+    assert not saved["passes"] and saved["horizon_months"] == 9 and saved["piotroski_3"] == 3 and saved["gov_tier"] == "G2"
+    assert saved["sizing"]["recommended_pct"] is None and saved["target_price"] is None
+    assert "tranches" not in saved and "win_prob" not in saved
 
     # Distressed / dilution-prone stock is rejected to 0% (never 5% "probe")
     blocked = contrarian.save_playbook(pkg, dict(
@@ -155,18 +139,18 @@ def test_contrarian_half_kelly_piotroski_and_dual_time_stop(tmp_path):
         crowd_view="단순 낙폭과대", variant_insight="비용 절감",
         kill_switch="유상증자", url="https://dart.fss.or.kr/",
     ))
-    assert not blocked["passes"] and blocked["sizing"]["recommended_pct"] == 0.0
+    assert not blocked["passes"] and blocked["sizing"]["recommended_pct"] is None
 
     # Render /contrarian: held 214150 hidden by default, shown with include_held=1
     html_def = contrarian_page.render(directory, pkg, "/unit", "csrf1", {}, "").decode()
     for keyword in (
-        "에이전트 Chain-of-Thought(사고과정) 오류 복기",
+        "과거 판정 오류 기록",
         "COT-ERR-03",
         "Half-Kelly",
         "Bessembinder",
         "Piotroski",
-        "3M 숫자 점검 + 6M 본 Time-Stop",
-        "5%~8% 백화점 분산",
+        "권고비중 보류",
+        "가치평가 근거 대기",
     ):
         assert keyword in html_def
     assert "(214150 ·" not in html_def
@@ -225,7 +209,7 @@ def test_contrarian_http_routes_and_csrf(tmp_path, dashboard_http, monkeypatch):
             return resp.status, resp.read().decode(), resp.getheader("Location")
 
         code, page, _ = req("GET", "/contrarian")
-        assert code == 200 and "Half-Kelly 2종목 압축 전략실" in page
+        assert code == 200 and "역발상 · 공시 기반 가치평가" in page
         csrf = re.search(r'name="csrf" value="([^"]+)"', page)[1]
         assert req("POST", "/desk/manager/contrarian-run", {"csrf": "bad"})[0] == 403
         st, _, loc = req("POST", "/desk/manager/contrarian-run", {"csrf": csrf})
@@ -256,3 +240,113 @@ def test_contrarian_http_routes_and_csrf(tmp_path, dashboard_http, monkeypatch):
         assert st2 == 303 and loc2.endswith("/contrarian?done=saved#my-playbooks")
         code3, page3, _ = req("GET", "/contrarian")
         assert code3 == 200 and "Onto Innovation (US:ONTO)" in page3 and "Piotroski 3/3" in page3 and "Half-Kelly" in page3
+
+
+def test_published_scenarios_filter_price_instead_of_following_it(tmp_path, monkeypatch):
+    spec = next(s for s in contrarian.CONTRARIAN_UNIVERSE if s[1] == "US" and s[7] >= 30 and s[8] == 3)
+    market, symbol = spec[1], spec[0]
+    now = datetime(2026, 11, 27, 9, 0, tzinfo=intelligence.KST)
+    publish_time = now
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return publish_time.astimezone(tz)
+
+    monkeypatch.setattr(reports, "datetime", Clock)
+    monkeypatch.setattr(contrarian, "datetime", Clock)
+    filing = "https://www.sec.gov/Archives/edgar/data/123/000000012326000001/synthetic.htm"
+    peer = "https://example.org/research/peer-comparison.pdf"
+    stamp = now.isoformat()
+    doc = dict(title="합성 가치평가", as_of=stamp, status="검토 완료", conclusion="모의 비교군 배수",
+               downside="실적 둔화", revisit="EPS 수정 또는 비교군 변동",
+               sources=[dict(label=f"EPS {market}:{symbol} USD/share 2025-12-31 10", as_of=stamp, url=filing),
+                        dict(label=f"PE {market}:{symbol} 10 16 20 2027-05-31", as_of=stamp, url=peer)])
+    report_id = reports.publish(tmp_path, "equities", doc)
+    v = contrarian_value.valuation(reports.read(tmp_path), market, symbol, "USD", now)
+    assert v["report"] == report_id and v["eps"] == "10" and v["multiples"] == ["10", "16", "20"]
+    assert v["filing_url"] == filing and v["multiple_url"] == peer
+    monkeypatch.setattr(contrarian, "CONTRARIAN_UNIVERSE", (spec,))
+    after = now + timedelta(days=1)
+    scan = contrarian.refresh(tmp_path, fetcher=_fake_yahoo_uncrowded, now=after)
+    first, = scan["candidates"]
+    assert first["trap_shield_ok"] and first["target_price"] == 160 and first["margin_pct"] > 25
+    assert first["sizing"]["recommended_pct"] is None
+    assert peer in contrarian_page.render(tmp_path / "vault", tmp_path, "/test", "csrf", {}, "").decode()
+
+    # Use the same observations and same independent report; only the price at review changes.
+    bars = [180.0] * 120 + [100.0 if i % 2 else 140.0 for i in range(120)]
+    cheap = contrarian._score_candidate(spec, bars, 119.99, [80, 180], valuation=v)
+    dear = contrarian._score_candidate(spec, bars, 120.01, [80, 180], valuation=v)
+    assert cheap["target_price"] == dear["target_price"] == 160
+    assert cheap["margin_pct"] > 25 > dear["margin_pct"]
+    assert not cheap["overheated"] and not dear["overheated"]
+    # At the 25% boundary, isolate the margin rule with a separate peer downside assumption.
+    doc["sources"][1] = dict(label=f"PE {market}:{symbol} 11.8 16 20 2027-05-31", as_of=stamp, url=peer)
+    publish_time += timedelta(minutes=1)
+    new_ref = reports.publish(tmp_path, "equities", doc)
+    v = contrarian_value.valuation(reports.read(tmp_path), market, symbol, "USD", publish_time)
+    cheap = contrarian._score_candidate(spec, bars, 119.99, [80, 180], valuation=v)
+    dear = contrarian._score_candidate(spec, bars, 120.01, [80, 180], valuation=v)
+    assert cheap["trap_shield_ok"] and not dear["trap_shield_ok"] and dear["asymmetry"] > 10
+    assert cheap["target_price"] == dear["target_price"] == 160 and cheap["valuation"] == dear["valuation"]
+    assert contrarian_value.scenarios(v, 170)["margin_pct"] < 0
+    assert contrarian_value.scenarios(v, 110)["asymmetry"] is None
+
+    fields = dict(market=market, symbol=symbol, name="합성", archetype=spec[5], entry="119.99", horizon="6개월",
+                  crowd_view="합성", variant_insight="합성", kill_switch="합성", url=filing,
+                  valuation_report=new_ref, floor="119", target="9999", win_prob="99")
+    saved = contrarian.save_playbook(tmp_path, fields)
+    assert saved["target_price"] == 160 and saved["passes"] and saved["sizing"]["recommended_pct"] is None
+    assert contrarian.playbooks(tmp_path)[0] == saved
+    assert contrarian_value.valuation(reports.read(tmp_path), market, symbol, "USD", publish_time, report_id) is None
+    assert contrarian_value.valuation(reports.read(tmp_path), market, symbol, "USD", now - timedelta(seconds=1)) is None
+    assert contrarian_value.valuation(reports.read(tmp_path), market, symbol, "USD", now + timedelta(days=230)) is None
+    assert contrarian_value.valuation(reports.read(tmp_path), market, symbol, "KRW", publish_time) is None
+
+    # A subsequent incomplete/invalidation report cannot silently reinstate prior values.
+    publish_time += timedelta(minutes=1)
+    reports.publish(tmp_path, "equities", dict(doc, status="판단 보류", sources=doc["sources"][:1]))
+    assert contrarian_value.valuation(reports.read(tmp_path), market, symbol, "USD", publish_time) is None
+    plan, = contrarian.playbooks(tmp_path)
+    assert not plan["passes"] and plan["target_price"] is None
+    assert contrarian.read(tmp_path)["candidates"][0]["valuation"] is None
+
+
+def test_legacy_valuation_and_sizing_are_quarantined_in_local_views(tmp_path):
+    row = dict(name="합성", market="US", symbol="DEMO", currency="USD", price=50, entry="50",
+               scores=dict(asymmetry=99), target=9999, tranches=[49, 48, 47], margin_pct=80,
+               sizing=dict(recommended_pct=49), trap_shield_ok=True, passes=True)
+    intelligence.update_json(tmp_path, contrarian.PLAYBOOK_FILE, {}, lambda _: dict(items=[row]))
+    intelligence.update_json(tmp_path, contrarian.FILE, {}, lambda _: dict(candidates=[row]))
+    for view in (contrarian.playbooks(tmp_path)[0], contrarian.read(tmp_path)["candidates"][0]):
+        assert view["target_price"] is None and view["margin_pct"] is None and view["total"] is None
+        assert not view["trap_shield_ok"] and not view["passes"] and view["sizing"]["recommended_pct"] is None
+        assert "tranches" not in view and "target" not in view and view["scores"]["asymmetry"] is None
+
+
+@pytest.mark.parametrize(("eps_change", "pe_change"), [
+    ({"url": "https://dart.fss.or.kr/"}, {}),
+    ({"url": "https://example.org/dsaf001/main.do?rcpNo=20260317000001"}, {}),
+    ({"label": "EPS KR:000001 USD/share 2025-12-31 1000"}, {}),
+    ({"label": "EPS KR:000001 KRW/share 2023-12-31 1000"}, {}),
+    ({"label": "EPS KR:000001 KRW/share 2026-12-31 1000"}, {}),
+    ({"label": "EPS KR:000001 KRW/share 2025-12-31 NaN"}, {}),
+    ({}, {"label": "PE KR:000001 6 5 8 2027-01-31"}),
+    ({}, {"label": "PE KR:000001 6 8 9 2029-01-31"}),
+    ({}, {"as_of": "2024-03-01T16:00:00+09:00"}),
+    ({}, {"as_of": "2026-11-27T16:00:00+09:00"}),
+    ({}, {"url": "https://localhost/peers"}),
+    ({}, {"url": "https://example.org/"}),
+    ({}, {"url": "https://dart.fss.or.kr/dsaf001/main.do?rcpNo=20260317000001#source"}),
+])
+def test_unusable_valuation_evidence_is_withheld(eps_change, pe_change):
+    now = datetime(2026, 11, 27, 15, 30, tzinfo=intelligence.KST)
+    stamp = now.isoformat()
+    eps = dict(label="EPS KR:000001 KRW/share 2025-12-31 1000", as_of=stamp,
+               url="https://dart.fss.or.kr/dsaf001/main.do?rcpNo=20260317000001")
+    pe = dict(label="PE KR:000001 6 8 9 2027-01-31", as_of=stamp, url="https://example.org/peers")
+    row = dict(desk="equities", status="검토 완료", as_of=stamp, published=stamp, sources=[eps, pe])
+    assert contrarian_value.valuation({"r": row}, "KR", "000001", "KRW", now) is not None
+    eps.update(eps_change)
+    pe.update(pe_change)
+    assert contrarian_value.valuation({"r": row}, "KR", "000001", "KRW", now) is None

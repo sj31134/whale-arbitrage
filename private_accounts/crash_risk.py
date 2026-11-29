@@ -5,18 +5,18 @@ with in-memory local portfolio factor/custody/concentration exposures so the
 dashboard surfaces the top correlated crash drivers without leaking balances.
 """
 
-from datetime import datetime, time, timedelta, timezone
-from decimal import Decimal
+from datetime import date, datetime, time, timedelta, timezone
+from decimal import Decimal, InvalidOperation
 import json
 import math
 from urllib.parse import quote
 from urllib.request import Request, urlopen
 from zoneinfo import ZoneInfo
 
-from agents import intelligence as intel
+from agents import intelligence as intel, market_prices
 from agents.equities.daily_bars import BSTOCKS
-from agents.portfolio import CASH_NAMES, portfolio_accounts
-from . import contrarian, live_valuation, local_sources, market_review, price_history, store
+from agents.portfolio import normalize, portfolio_accounts
+from . import contrarian, discovery, live_valuation, local_sources, market_review, price_history, store
 
 FILE = "crash_risk_radar.json"
 
@@ -36,14 +36,17 @@ def _default_get(url):
         return resp.read(2_000_000)
 
 
-def _benchmark_day(sym, now):
+def _benchmark_day(sym, now, completed_days=None):
     if sym in ("BTC-USD", "KRW=X"):
         day = now.astimezone(timezone.utc).date() - timedelta(days=1)
         if sym == "KRW=X":
             while day.weekday() >= 5:
                 day -= timedelta(days=1)
         return day
-    return _last_session(now, us=sym != "069500.KS")
+    market = "KR" if sym == "069500.KS" else "US"
+    if completed_days:
+        return date.fromisoformat(completed_days[market])
+    return date.fromisoformat(discovery.price_window(market, now)[0])
 
 
 def _yahoo_closes(sym, url, cutoff, now, get_bytes):
@@ -78,82 +81,219 @@ def _corr(series_a, series_b):
     va = sum((a - ma) ** 2 for a in ra)
     vb = sum((b - mb) ** 2 for b in rb)
     if va <= 0 or vb <= 0:
-        return 0.0
+        return None
     return round(max(-1.0, min(1.0, cov / math.sqrt(va * vb))), 3)
 
 
-def _last_session(now, *, us=False):
-    zone = ZoneInfo("America/New_York") if us else intel.KST
-    local = now.astimezone(zone)
-    day = local.date()
-    close = time(13 if day.isoformat() in market_review.US_EARLY_CLOSE else 16) if us else time(15, 30)
-    if local.time() < close:
-        day -= timedelta(days=1)
-    while day.weekday() >= 5:
-        day -= timedelta(days=1)
-    return day
+def _observed(stamp, now):
+    try:
+        observed = datetime.fromisoformat(stamp)
+    except (TypeError, ValueError):
+        return None
+    return observed if observed.tzinfo and observed <= now else None
 
 
-def _fresh(stamp, day, zone, now):
-    if not stamp:
-        return False
-    observed = datetime.fromisoformat(stamp)
-    return observed.tzinfo is not None and observed <= now and observed.astimezone(zone).date() >= day
+def _cash_current(stamp, currency, now, windows=None):
+    market = "US" if currency == "USD" else "KR"
+    zone = ZoneInfo("America/New_York") if market == "US" else intel.KST
+    closed, active = windows[market] if windows else discovery.price_window(market, now)
+    day = active or closed
+    opening, closing = discovery._session_hours(market, day)
+    cutoff = datetime.combine(date.fromisoformat(day), opening if active else closing, zone)
+    when = _observed(stamp, now)
+    return bool(when and when >= cutoff)
 
 
-def _cash_in_currency(symbol, currency):
-    name = symbol.strip().upper()
-    return (name == currency or name in ("현금", "예수금") or
-            (name, currency) in (("원화", "KRW"), ("달러", "USD")))
-
-
-def _cash_coverage(accounts, package, now):
-    # mark_account drops zero-quantity rows. An explicit workbook zero still evidences cash.
+def _cash_coverage(accounts, package, now, windows=None, *, db=None, snapshots=None):
+    """An explicitly listed zero counts even when mark_account omits its zero-quantity row."""
     workbook = None
     for account in accounts:
-        marks = account["marks"]
-        currencies = {m["currency"] for m in marks}
-        cash = {m["currency"] for m in marks if _cash_in_currency(m["symbol"], m["currency"])}
+        marks = account.get("marks", [])
+        # USDT-valued positions require separate USD fiat cash evidence and both conversion rates.
+        currencies = {"USD" if m.get("currency") == "USDT" else m.get("currency") for m in marks}
+        cash = {m["currency"] for m in marks if store.fiat_cash(m.get("symbol", ""), m.get("currency"))}
         if currencies and currencies <= cash:
             continue
-        if account["source"] != "workbook" or package is None:
+        who = (account.get("provider"), account.get("account"))
+        when = account.get("as_of")
+        recorded = set()
+        if account.get("source") == "snapshot" and who in (snapshots or {}):
+            sid, stamp = snapshots[who]
+            if stamp != when:
+                return False
+            raw = store.positions(db, sid)
+            recorded = store.zero_cash_currencies(db, sid)
+        elif account.get("source") == "workbook" and package:
+            if workbook is None:
+                try:
+                    workbook = local_sources.workbook_accounts(package / "accounts_stocks.xlsx")
+                except (OSError, ValueError):
+                    return False
+            stamp, books = workbook
+            if stamp != when or who not in books:
+                return False
+            raw = books[who]["rows"]
+        else:
             return False
-        if workbook is None:
-            workbook = local_sources.workbook_accounts(package / "accounts_stocks.xlsx")
-        when, books = workbook
-        book = books.get((account["provider"], account["account"]), {})
-        if when != account["as_of"] or not book:
-            return False
-        recorded = {ccy for sym, ccy, *_ in book["rows"] if _cash_in_currency(sym, ccy)}
+        recorded.update(ccy for sym, ccy, *_ in raw if store.fiat_cash(sym, ccy))
         if not recorded or not currencies <= recorded:
             return False
         for currency in recorded:
-            us = currency == "USD"
-            zone = ZoneInfo("America/New_York") if us else intel.KST
-            if not _fresh(when, _last_session(now, us=us), zone, now):
+            if not _cash_current(when, currency, now, windows):
                 return False
     return True
 
 
-def _portfolio_exposure_snapshot(directory, package, now):
-    """Aggregate locally. A missing balance, valuation or conversion blocks the denominator."""
+def _number(raw):
+    try:
+        val = Decimal(str(raw))
+    except InvalidOperation:
+        return None
+    return val if val.is_finite() else None
+
+
+def _conversion(row, cutoff, now):
+    if not row:
+        return None
+    seen = _observed(row.get("seen"), now)
+    when = _observed(row.get("at"), now)
+    value = _number(row.get("price"))
+    if seen and when and cutoff <= when <= seen and value is not None and value > 0:
+        return value
+    return None
+
+
+def _equity_trade(row, inst, market, now, completed, active):
+    if not row:
+        return None
+    venue, symbol, native = inst
+    feed = row.get("feed")
+    kr_feed = feed in (*market_prices.KOREA, "etf") or (feed == symbol and symbol in market_prices.ETF_SAMPLE)
+    if not (kr_feed if market == "KR" else feed == venue):
+        return None
+    at, seen = (_observed(row.get(key), now) for key in ("at", "seen"))
+    if not at or not seen or at > seen:
+        return None
+    picked = discovery.candidate_price(row, (), market, now, completed_day=None if active else completed)
+    if (picked and picked["price_source"].startswith("https://")
+            and picked["price_session"] == ("intraday" if active else "close")):
+        return Decimal(row["price"]), native, picked["price_as_of"], inst
+    return None
+
+
+def _verified_price(db, has_bars, provider, m, qb, windows, now):
+    """Select the actual regular-session quote or a completed, dated, same-instrument bar."""
+    inst = price_history.local_history_key(db if has_bars else None, provider, m)
+    if not inst:
+        return None, "시장·상품 식별 미확인 · 원장의 시장 및 종목코드를 확인하세요."
+    venue, symbol, native_ccy = inst
+    market = "KR" if venue == "KRX" else "US" if venue in market_prices.AMERICA else None
+    raw = next((q for q in getattr(qb, "index", {}).get(normalize(symbol), ())
+                if (q["venue"], q["symbol"], q["currency"]) == inst), None)
+    if market:
+        completed, active = windows[market]
+        zone = intel.KST if market == "KR" else ZoneInfo("America/New_York")
+        end = datetime.combine(date.fromisoformat(completed), discovery._session_hours(market, completed)[1], zone)
+        trade = _equity_trade(raw, inst, market, now, completed, active)
+        if trade:
+            return trade, None
+        if active:
+            return None, f"{market} {active} 정규장 시세 미확인 · 해당 시장의 장중 체결 자료를 갱신하세요."
+        if has_bars:
+            row = db.execute("""SELECT closing,source_at,seen,feed FROM session_close WHERE
+                    (venue,symbol,currency,day)=(?,?,?,?)""", (*inst, completed)).fetchone()
+            if row:
+                raw = dict(price=row["closing"], at=row["source_at"], seen=row["seen"],
+                           session="CLOSE", feed=row["feed"], page=1)
+                trade = _equity_trade(raw, inst, market, now, completed, False)
+                if trade:
+                    return trade, None
+    elif venue in ("KRAKEN_X", "BINANCE_B", "binance", "upbit"):
+        end = datetime.combine(now.astimezone(timezone.utc).date(), time.min, timezone.utc)
+        completed = (end.date() - timedelta(days=1)).isoformat()
+        if any(active for _, active in windows.values()) and raw:
+            at = _observed(raw.get("at"), now)
+            px = _number(raw.get("price"))
+            seen = _observed(raw.get("seen"), now)
+            if seen and at and end <= at <= seen and px and px > 0:
+                return (px, native_ccy, raw["at"], inst), None
+    else:
+        return None, "거래소 미확인 · 원장의 시장 식별자를 확인하세요."
+    # Same-day backfills must have been seen after this venue's close and by this review.
+    if has_bars:
+        rows = db.execute(f"""SELECT closing,source,seen FROM price_bar WHERE venue=? AND symbol=? AND currency=?
+                AND day=? AND {price_history.VENUE_BARS} ORDER BY seen DESC""", (*inst, completed))
+        for bar in rows:
+            seen = _observed(bar["seen"], now)
+            px = _number(bar["closing"])
+            if seen and seen >= end and bar["source"].startswith("https://") and px and px > 0:
+                return (px, native_ccy, completed, inst), None
+    return None, f"{market or 'UTC'} {completed} 정규 종가·완료 일봉 미확인 · 해당 거래일 원천을 갱신하세요."
+
+
+def cash_limits(directory, package, accounts=None, quote_book=None, now=None, *, completed_days=None):
+    """Read-only current cash and factor limits; detailed totals stay in the local caller."""
+    return _portfolio_check(directory, package, now or datetime.now(intel.KST), completed_days,
+                            accounts=accounts, quote_book=quote_book)[0]
+
+
+def _portfolio_check(directory, package, now, completed_days, *, accounts=None, quote_book=None,
+                     history=False):
+    saved_scan = intel.private_json(package, market_review.FILE, {}) if package and not completed_days else {}
+    scanned_at = _observed(saved_scan.get("at"), now)
+    windows = {}
+    for market in ("KR", "US"):
+        current = discovery.price_window(market, now)
+        target = (completed_days or {}).get(market)
+        if not target and not current[1] and scanned_at and discovery.price_window(market, scanned_at) == current:
+            target = saved_scan.get("days", {}).get(market)
+        windows[market] = discovery.price_window(market, now, target) if target else current
+    check = dict(checked=now.astimezone(intel.KST).isoformat(timespec="seconds"), cash_floor="미확인",
+                 ai_cap="미확인", mode="확인 대기", reasons=[], total_krw=None, cash_krw=None,
+                 currency_totals={}, account_totals={}, tier3_pct=None, price_dates={}, balance_dates=[],
+                 fx_at=None, usdt_at=None,
+                 market_days={m: w[0] for m, w in windows.items()})
+    reasons = set()
     if directory is None:
-        return None
-    qb = live_valuation.read(package)
-    accounts = portfolio_accounts(directory, package, quote_book=qb)
-    if not _cash_coverage(accounts, package, now):
-        return None
-    present = {(a["provider"], a["account"]) for a in accounts}
+        check["reasons"] = ["계좌 원장 미확인 · 현재 보유 및 예수금 자료를 갱신하세요."]
+        return check, None
+    qb = quote_book if quote_book is not None else live_valuation.read(package)
+    accounts = accounts if accounts is not None else portfolio_accounts(directory, package, quote_book=qb)
+    if not accounts:
+        reasons.add("계좌 원장 미확인 · 현재 보유 및 예수금 자료를 갱신하세요.")
+    balance_times = []
+    for account in accounts:
+        when = _observed(account.get("as_of"), now)
+        if not when or account.get("source") not in ("snapshot", "workbook"):
+            reasons.add("원장 출처·기준시각 미확인 · 계좌 스냅샷 또는 원장 파일을 갱신하세요.")
+        else:
+            balance_times.append(when.astimezone(intel.KST).isoformat(timespec="seconds"))
+    if balance_times:
+        check["balance_dates"] = [min(balance_times), max(balance_times)]
+    present = {(a.get("provider"), a.get("account")) for a in accounts}
     with store.database(directory) as db:
+        profiles = store.profiles(db)
+        snapshots = {(p, a): (sid, stamp) for p, a, _, sid, stamp in profiles if sid is not None}
+        if not _cash_coverage(accounts, package, now, windows, db=db, snapshots=snapshots):
+            reasons.add("현금 기재 미확인 · 각 계좌·평가통화의 예수금과 기준일을 입력하세요. 확인된 0도 기재하세요.")
         if any(registered and (provider, alias) not in present
-               for provider, alias, registered, _, _ in store.profiles(db)):
-            return None
-    kr_day, us_day = _last_session(now), _last_session(now, us=True)
-    ny = ZoneInfo("America/New_York")
-    fx = qb.fx or {}
-    fx_dec = Decimal(fx["price"]) if fx.get("price") and _fresh(fx["at"], us_day, ny, now) else None
+               for provider, alias, registered, _, _ in profiles):
+            reasons.add("등록 계좌 잔액 미수신 · 누락된 계좌 원장을 갱신하세요.")
+    active = any(w[1] for w in windows.values())
+    # FX is an independently timestamped reference, not an exchange closing trade.
+    kr_day = date.fromisoformat(windows["KR"][0])
+    fx_cutoff = datetime.combine(kr_day, time(15, 30), intel.KST)
+    if windows["KR"][1]:
+        fx_cutoff = datetime.combine(date.fromisoformat(windows["KR"][1]), time.min, intel.KST)
+    fx = getattr(qb, "fx", None)
+    fx_dec = _conversion(fx, fx_cutoff, now)
+    usdt = getattr(qb, "usdt_usd", None)
+    usdt_dec = _conversion(usdt, fx_cutoff, now)
+    currency_totals = {}
+    account_totals = {}
+    observed_prices = {}
     ai_tokens = {
-        "NVDA", "NVDAX", "AVGO", "AVGOX", "MU", "MUX", "TSM", "TSMX",
+        "NVDA", "NVDAX", "NVDAB", "AVGO", "AVGOX", "AVGOB", "MU", "MUX", "MUB", "TSM", "TSMX", "TSMB",
         "ASML", "SMH", "SOXX", "005930", "005935", "000660",
         "267260", "010120", "034020", "058470", "240810", "ONTO", "CEG",
         "삼성전자", "삼성전자우", "SK하이닉스", "HD현대일렉트릭", "리노공업", "원익IPS",
@@ -167,34 +307,82 @@ def _portfolio_exposure_snapshot(directory, package, now):
     with live_valuation.connection(package) as db:
         has_bars = bool(db and db.execute("SELECT 1 FROM sqlite_master WHERE name='price_bar'").fetchone())
         for acc in accounts:
-            prov = acc.get("provider", "")
+            prov = acc.get("provider")
+            if not prov or not acc.get("account"):
+                reasons.add("계좌 출처 미확인 · 원장의 계좌 식별 정보를 확인하세요.")
+                continue
             for m in acc.get("marks", ()):
-                val = m.get("value")
                 ccy = m.get("currency")
-                if val is None or val < 0 or ccy not in ("USD", "KRW"):
-                    return None
-                if ccy == "USD" and (fx_dec is None or fx_dec <= 0):
-                    return None
-                sym = m["symbol"].strip()
+                if ccy not in ("USD", "KRW", "USDT"):
+                    reasons.add("평가통화 미확인 · 지원 통화 및 원화 환산 원천을 확인하세요.")
+                    continue
+                sym = m.get("symbol", "").strip()
+                if not sym:
+                    reasons.add("상품 식별 미확인 · 원장에 기록된 자산 이름을 확인하세요.")
+                    continue
                 up = sym.upper()
-                is_cash = up in CASH_NAMES
+                is_cash = store.fiat_cash(sym, ccy)
                 inst = m.get("instrument")
-                venue = inst[0] if inst else None
-                if venue in ("KRAKEN_X", "BINANCE_B", "upbit"):
-                    zone, day = timezone.utc, now.astimezone(timezone.utc).date() - timedelta(days=1)
-                elif venue in ("AMEX", "NASDAQ", "NYSE") or (venue is None and ccy == "USD"):
-                    zone, day = ny, us_day
+                val = _number(m.get("value"))
+                if is_cash:
+                    if not _cash_current(acc.get("as_of"), ccy, now, windows):
+                        reasons.add("현금 기준시각 미확인 · 해당 정규장 개장 또는 마감 이후의 예수금 원장을 갱신하세요.")
                 else:
-                    zone, day = intel.KST, kr_day
-                # A workbook's mtime alone does not establish a market price.
-                stamp = m.get("at") if m.get("price") is not None else None
-                if _cash_in_currency(sym, ccy) or (not stamp and acc["source"] == "snapshot"):
-                    stamp = acc["as_of"]
-                if not _fresh(stamp, day, zone, now):
-                    return None
-                if m.get("fx_at") and not _fresh(m["fx_at"], us_day, ny, now):
-                    return None
-                v_krw = Decimal(val) if ccy == "KRW" else Decimal(val) * fx_dec
+                    qty = _number(m.get("qty"))
+                    if qty is None or qty < 0:
+                        reasons.add("수량 미확인 · 원장에 기록된 자산 수량을 확인하세요.")
+                    if prov == "binance" and up == "USDT" and ccy in ("USDT", "USD"):
+                        # Cash-equivalent tokens are priced independently and never enter the fiat numerator.
+                        inst = ("binance", "USDT", ccy)
+                        unit = usdt_dec if ccy == "USD" else Decimal(1)
+                        price_ref = (unit, ccy, usdt["at"], inst) if usdt_dec else None
+                        if usdt_dec:
+                            check["usdt_at"] = usdt["at"]
+                        missing = None if usdt_dec else "USDT/USD 환율 미확인 · 기준시각 있는 스테이블코인 환율을 갱신하세요."
+                    else:
+                        price_ref, missing = _verified_price(db, has_bars, prov, m, qb, windows, now)
+                    if missing:
+                        reasons.add(missing)
+                    if price_ref:
+                        px, native, observed, inst = price_ref
+                        market = "KR" if inst[0] == "KRX" else "US" if inst[0] in market_prices.AMERICA else "UTC"
+                        observed_prices.setdefault(market, set()).add(observed)
+                        val = qty * px if qty is not None and qty >= 0 else None
+                        if native != ccy:
+                            rate = fx_dec if (native, ccy) == ("USD", "KRW") else (
+                                usdt_dec if (native, ccy) == ("USDT", "USD") else None)
+                            if not rate:
+                                reasons.add("가격 환산 환율 미확인 · 원통화와 평가통화의 기준시각 있는 환율을 갱신하세요.")
+                            val = val * rate if val is not None and rate else None
+                            if rate and native == "USDT":
+                                check["usdt_at"] = usdt["at"]
+                            if rate and native == "USD":
+                                check["fx_at"] = fx["at"]
+                    else:
+                        val = None
+                if ccy == "USDT" and usdt_dec is None:
+                    reasons.add("USDT/USD 환율 미확인 · 기준시각 있는 스테이블코인 환율을 갱신하세요.")
+                if ccy in ("USD", "USDT") and fx_dec is None:
+                    reasons.add("원/달러 환율 미확인 · 평가 기준일의 환율과 관측시각을 갱신하세요.")
+                    continue
+                if ccy == "USDT" and usdt_dec is None:
+                    continue
+                if val is None or val < 0:
+                    if is_cash:
+                        reasons.add("현금 평가액 미확인 · 원장에 기재된 예수금을 확인하세요.")
+                    continue
+                if ccy in ("USD", "USDT"):
+                    check["fx_at"] = fx["at"]
+                if ccy == "USDT":
+                    check["usdt_at"] = usdt["at"]
+                for totals, key in ((currency_totals, ccy), (account_totals, (prov, acc["account"], ccy))):
+                    amounts = totals.setdefault(key, {"total": Decimal(0), "cash": Decimal(0)})
+                    amounts["total"] += val
+                    if is_cash:
+                        amounts["cash"] += val
+                v_krw = val if ccy == "KRW" else val * fx_dec
+                if ccy == "USDT":
+                    v_krw *= usdt_dec
                 total_krw += v_krw
                 if is_cash:
                     cash_krw += v_krw
@@ -211,7 +399,7 @@ def _portfolio_exposure_snapshot(directory, package, now):
                         tier3_krw += v_krw
                     code = (inst[1] if inst else up).upper()
                     pid = intel.position_id(prov, acc["account"], sym, ccy)
-                    tags = set(qb.tags.get(pid, ()))
+                    tags = set(getattr(qb, "tags", {}).get(pid, ()))
                     if "factor:ai_semi" in tags and "factor:non_ai_semi" in tags:
                         unknown_ai += v_krw
                     elif "factor:ai_semi" in tags or code in ai_tokens or up in ai_tokens or "반도체" in up:
@@ -220,12 +408,16 @@ def _portfolio_exposure_snapshot(directory, package, now):
                         unknown_ai += v_krw
                     if contrarian.GOVERNANCE_AUDIT.get(code, ("G1",))[0] == "G2":
                         g2_krw += v_krw
-                    if has_bars and inst:
+                    if history and has_bars and inst:
                         rows, _ = price_history.series(db, inst)
                         if len(rows) >= 30:
                             weighted_bars.append((float(v_krw), [(r["day"], float(r["closing"])) for r in rows[-120:]]))
-    if total_krw <= 0:
-        return None
+    check["price_dates"] = {market: [min(points), max(points)] for market, points in observed_prices.items()}
+    if not reasons and total_krw <= 0:
+        reasons.add("평가 분모 미확인 · 양의 자산 평가액이 있는지 확인하세요.")
+    if reasons:
+        check["reasons"] = sorted(reasons)
+        return check, None
 
     pct = lambda x: round(float(x / total_krw * 100), 1)
     top_vals = sorted(by_sym_krw.values(), reverse=True)
@@ -247,7 +439,7 @@ def _portfolio_exposure_snapshot(directory, package, now):
                 level *= (1.0 + ret)
                 port_series.append((d1, level))
 
-    return dict(
+    exposure = dict(
         cash_pct=pct(cash_krw),
         cash_floor=("충족" if cash_krw * 100 >= total_krw * 35 else "미달"),
         ai_cap=("초과" if ai_krw * 100 > total_krw * 45 else
@@ -264,27 +456,32 @@ def _portfolio_exposure_snapshot(directory, package, now):
         count=len(by_sym_krw),
         series=port_series,
     )
+    check.update(mode="장중 추정" if active else "마감 확정", cash_floor=exposure["cash_floor"],
+                 ai_cap=exposure["ai_cap"], total_krw=total_krw, cash_krw=cash_krw,
+                 tier3_pct=exposure["tier3_pct"], currency_totals=currency_totals, account_totals=account_totals)
+    if check["ai_cap"] == "미확인":
+        check["reasons"].append("AI·반도체 분류 미확인 · 미분류 상품의 팩터 근거를 확인하세요.")
+    return check, exposure
 
 
-def refresh(package, directory=None, *, fetcher=None, now=None):
+def refresh(package, directory=None, *, fetcher=None, now=None, completed_days=None):
     """Fetch public macro shock benchmarks and rank correlated macro/micro crash risks."""
     get_bytes = fetcher or _default_get
     stamp_dt = now or datetime.now(intel.KST)
     stamp = stamp_dt.astimezone(intel.KST).isoformat(timespec="seconds")
 
-    exp = _portfolio_exposure_snapshot(directory, package, stamp_dt)
+    limits, exp = _portfolio_check(directory, package, stamp_dt, completed_days, history=True)
     port_series = exp.pop("series", []) if exp else []
-    overnight = market_review.overnight_watch(package, stamp_dt)
-    check = dict(checked=stamp, cash_floor=exp["cash_floor"] if exp else "미확인",
-                 ai_cap=exp["ai_cap"] if exp else "미확인",
-                 us_day=overnight["day"], us_alert=overnight["state"])
+    overnight = market_review.overnight_watch(package, stamp_dt, completed_day=limits["market_days"]["US"])
+    check = {k: limits[k] for k in ("checked", "cash_floor", "ai_cap", "mode", "reasons", "market_days", "price_dates", "balance_dates", "fx_at", "usdt_at")}
+    check.update(us_day=overnight["day"], us_alert=overnight["state"])
 
     macro_series = {}
     macro_stats = []
     previous = {r["symbol"]: r for r in read(package).get("macro_stats", []) if r.get("as_of")}
     for sym, title, shock, desc in MACRO_BENCHMARKS:
         url = f"https://query1.finance.yahoo.com/v8/finance/chart/{quote(sym, safe='')}?range=6mo&interval=1d"
-        cutoff = _benchmark_day(sym, stamp_dt)
+        cutoff = _benchmark_day(sym, stamp_dt, limits["market_days"])
         try:
             pts = _yahoo_closes(sym, url, cutoff, stamp_dt, get_bytes)
         except (OSError, ValueError, KeyError, TypeError, IndexError, OverflowError):
@@ -307,32 +504,12 @@ def refresh(package, directory=None, *, fetcher=None, now=None):
             row["state"] = "이전 관측"
         macro_stats.append(row)
 
-    # Build correlation matrix across core macro benchmarks (fallback to empirical regime priors if empty)
-    prior_corr = {
-        ("SOXX", "SOXX"): 1.0, ("SOXX", "069500.KS"): 0.56, ("SOXX", "^VIX"): -0.58, ("SOXX", "^TNX"): -0.32, ("SOXX", "KRW=X"): -0.38, ("SOXX", "BTC-USD"): 0.44,
-        ("069500.KS", "069500.KS"): 1.0, ("069500.KS", "^VIX"): -0.51, ("069500.KS", "^TNX"): -0.24, ("069500.KS", "KRW=X"): -0.49, ("069500.KS", "BTC-USD"): 0.31,
-        ("^VIX", "^VIX"): 1.0, ("^VIX", "^TNX"): 0.19, ("^VIX", "KRW=X"): 0.42, ("^VIX", "BTC-USD"): -0.41,
-        ("^TNX", "^TNX"): 1.0, ("^TNX", "KRW=X"): 0.46, ("^TNX", "BTC-USD"): -0.27,
-        ("KRW=X", "KRW=X"): 1.0, ("KRW=X", "BTC-USD"): -0.18,
-        ("BTC-USD", "BTC-USD"): 1.0,
-    }
+    # A missing overlap or a constant series has no observable Pearson correlation.
     hm_syms = [m["symbol"] for m in macro_stats]
-    matrix = []
-    for sa in hm_syms:
-        row = []
-        for sb in hm_syms:
-            c = None
-            if sa == sb:
-                c = 1.0
-            elif sa in macro_series and sb in macro_series:
-                c = _corr(macro_series[sa], macro_series[sb])
-            if c is None:
-                c = prior_corr.get((sa, sb), prior_corr.get((sb, sa), 0.15))
-            row.append(round(c, 2))
-        matrix.append(row)
+    matrix = [[_corr(macro_series.get(a, ()), macro_series.get(b, ())) for b in hm_syms] for a in hm_syms]
 
     doc = dict(updated=stamp, exposures=exp, macro_stats=macro_stats, limits=check, risks=[],
-               heatmap=dict(labels=hm_syms, matrix=matrix))
+               heatmap=dict(labels=hm_syms, matrix=matrix, observed_only=True))
     if not exp or len(macro_series) != len(MACRO_BENCHMARKS):
         return _save(package, doc)
 
@@ -344,10 +521,13 @@ def refresh(package, directory=None, *, fetcher=None, now=None):
     cash_w = exp["cash_pct"]
     eq_w = max(0.0, 100.0 - cash_w)
 
+    observed_correlations = set()
+
     def _est_port_corr(sym, analytical_rho):
         if port_series and sym in macro_series:
             c = _corr(port_series, macro_series[sym])
             if c is not None:
+                observed_correlations.add(sym)
                 return c
         return round(analytical_rho, 2)
 
@@ -432,7 +612,11 @@ def refresh(package, directory=None, *, fetcher=None, now=None):
         ),
     ]
 
+    correlation_sources = {"MACRO-AI-SOXX": "SOXX", "MACRO-VIX-LIQ": "^VIX", "MACRO-TNX-5PCT": "^TNX",
+                           "MACRO-KR-FX": "KRW=X", "MICRO-TIER3-RWA": "BTC-USD"}
     for r in risks:
+        r["corr_basis"] = ("확보 일봉 합성" if correlation_sources.get(r["id"]) in observed_correlations
+                           else "모형 추정")
         r["score"] = round(min(100.0, abs(r["corr"]) * 40.0 + abs(r["stress_loss_pct"]) * 2.4 + (15.0 if r["status"] == "발동 경보" else 0.0)), 1)
     risks.sort(key=lambda r: (-r["score"], r["stress_loss_pct"]))
 
@@ -446,7 +630,7 @@ def refresh(package, directory=None, *, fetcher=None, now=None):
         dict(name="미 10년물 금리", val=f"{tnx_cur:.2f}%", rule="5.00%↑ 경보", state=("red" if tnx_cur >= 5.0 else ("amber" if tnx_cur >= 4.85 else "green"))),
         dict(name="공포지수 (VIX)", val=f"{vix_cur:.1f}", rule="25↑ 경계 · 30↑ 위기", state=("red" if vix_cur >= 30 else ("amber" if vix_cur >= 23 else "green"))),
         dict(name="AI·반도체 편중", val=exp["ai_cap"], rule="IPS 한도 ≤45%", state={"초과":"red", "미확인":"amber", "충족":"green"}[exp["ai_cap"]]),
-        dict(name="실현금 버퍼", val=exp["cash_floor"], rule="현금 하한 35%", state=("red" if exp["cash_floor"] == "미달" else "green")),
+        dict(name="실현금 버퍼", val=exp["cash_floor"], rule="현금 하한 35%", state={"미달": "red", "미확인": "amber", "충족": "green"}[exp["cash_floor"]]),
     ]
 
     doc.update(
@@ -456,7 +640,7 @@ def refresh(package, directory=None, *, fetcher=None, now=None):
         exposures=exp,
         triggers=triggers,
         macro_stats=macro_stats,
-        heatmap=dict(labels=[m["symbol"] for m in macro_stats], matrix=matrix),
+        heatmap=dict(labels=hm_syms, matrix=matrix, observed_only=True),
         risks=risks,
     )
     return _save(package, doc)
@@ -465,10 +649,12 @@ def refresh(package, directory=None, *, fetcher=None, now=None):
 def _save(package, doc):
     # Merge under the existing private JSON lock: a delayed scan cannot replace a newer check.
     def merge(old):
-        day = doc["updated"][:10]
-        by_day = {row["checked"][:10]: row for row in old.get("limit_history", ())}
-        if day not in by_day or by_day[day]["checked"] <= doc["updated"]:
-            by_day[day] = doc["limits"]
+        def history_key(row):
+            return row["checked"][:10], row.get("mode", "")
+        checks = {history_key(row): row for row in old.get("limit_history", ())}
+        key = history_key(doc["limits"])
+        if key not in checks or checks[key]["checked"] <= doc["updated"]:
+            checks[key] = doc["limits"]
         latest, earlier = (old, doc) if old.get("updated", "") > doc["updated"] else (doc, old)
         previous = {r["symbol"]: r for r in earlier.get("macro_stats", []) if r.get("as_of")}
         rows = []
@@ -477,7 +663,7 @@ def _save(package, doc):
             if prior and (prior["as_of"], prior["checked"]) > (row.get("as_of") or "", row.get("checked") or ""):
                 row = dict(prior, state="이전 관측")
             rows.append(row)
-        return dict(latest, macro_stats=rows, limit_history=[by_day[d] for d in sorted(by_day)])
+        return dict(latest, macro_stats=rows, limit_history=sorted(checks.values(), key=lambda row: row["checked"]))
 
     if package is None:
         return merge({})

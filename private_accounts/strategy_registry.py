@@ -255,8 +255,10 @@ def panel_name(package):
     return stamp if re.fullmatch(r"[0-9]{8}T[0-9]{6}", stamp) else None
 
 
-def read_panel(package, requested=None, frozen=None):
-    stamp = panel_name(package)
+def read_panel(package, requested=None, frozen=None, *, run=None):
+    stamp = panel_name(package) if run is None else run
+    if stamp and not re.fullmatch(r"[0-9]{8}T[0-9]{6}", stamp):
+        raise ValueError("검증 일봉 판본을 확인하세요.")
     folder = package / ".local/equity_screens"
     if not stamp:
         raise ValueError("완료된 공개 일봉 실험이 없습니다.")
