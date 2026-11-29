@@ -543,3 +543,21 @@ def test_six_persona_institutional_factor_custody_and_combined_stress():
     ])
     cockpit_noise = page.action_cockpit(None, None, "/test", quote_book=qb_noise, accounts=accs)
     assert "개별토큰 과열착시 주의" in cockpit_noise
+
+
+def test_cash_chain_checkpoint_is_immutable_and_requires_public_evidence(journal):
+    package, clock, fields = journal
+    fields.update(payer="고객", contract="계약", margin_path="대금 회수", per_share="주당 현금",
+                  check_metric="영업현금", checkpoint="2024-01-05", factor="환율")
+    book.record(package, fields)
+    assert book.entries(package)[0]["a"]["chain"]["check_metric"] == "영업현금"
+    clock.instant += timedelta(days=2)
+    check = dict(idea=fields["idea"], submission="b"*32, actual="공시", decision="재검토",
+                 reason="지연", next_check="2024-01-08", source="https://example.org/filing",
+                 as_of=clock.instant.isoformat())
+    book.save_checkpoint(package, check)
+    book.save_checkpoint(package, check)
+    with pytest.raises(ValueError):
+        book.save_checkpoint(package, dict(check, decision="유지"))
+    with pytest.raises(ValueError):
+        book.save_checkpoint(package, dict(check, submission="c"*32, source="https://localhost/data"))

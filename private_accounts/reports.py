@@ -6,7 +6,7 @@ from datetime import datetime
 from urllib.parse import urlsplit
 
 from agents import intelligence as intel
-from . import store
+from . import store, evidence_pipeline
 
 
 FILE = "desk_reports.json"
@@ -40,7 +40,17 @@ def publish(package, desk, doc):
         raise ValueError("판정과 근거 목록을 확인하세요. 근거가 없으면 판단 보류로 기록하세요.")
     row.update(desk=desk, status=doc["status"], as_of=stamp, sources=[])
     for src in sources:
-        if not isinstance(src, dict) or set(src) not in ({"label", "as_of"}, {"label", "as_of", "url"}):
+        if isinstance(src,dict) and set(src)=={"evidence_id"}:
+            if not isinstance(src["evidence_id"], str) or len(src["evidence_id"]) != 64:
+                raise ValueError("공개 근거 ID를 확인하세요.")
+            saved=evidence_pipeline.read(package).get("observations",{}).get(src["evidence_id"])
+            if not saved or saved["recorded"]>stamp:
+                raise ValueError("보고서 기준시각까지 검토한 원천 ID가 필요합니다.")
+            src=dict(label=saved["subject"]+" · "+saved["value"],as_of=saved["recorded"],url=saved["url"],
+                     kind=saved["kind"],unit=saved["unit"],period=saved["period"],
+                     first_public=(saved["first_public"][:10] if saved["precision"]=="공시일" else saved["first_public"]))
+        if not isinstance(src, dict) or set(src) not in ({"label", "as_of"}, {"label", "as_of", "url"},
+                {"label","as_of","url","kind","unit","period","first_public"}):
             raise ValueError("근거의 이름·기준시각·공개 원문을 확인하세요.")
         entry = dict(label=_text(src["label"], 240), as_of=store.timestamp(_text(src["as_of"], 64)))
         if entry["as_of"] > stamp:
@@ -51,6 +61,8 @@ def publish(package, desk, doc):
             if parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password:
                 raise ValueError("공개 원문의 HTTPS 주소를 확인하세요.")
             entry["url"] = url
+        if "kind" in src:
+            entry.update(evidence_pipeline.typed_source(src,entry["as_of"]))
         row["sources"].append(entry)
     inputs = doc.get("inputs", [])
     if (not isinstance(inputs, list) or len(inputs) > len(intel.DOMAINS)

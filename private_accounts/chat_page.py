@@ -274,6 +274,9 @@ def report_view(row, ledger, base, *, open_first=False):
         out.append('<details><summary>판단 근거 · ' + str(len(row["sources"])) + '건</summary><ul>')
         for src in row["sources"]:
             link = " · " + source_link(src["url"]) if src.get("url") else ""
+            if "kind" in src:
+                public_day=(src["first_public"][:10] if src.get("precision")=="공시일" else kst_time(src["first_public"]))
+                link += f' · {e(src["kind"])} · {e(src["unit"])} · {e(src["period"])} · 자료 공개 {e(public_day)}'
             out.append(f'<li>{e(src["label"])} · {e(kst_time(src["as_of"]))}{link}</li>')
         out.append("</ul></details>")
     else:

@@ -358,3 +358,9 @@ python3 -m private_accounts crash_risk --kr-day "$kr_day" --us-day "$us_day"
 | `isa_remaining_krw` | 금융기관이 확인한 이월분 포함 ISA 잔여 납입한도 |
 
 두 화면(`/portfolio#tax-audit`, `/desk/manager`)을 다시 열면 변경된 입력을 읽는다. 기실현손익과 평가손익은 별도이며, 22% 단일세율을 적용한 비교는 일반세율에 해당하는 경우의 시나리오다. 연금 공제대상 납입 여지는 개인의 실제 세액공제액과 다르다. 12월 28일 배당 확인은 연말 기준일 공시 종목에만 적용한다. 29일에는 증권사별 미국 주식 연내 결제 공지, 30일에는 국내 폐장, 31일에는 금융기관별 이체·납입 인정 시각을 확인한다. [KRX 공시일정](https://kind.krx.co.kr/) · [미 SEC 결제주기](https://www.investor.gov/introduction-investing/investing-basics/glossary/settling-securities-transactions-t1) · [소득세법 제98조](https://www.law.go.kr/LSW/lsLinkCommonInfo.do?chrClsCd=010202&lsJoLnkSeq=1033246255)
+
+### 공개 근거 수집과 주주제안 연구
+
+`python3 -m private_accounts evidence-collect`는 DART 전체 최근공시 RSS에서 주총·주주환원 공시 후보를 수집한다. 마지막 성공과 최근 시도를 따로 기록한다. 담당자가 원문을 확인한 자료는 `evidence-import`에 JSON 배열로 전달한다. 각 행은 subject, kind, period, unit, first_public, url, value를 갖는다. 공개 관측과 검토 시각을 함께 보관한다. 금액·수익률·안건의 단위를 구분하며 보고서는 sources에 evidence_id를 인용할 수 있다.
+
+공개 예제 등록은 저장소 루트에서 `python3 -m private_accounts evidence-import < agents/equities/filing_pilot_2026.json`으로 수행한다. `event-control`에는 symbol, peer, industry, size_basis, url을 담은 JSON 객체를 입력한다. `event-study`는 원문 공개일 다음 거래일 시가와 20번째 거래일 종가로 양쪽의 비용 후 수익률을 계산한다. 업종·규모 비교군 등록 시점과 시장 대비 결과를 구별한다. 가격 최대낙폭은 진입 시가와 일별 종가로 측정한다. 배당을 포함한 총수익률이나 장중 최대낙폭을 의미하지 않는다.

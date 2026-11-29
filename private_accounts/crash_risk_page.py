@@ -2,7 +2,7 @@
 
 from html import escape
 
-from . import chat_page, crash_risk, visuals
+from . import evidence_pipeline, chat_page, crash_risk, visuals
 
 e = escape
 
@@ -111,7 +111,7 @@ def render(directory, package, base, csrf, query, css):
         '<button type="submit">오늘 폭락 리스크 재스캔</button></form></div>'
     )
     live_limits = crash_risk.cash_limits(directory, package)
-    evidence = _limits_panel(doc, live_limits) + _macro_panel(doc)
+    evidence = _limits_panel(doc, live_limits) + _macro_panel(doc) + evidence_pipeline.factor_panel(package,directory)
     if not _current_ranking(doc, live_limits):
         return (header + '<style>' + css + '</style><main>' + chat_page.navigation(base, "risks")
                 + toolbar + done_banner + evidence

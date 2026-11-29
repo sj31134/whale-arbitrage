@@ -313,6 +313,12 @@ def render(package, base, query, css):
                         f'{e(i["a"]["asset"])} · {e(i["created"][:10])}</option>')
         page.append('</select></label> <button>복기 조회</button></form>')
     if idea:
+        from .evidence_pipeline import chain_panel
+        if idea["a"].get("chain"):
+            page.append(chain_panel(idea["a"]["chain"]))
+        for check in research_book.checkpoints(package,idea["id"]):
+            page.append(f'<p>중간 점검 {e(check["recorded"])} · {e(check["decision"])} · {e(check["actual"])} · {e(check["reason"])}'
+                        f' · <a href="{e(check["source"])}">원문</a> {e(check["as_of"])} · 다음 점검 {e(check["next_check"])}</p>')
         result = audit(package, idea, query.get("run"))
         if "report_id" in result:
             w = result["known"]
@@ -336,9 +342,9 @@ def render(package, base, query, css):
                             + (e(_time_label(saved)) if saved else "저장 시각 미확인") + '</p>')
             page.append(f'<section><h2>비용 후 모의 성과</h2><p>{result["first"]} ~ {result["last"]} '
                         f'· {result["n"]}거래일 · 최초 재현 경보 {result["first_warning"] or "없음"}</p>'
-                        '<table><thead><tr><th>시나리오</th><th>누적 수익률</th><th>최대낙폭</th></tr></thead><tbody>')
+                        '<table><thead><tr><th>시나리오</th><th>누적 수익률</th><th>최대낙폭</th><th>최초 원금 하회 후 회복</th></tr></thead><tbody>')
             for label, r in (("계속 보유", result["hold"]), ("경보 후 현금화·재진입", result["trend"])):
-                page.append(f'<tr><td>{label}</td><td>{r["net"]:+.2%}</td><td>{r["drawdown"]:.2%}</td></tr>')
+                page.append(f'<tr><td>{label}</td><td>{r["net"]:+.2%}</td><td>{r["drawdown"]:.2%}</td><td>{e(r["recovery"])}</td></tr>')
             gap = (result["trend"]["net"] - result["hold"]["net"]) * 100
             dd_gap = (result["trend"]["drawdown"] - result["hold"]["drawdown"]) * 100
             page.append(f'</tbody></table><p>현금화 시나리오의 보유 대비 수익률 차이 {gap:+.2f}%p · 최대낙폭 차이 {dd_gap:+.2f}%p</p>')

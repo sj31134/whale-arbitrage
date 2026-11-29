@@ -514,13 +514,14 @@
 </details>
 
 <details>
-<summary>주식 (87개)</summary>
+<summary>주식 (90개)</summary>
 
 - `agents/`
   - `equities/`
     - [README.md](<equities/README.md>)
     - [cash_review.py](<equities/cash_review.py>)
     - [daily_bars.py](<equities/daily_bars.py>)
+    - [filing_pilot_2026.json](<equities/filing_pilot_2026.json>)
     - `memos/`
       - [2026-11-24-cash-review.md](<equities/memos/2026-11-24-cash-review.md>)
       - [2026-11-24-public-sma-forward.csv](<equities/memos/2026-11-24-public-sma-forward.csv>)
@@ -592,6 +593,7 @@
   - [discovery.py](<../private_accounts/discovery.py>)
   - [discovery_page.py](<../private_accounts/discovery_page.py>)
   - [equity_screen.py](<../private_accounts/equity_screen.py>)
+  - [evidence_pipeline.py](<../private_accounts/evidence_pipeline.py>)
   - [hold_replay.py](<../private_accounts/hold_replay.py>)
   - [quant.py](<../private_accounts/quant.py>)
   - [quant_page.py](<../private_accounts/quant_page.py>)
@@ -608,6 +610,7 @@
   - [test_contrarian.py](<../tests/test_contrarian.py>)
   - [test_crash_risk.py](<../tests/test_crash_risk.py>)
   - [test_discovery.py](<../tests/test_discovery.py>)
+  - [test_evidence_pipeline.py](<../tests/test_evidence_pipeline.py>)
   - [test_hold_replay.py](<../tests/test_hold_replay.py>)
   - [test_quant.py](<../tests/test_quant.py>)
   - [test_strategy_registry.py](<../tests/test_strategy_registry.py>)

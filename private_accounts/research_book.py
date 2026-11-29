@@ -12,7 +12,7 @@ from decimal import Decimal, InvalidOperation
 from urllib.parse import urlsplit
 
 from agents import intelligence as intel
-from . import local_sources, reports, store
+from . import evidence_pipeline, local_sources, reports, store
 
 DB = "research.sqlite3"
 SCHEMA = """
@@ -22,6 +22,10 @@ CREATE TABLE IF NOT EXISTS ideas (
 );
 CREATE TABLE IF NOT EXISTS outcomes (
     idea TEXT PRIMARY KEY REFERENCES ideas(id), recorded TEXT NOT NULL, assessment TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS checkpoints (
+    idea TEXT NOT NULL REFERENCES ideas(id), submission TEXT NOT NULL, recorded TEXT NOT NULL,
+    payload TEXT NOT NULL, PRIMARY KEY(idea,submission)
 );
 CREATE INDEX IF NOT EXISTS ideas_due ON ideas(due);
 CREATE TABLE IF NOT EXISTS observations (
@@ -143,6 +147,11 @@ def record(package, fields):
     a["observed"] = store.timestamp(note(fields, "observed", 64))
     a["price_source"] = public_url(fields, "price_source")
     a["benchmark_source"] = public_url(fields, "benchmark_source")
+    if any(fields.get(k) for k in evidence_pipeline.CHAIN):
+        chain = {k:note(fields,k) for k in evidence_pipeline.CHAIN}
+        if chain["factor"] not in (*evidence_pipeline.FACTORS,"기타") or date.fromisoformat(chain["checkpoint"]) > due:
+            raise ValueError("요인 또는 만기 이내 점검일을 확인하세요.")
+        a["chain"] = chain
     payload = json.dumps(a, sort_keys=True, ensure_ascii=False)
     with database(package, True) as con:
         old = con.execute("SELECT due,report,assumptions FROM ideas WHERE id=?", (key,)).fetchone()
@@ -150,6 +159,8 @@ def record(package, fields):
             if old != (due.isoformat(), report, payload):
                 raise ValueError("같은 제출에 다른 가정이 있습니다.")
             return
+        if "chain" in a and date.fromisoformat(a["chain"]["checkpoint"]) < now.date():
+            raise ValueError("점검일은 등록일 이후여야 합니다.")
         if due <= now.date():
             raise ValueError("등록일 이후의 평가 예정일을 선택하세요.")
         con.execute("INSERT INTO ideas VALUES (?,?,?,?,?)",
@@ -184,6 +195,38 @@ def mark(package, fields, opening=False):
             return
         con.execute(f"INSERT INTO {table} VALUES (?,?,?)",
                     (key, datetime.now(intel.KST).isoformat(), payload))
+
+
+def save_checkpoint(package, fields):
+    key, submission = fields.get("idea"), fields.get("submission","")
+    if not re.fullmatch("[0-9a-f]{32}",submission):
+        raise ValueError("중간 점검 양식을 다시 여세요.")
+    data = {k:note(fields,k) for k in ("actual","decision","reason","next_check")}
+    data["source"]=public_url(fields,"source")
+    data["as_of"]=store.timestamp(note(fields,"as_of",64))
+    if data["decision"] not in ("유지","재검토","철회"):
+        raise ValueError("점검 판정을 확인하세요.")
+    payload=json.dumps(data,sort_keys=True,ensure_ascii=False)
+    with database(package,True) as db:
+        old=db.execute("SELECT payload FROM checkpoints WHERE idea=? AND submission=?", (key,submission)).fetchone()
+        if old:
+            if old[0]!=payload:
+                raise ValueError("동일 제출의 내용이 달라졌습니다.")
+            return
+        idea=db.execute("SELECT created,due FROM ideas WHERE id=?",(key,)).fetchone()
+        now=datetime.now(intel.KST)
+        if (not idea or not now.date()<=date.fromisoformat(data["next_check"])<=date.fromisoformat(idea[1])
+                or db.execute("SELECT 1 FROM outcomes WHERE idea=?",(key,)).fetchone()):
+            raise ValueError("활성 가설과 다음 점검일을 확인하세요.")
+        db.execute("INSERT INTO checkpoints VALUES (?,?,?,?)",(key,submission,now.isoformat(),payload))
+
+
+def checkpoints(package,key):
+    with database(package) as db:
+        if db is None or not db.execute("SELECT 1 FROM sqlite_master WHERE name='checkpoints'").fetchone():
+            return []
+        return [dict(json.loads(data),recorded=stamp) for stamp,data in db.execute(
+            "SELECT recorded,payload FROM checkpoints WHERE idea=? ORDER BY recorded",(key,))]
 
 
 def entries(package):

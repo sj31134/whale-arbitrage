@@ -13,7 +13,7 @@ from pathlib import Path
 
 from agents import intelligence, public_variables
 from agents.portfolio import DOMAINS, portfolio_review
-from . import strategy_registry, work
+from . import evidence_pipeline as evidence, strategy_registry, work
 from . import crash_risk, market_review, price_history, tournament
 
 from . import contrarian, daily_review, dashboard_launcher, discovery, exchanges, live_valuation, local_sources, reports, research_archive, research_book, store, view
@@ -33,6 +33,10 @@ def args_for(argv):
     commands.add_parser("build", help="macOS 키체인 수집기 빌드")
     commands.add_parser("setup-local", help="엑셀과 키 설정을 오프라인에서 연결")
     commands.add_parser("status", help="기관별 엑셀 계좌 및 API 등록 기록")
+    commands.add_parser("evidence-collect", help="공개 DART 공시 후보 수집")
+    commands.add_parser("evidence-import", help="원문 대조를 마친 공개 관측 JSON 가져오기")
+    commands.add_parser("event-control", help="업종·규모 비교군 사전 고정")
+    commands.add_parser("event-study", help="공개 주주제안 코호트 비용 후 비교 갱신")
     screen = commands.add_parser("market-scan", help="공개 종목·섹터 표본과 거래소별 호가를 점검")
     screen.add_argument("--kr-day", required=True)
     screen.add_argument("--us-day", required=True)
@@ -114,7 +118,19 @@ def run(argv, directory, source_root=None):
         now = datetime.now(timezone.utc)
         for market, day in completed_days.items():
             discovery.price_window(market, now, day)
-    if args.cmd == "work":
+    if args.cmd == "evidence-collect":
+        print(evidence.collect(package))
+    elif args.cmd == "evidence-import":
+        raw = sys.stdin.read(1000001)
+        if len(raw) > 1000000:
+            raise ValueError("공개 근거 입력 크기를 확인하세요.")
+        print(evidence.ingest(package,json.loads(raw)))
+    elif args.cmd == "event-control":
+        evidence.set_control(package,json.loads(sys.stdin.read(4096)))
+        print("비교군 저장")
+    elif args.cmd == "event-study":
+        print("관측 대상", evidence.study(package))
+    elif args.cmd == "work":
         result = work.execute(args, source_root or store.ROOT, directory)
         print(result if isinstance(result, str) else json.dumps(result, ensure_ascii=False, indent=2))
     elif args.cmd == "strategies":
@@ -142,7 +158,7 @@ def run(argv, directory, source_root=None):
             fields = {"report", "asset", "currency", "benchmark", "observed", "entry", "benchmark_entry",
                       "bear", "base", "bull", "fees", "slip", "price_source", "benchmark_source",
                       "catalyst", "invalidate", "due"}
-            if set(doc) != fields:
+            if not fields <= set(doc) or set(doc) - fields - evidence.CHAIN.keys():
                 raise ValueError("연구 가정 필드를 확인하세요.")
             key = hashlib.sha256(json.dumps(doc, sort_keys=True).encode()).hexdigest()[:32]
             research_book.record(package, dict(doc, idea=key))
@@ -302,12 +318,14 @@ def run(argv, directory, source_root=None):
                  if args.public_flows else None)
         if args.refresh:
             from . import hold_replay
+            evidence.collect(package)
             market_review.refresh_overnight(package)
             intelligence.collect(package)
             if not dashboard_launcher.recent_stock_feed(package):
                 live_valuation.refresh(package)
             price_history.refresh(package)
             hold_replay.refresh_prices(package)
+            evidence.study(package)
         price_history.snapshots(directory, package)
         # The public strategy study has a separate ledger. The account review can
         # still be saved if that optional store is temporarily unavailable.
@@ -373,6 +391,7 @@ def run(argv, directory, source_root=None):
             def refresh_while_open():
                 while not stopped.is_set():
                     try:
+                        evidence.collect(package)
                         intelligence.collect(package)
                     except (ValueError, OSError):
                         print("정보 캐시 저장 권한을 확인하세요.", file=sys.stderr)

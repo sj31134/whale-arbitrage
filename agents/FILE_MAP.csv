@@ -830,3 +830,6 @@ equities,tests/test_crash_risk.py,,tests
 equities,private_accounts/tax_shelter.py,,research
 equities,tests/test_tax_shelter.py,,tests
 shared,private_accounts/launcher.js,,shared
+equities,private_accounts/evidence_pipeline.py,,research
+equities,agents/equities/filing_pilot_2026.json,,research
+equities,tests/test_evidence_pipeline.py,,tests

@@ -9,7 +9,7 @@ from urllib.parse import urlencode
 from agents import intelligence as intel
 from agents.equities.daily_bars import BSTOCKS
 from agents.portfolio import CASH_NAMES, normalize, portfolio_accounts
-from . import chat_page, crash_risk, live_panel, live_valuation, price_history, reports, research_book as book, store, visuals
+from . import evidence_pipeline as evidence, chat_page, crash_risk, live_panel, live_valuation, price_history, reports, research_book as book, store, visuals
 
 e = escape
 
@@ -728,6 +728,11 @@ def new_form(ledger, base, csrf, query=None, package=None):
         + price("slip", "왕복 슬리피지 (bp · 100bp=1%, 기본 12)", val=def_slip)
         + f'<label>예상 촉매와 핵심 투자 근거<textarea name="catalyst" rows="2" required placeholder="실적·수주·해자 근거">{cat_val}</textarea></label>'
         + f'<label>가설을 철회할 관측 조건 (손절 기준)<textarea name="invalidate" rows="2" required placeholder="수주 취소, 점유율 훼손 등">{inv_val}</textarea></label>'
+        + '<details><summary>현금흐름 경로와 중간 점검 등록</summary>'
+        + "".join(f'<label>{e(label)}<input name="{key}" type="{("date" if key=="checkpoint" else "text")}" maxlength="300"></label>'
+                  for key,label in evidence.CHAIN.items() if key != "factor")
+        + '<label>공통 위험 요인<select name="factor"><option value=""></option>'
+        + "".join(f'<option>{e(f)}</option>' for f in (*evidence.FACTORS,"기타")) + '</select></label></details>'
         + field("due", "평가 만기 예정일 (기본 +6개월)", "date", val=def_due)
         + '<button>가설과 최초 가정 저장</button></form>'
     )
@@ -804,13 +809,26 @@ def show(row, ledger, base, csrf):
     report = ledger.get(row["report"])
     badge = ('<span class="badge-pass">집중 후보 · 3관문 통과</span>'
              if m["qualifies"] else '<span class="badge-warn">축소·관망 · 기준 미달</span>')
+    if m["qualifies"] and not (a.get("chain") and report and any(src.get("kind") for src in report.get("sources", []))):
+        badge = '<span class="badge-warn">수치 3관문 통과 · 전달 근거 보완</span>'
     out = [f'<article class="investment-report"><h3>{e(a["asset"])} · {e(a["currency"])} {badge}</h3>'
            f'<p>등록 {e(stamp(row["created"]))} · 평가 예정 {e(row["due"])} · 비교 대상 {e(a["benchmark"])}</p>']
+    if a.get("chain"):
+        out.append(evidence.chain_panel(a["chain"]))
+    else:
+        out.append("<p>현금흐름 경로 미등록 · 근거 보완 대기</p>")
     if report:
         out.append(f'<a href="{e(base)}/desk/{e(report["desk"])}?all=1#report-{e(report["id"])}">{e(report["title"])}</a>')
     else:
         out.append("<strong>참조 보고서 확인 필요</strong>")
     out.append(f'<p><a href="{e(base)}/hold-replay?idea={e(row["id"])}">이 가설의 홀드 판단 복기</a></p>')
+    if not result:
+        out.append('<details><summary>중간 점검 기록</summary>'+form(base,csrf,"checkpoint",row["id"])
+                   + f'<input type="hidden" name="submission" value="{secrets.token_hex(16)}">'
+                   + field("actual","실적 또는 경보 관측값") + field("as_of","원문 공개시각 (시간대 포함 ISO)")
+                   + field("source","근거 원문","url") + '<label>판정<select name="decision"><option>유지</option><option>재검토</option><option>철회</option></select></label>'
+                   + field("reason","판단 이유") + field("next_check","다음 점검일","date")
+                   + '<button>점검 기록 저장</button></form></details>')
     payoff = f'{m["payoff"]:.2f}배' if m["payoff"] is not None else "산정 보류"
     gate = "세 수치 기준 충족" if m["qualifies"] else "미충족 또는 산정 보류"
     out.append(gate_cards(m) + price_gauge(a, m))
@@ -930,7 +948,7 @@ def render(package, base, csrf, css, done=None, query=None):
            chat_page.navigation(base, "research"), '<main class="desk-main"><h1>가설 연구장</h1>'
            '<p>현금 매수 가정의 가격수익률을 같은 통화·기간의 지수와 비교합니다. '
            '배당·이자·임대료를 제외하며, 분할·병합은 양 시점에 같은 조정 기준을 적용하세요.</p>',
-           guide, kpis,
+           guide, kpis, evidence.panel(package),
            f'<p>검증 완료 {len(closed)}건 · 비교지수 초과 {wins}건 · 전체 등록 {len(rows)}건</p>',
            f'<details id="create"{open_attr}><summary>새 투자 가설 등록 (비교지수·수수료 자동 채움 지원)</summary>'
            '<p>기대수익률 12%는 입력한 평가기간 기준입니다. 약세 손실과 기준 이익이 있는 경우 '

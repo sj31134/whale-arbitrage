@@ -89,7 +89,7 @@ def server(directory, port=8765, package=None, *, identity_key=None):
     posts[route + "/desk/manager/feedback-state"] = ("manager", "feedback-state")
     for action in ("strategy-run","strategy-state","discover-run","discover-sns","contrarian-run","contrarian-plan","mistake-note","tournament-run","risks-run"):
         posts[route + "/desk/manager/" + action] = ("manager",action)
-    journal_actions = ("idea", "start", "assess", "snapshot", "recover", "market-note")
+    journal_actions = ("checkpoint", "idea", "start", "assess", "snapshot", "recover", "market-note")
     for action in journal_actions:
         posts[route + "/desk/manager/" + action] = ("manager", action)
     posts[route + "/desk/manager/reconcile"] = ("manager", "reconcile")
@@ -250,7 +250,7 @@ def server(directory, port=8765, package=None, *, identity_key=None):
                 if not 0 < length <= (20000 if room else 12000) or self.headers.get("Transfer-Encoding"):
                     raise ValueError
                 args = parse_qs(self.rfile.read(length).decode(), keep_blank_values=True,
-                                max_num_fields=24 if action in ("idea", "contrarian-plan") else 16)
+                                max_num_fields=32 if action == "idea" else 24 if action == "contrarian-plan" else 16)
                 if any(len(v) != 1 for v in args.values()):
                     raise ValueError
                 fields = {k:v[0] for k,v in args.items()}
@@ -315,6 +315,8 @@ def server(directory, port=8765, package=None, *, identity_key=None):
                             research_archive.market_note(package, fields.get("day", ""))
                         elif action == "reconcile":
                             account_performance.save(package, fields)
+                        elif action == "checkpoint":
+                            research_book.save_checkpoint(package,fields)
                         elif action in ("idea", "start", "assess"):
                             observed = datetime.fromisoformat(fields.get("observed", ""))
                             if observed.tzinfo is None:

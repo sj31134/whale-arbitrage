@@ -98,6 +98,10 @@ def replay(bars, venue, rule, scale=1, window=126, *, detail=False, initially_he
     hits = sum(min(closes[t+1:t+21]) <= 0.9 * closes[t] for t in matured)
     result = dict(net=curve[-1]-1, drawdown=drawdown, signals=len(signals), matured=len(matured), hits=hits)
     if detail:
+        underwater = next((i for i,v in enumerate(curve) if v < 1.0 - 1e-12), None)
+        regained = next((j for j in range(underwater+1,len(curve)) if curve[j] >= 1.0 - 1e-12), None) if underwater is not None else None
+        result["recovery"] = ("원금 하회 없음" if underwater is None else "관측 종료까지 미회복"
+                              if regained is None else f"{regained-underwater}거래일")
         result.update(trades=trades, signal_days=[bars[t]["day"] for t in signals])
     return result
 
