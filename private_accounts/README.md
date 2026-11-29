@@ -309,3 +309,44 @@ Mac에서 `open_dashboard.command`를 열면 고정된 로컬 투자 매니저�
 보관 원문은 로컬 `.local/public_market_sources/`에서 확인할 수 있다. 바이낸스 원문은 `--snapshot 파일`로 재실행한다. 업비트·비트겟·바이비트·환율 응답은 `python3 -m private_accounts.spot_history_import 파일 --cutoff YYYY-MM-DD`로 반영한다. cutoff는 미완료 첫 UTC 날짜이며 원달러 환율은 공표일만 저장한다. 기존 시장 DB가 빈 경우 저장소의 `data/project.db.tar.gz` 안 SQLite의 무결성을 확인해 복원한 후 실행한다.
 
 같은 명령으로 바이낸스 BTC·ETH 선물 원문도 재생한다. 일별 평균 펀딩비, 선물 고저가 변동폭(고가와 저가 차이 ÷ 종가), 글로벌 계정·상위 트레이더 포지션 롱숏 비율과 테이커 거래량을 기록한다. 미결제약정은 기초자산 수량과 USDT 명목액을 `binance_open_interest_daily`의 별도 열에 보존한다. 기존 `sum_open_interest` 열은 수집기별 단위가 다르다. 현물 주봉은 월요일부터 일요일까지 7개 일봉이 모두 있을 때 생성한다.
+
+### 장중 가설 관측과 국내장 마감 점검
+
+장중에는 현재 정규장 시세와 직전 완료 거래일의 일봉을 구분한다. 2026-11-30 한국장 장중의 완료일은 한국·미국 모두 11-27이며, 한국장 마감 후에는 한국 11-30, 미국 11-27이다. 다른 날에는 휴장과 단축장을 포함한 양 거래소의 달력을 확인한다.
+
+`daily-review --refresh`와 `price-history`는 공개 상장목록의 순환 수집을 사용한다. 같은 KRX 정규장에서 실제로 수신한 종목·벤치마크의 시각(초), 양의 가격, KRW 통화, 원문을 대조해 지정한 가설 하나를 시작한다. 자동 관측의 벤치마크는 KODEX 200이다. 한국 거래일은 실제 원천 날짜로 지정한다.
+
+```sh
+python3 -m private_accounts research-observe start "$idea_id" --krx-session "$kr_day"
+```
+
+공개 원문의 정규장 체결·당일 양의 거래량·비조정 가격이 확인되어야 한다. 가설과 기준 상품의 체결시각이 다르거나 등록 전이면 대기한다. 종가표의 날짜, 캐시 수정시각 또는 장 마감 예정시각으로 체결시각을 채우지 않는다. 공개 체결 캐시는 31일간 보관하며 전체 상장목록의 순환 수집이 특정 종목·시각의 수신을 보장하지 않는다. 독립 원문으로 양쪽의 실제 시각까지 확인했다면 기존 표준입력 경로를 사용한다. 재시도 시 기존 시작은 유지한다.
+
+```sh
+python3 -m private_accounts market-scan --kr-day "$kr_day" --us-day "$us_day" >/dev/null
+python3 -m private_accounts market-crosscheck
+python3 -m private_accounts daily-review --refresh
+python3 -m private_accounts price-history
+python3 -m private_accounts discover --refresh --kr-day "$kr_day" --us-day "$us_day" >/dev/null
+python3 -m private_accounts contrarian --refresh --kr-day "$kr_day" --us-day "$us_day" >/dev/null
+python3 -m private_accounts tournament --kr-day "$kr_day" --us-day "$us_day"
+python3 -m private_accounts crash_risk
+```
+
+발굴 결과의 `price_as_of`, `price_source`, `price_session`에서 가격의 기준일·원문·장중 또는 종가를 확인한다. 재계산 성공 여부와 해당 거래일의 원천 수집 완전성은 별개다. 발굴 자료가 부족하면 이번 순위와 이전에 확인한 후보를 나누어 본다. 위험 레이더의 한도 이력은 로컬에만 저장한다. AI·반도체 상한과 현금 하한은 원장 범위나 평가·환율이 불완전하면 미확인이다. 미국 반도체 동반 급락 경보는 SOXX와 NVDA의 동일 미국 거래일 두 종가를 사용한다.
+
+의미 있는 변화가 확인된 경우 공통 원장을 선점하고 같은 기준시각으로 주식 보고서를 먼저 게시한 뒤 매니저 보고서의 `inputs`에 실제 주식 보고서 ID를 넣는다. 완료 검증 후 `research-snapshot`을 실행한다. 시장 신호 변화, 원천 실패, 판정 기준 정정은 구분해서 기록한다. 새 시작 관측만 기록한 경우에도 스냅샷에 해당 관측이 포함됐는지 확인한다.
+
+### 2026년 12월 세제 계획 입력
+
+계좌 파일은 보유 원장에 사용한다. 연간 확정 입력은 Mac의 `private_accounts/.local/tax_action_plan_2026_12.md` 안에 있는 `tax-inputs-2026` 코드 블록 한 곳에 작성한다. 종목이나 계좌 식별자 없이 필드별 원 단위 정수만 입력한다. 빈 값은 `null`, 실제 0을 확인한 항목은 숫자 `0`이다. 가능하면 같은 기준일로 원장을 대조한다.
+
+| 필드 | 입력 근거 |
+| --- | --- |
+| `as_of` | 해당 연간 수치를 확인한 2026년 날짜(YYYY-MM-DD) |
+| `realized_net_krw` | 같은 해 통산 가능한 국내·해외 과세대상 주식의 확정 양도순손익, 기본공제 전 금액 |
+| `pension_savings_paid_krw` | 연금저축의 공제대상 본인 납입 누계 |
+| `irp_paid_krw` | IRP 등 퇴직연금의 공제대상 본인 추가 납입 누계 |
+| `isa_remaining_krw` | 금융기관이 확인한 이월분 포함 ISA 잔여 납입한도 |
+
+두 화면(`/portfolio#tax-audit`, `/desk/manager`)을 다시 열면 변경된 입력을 읽는다. 기실현손익과 평가손익은 별도이며, 22% 단일세율을 적용한 비교는 일반세율에 해당하는 경우의 시나리오다. 연금 공제대상 납입 여지는 개인의 실제 세액공제액과 다르다. 12월 28일 배당 확인은 연말 기준일 공시 종목에만 적용한다. 29일에는 증권사별 미국 주식 연내 결제 공지, 30일에는 국내 폐장, 31일에는 금융기관별 이체·납입 인정 시각을 확인한다. [KRX 공시일정](https://kind.krx.co.kr/) · [미 SEC 결제주기](https://www.investor.gov/introduction-investing/investing-basics/glossary/settling-securities-transactions-t1) · [소득세법 제98조](https://www.law.go.kr/LSW/lsLinkCommonInfo.do?chrClsCd=010202&lsJoLnkSeq=1033246255)

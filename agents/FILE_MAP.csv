@@ -561,6 +561,7 @@ shared,private_accounts/price_history.py,,shared
 shared,private_accounts/reports.py,,shared
 shared,private_accounts/research_archive.py,,shared
 shared,private_accounts/research_book.py,,shared
+equities,private_accounts/research_quotes.py,,research
 shared,private_accounts/research_page.py,,shared
 shared,private_accounts/store.py,,shared
 shared,private_accounts/view.py,,shared

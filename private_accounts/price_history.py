@@ -12,7 +12,7 @@ from zoneinfo import ZoneInfo
 from agents import analyst_feeds, intelligence
 from agents.equities import daily_bars
 from agents.portfolio import portfolio_accounts
-from . import live_valuation
+from . import live_valuation, research_quotes
 
 DDL = (
     """CREATE TABLE IF NOT EXISTS price_bar(venue TEXT, symbol TEXT, currency TEXT, source TEXT,
@@ -25,6 +25,7 @@ DDL = (
        source_at TEXT,source TEXT,seen TEXT,PRIMARY KEY(venue,symbol,currency,day,source)) WITHOUT ROWID""",
     """CREATE TABLE IF NOT EXISTS session_close(venue TEXT,symbol TEXT,currency TEXT,day TEXT,closing TEXT,
        source_at TEXT,feed TEXT,seen TEXT,PRIMARY KEY(venue,symbol,currency,day)) WITHOUT ROWID""",
+    research_quotes.TABLE,
 )
 PRIVATE_DDL = (
     """CREATE TABLE IF NOT EXISTS mark_day(day TEXT,pid TEXT, currency TEXT, quantity TEXT, price TEXT,
@@ -156,6 +157,8 @@ def refresh(package, fetcher=analyst_feeds.fetch, *, limit=24, now=None):
     lease = (now + timedelta(minutes=10)).isoformat()
     with live_valuation.connection(package, write=True) as db:
         install(db)
+        db.execute("DELETE FROM krx_regular_trade WHERE day < ?",
+                   ((now.astimezone(intelligence.KST).date() - timedelta(days=31)).isoformat(),))
         capture_closes(db)
         db.execute("""INSERT OR IGNORE INTO bar_job(venue,symbol,currency,feed,due)
             SELECT venue,symbol,currency,feed,'' FROM quote WHERE venue IN ('KRX','NASDAQ','NYSE','AMEX')""")
@@ -224,9 +227,10 @@ def refresh(package, fetcher=analyst_feeds.fetch, *, limit=24, now=None):
                 bars = [bar for bar, _ in activity]
             else:
                 bars = daily_bars.read_bars(job, raw, now)
-            return url, bars, "수집 완료" if bars else "완료 거래일 자료 없음", activity
+            trade = research_quotes.regular_trade(job, raw, now)
+            return url, bars, "수집 완료" if bars else "완료 거래일 자료 없음", activity, trade
         except HTTPError as err:
-            return "", [], f"HTTP {err.code}", []
+            return "", [], f"HTTP {err.code}", [], None
         except URLError as err:
             return (
                 "",
@@ -235,6 +239,7 @@ def refresh(package, fetcher=analyst_feeds.fetch, *, limit=24, now=None):
                 if isinstance(err.reason, socket.gaierror)
                 else "원천 연결 실패",
                 [],
+                None,
             )
         except (
             OSError,
@@ -245,7 +250,7 @@ def refresh(package, fetcher=analyst_feeds.fetch, *, limit=24, now=None):
             OverflowError,
             ArithmeticError,
         ):
-            return "", [], "연결·원문 확인 실패", []
+            return "", [], "연결·원문 확인 실패", [], None
 
     def collect(job):
         primary = collect_regular(job)
@@ -256,14 +261,16 @@ def refresh(package, fetcher=analyst_feeds.fetch, *, limit=24, now=None):
             bars = daily_bars.naver_bars(fetcher(dict(kind="quotes", url=url)),
                                         job[1], now, closes.get(job[1]))
             if bars:
-                return url, bars, primary[2] + " · 거래장 미확정 참고 이력 저장", []
+                return url, bars, primary[2] + " · 거래장 미확정 참고 이력 저장", [], primary[4]
         except (OSError, ValueError, TypeError, KeyError):
             pass
         return primary
 
     with ThreadPoolExecutor(max_workers=3) as pool:
-        for job, (source, bars, status, activity) in zip(jobs, pool.map(collect, jobs)):
+        for job, (source, bars, status, activity, trade) in zip(jobs, pool.map(collect, jobs)):
             with live_valuation.connection(package, write=True) as db:
+                if trade:
+                    research_quotes.save_trade(db, trade)
                 if activity:
                     persist_activity(db, job[3], source, activity, stamp)
                 if bars:

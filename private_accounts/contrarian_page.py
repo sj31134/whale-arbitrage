@@ -2,7 +2,7 @@
 
 from datetime import datetime, timedelta
 from html import escape
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit
 
 from agents import intelligence as intel
 from agents.portfolio import normalize, portfolio_accounts
@@ -161,6 +161,18 @@ def _gap_bars(scores):
     return '<div class="era-bars">' + "".join(rows) + "</div>"
 
 
+def _price_evidence(row):
+    when = row.get("price_as_of")
+    if not when:
+        return "가격 기준시각 미확인"
+    session = {"close": "종가", "intraday": "장중"}.get(row.get("price_session"), "세션 미확인")
+    source = row.get("price_source") or ""
+    label = f"{e(when)} · {session}"
+    if urlsplit(source).scheme == "https":
+        return f'{label} · <a href="{e(source)}" target="_blank" rel="noreferrer noopener">가격 원문</a>'
+    return label
+
+
 def _candidate_card(rank, item, is_held, base):
     ccy = item["currency"]
     overheated = item.get("overheated", False)
@@ -210,7 +222,7 @@ def _candidate_card(rank, item, is_held, base):
         floor=item["floor_price"],
         target=item["target_price"],
         bull=item["bull_price"],
-        url=item["source_url"],
+        url=item["price_source"],
         catalyst=f"[{cat_m}개월 내 촉매 · Piotroski {p3}/3 · {gtier}] {cat_txt}",
         kill_switch=f"[Time-Stop] {tstop_txt} / [거버넌스·본질훼손] {item['kill_switch']}",
         months=cat_m,
@@ -249,10 +261,10 @@ def _candidate_card(rank, item, is_held, base):
         f'<strong>{item["total"]:.1f}점</strong></div>'
         f'<h3>{e(item["name"])} <small>({e(item["symbol"])} · {e(item["archetype_badge"].split("·")[0].strip())})</small></h3>'
         f'<div class="kpi-mini">'
-        f'<div><small>현재가 (5Y {mult5:.1f}x · RSI {item["rsi"]:.0f})</small><b>{_fmt_px(item["price"], ccy)}</b></div>'
+        f'<div><small>관측가 (5Y {mult5:.1f}x · RSI {item["rsi"]:.0f})</small><b>{_fmt_px(item["price"], ccy)}</b></div>'
         f'<div><small>1년 목표 ({item["asymmetry"]:.1f}배 비대칭)</small><b>{_fmt_px(item["target_price"], ccy)} (+{item["upside_pct"]:.0f}%)</b></div>'
         f'<div><small>Half-Kelly · {e(gtier)} 상한</small><b>{sz["recommended_pct"]:.0f}%</b></div>'
-        f'</div>'
+        f'</div><small>{_price_evidence(item)}</small>'
         + _gap_bars(item["scores"])
         + f'<p style="margin:.4rem 0;font-size:.84rem;color:#334155"><b>핵심 촉매:</b> {e(verdict_short)}</p>'
         '<details><summary>촉매 · 5대 거버넌스 · 분할단가 · 철회조건 상세</summary>'
@@ -406,7 +418,13 @@ def render(directory, package, base, csrf, query, css):
             or normalize(item["name"]).replace(" ", "") in held_names
         )
 
-    all_cands = doc.get("candidates", [])
+    previous = list(doc.get("previous_candidates", []))
+    all_cands = []
+    for row in doc.get("candidates", []):
+        if row.get("price_as_of") and row.get("price_source") and row.get("price_session") in {"close", "intraday"}:
+            all_cands.append(row)
+        else:
+            previous.append(row)
     filtered = [
         c for c in all_cands
         if (include_held or not is_held(c))
@@ -443,7 +461,7 @@ def render(directory, package, base, csrf, query, css):
         f'<input type="hidden" name="csrf" value="{e(csrf)}">'
         "<button>12개월 촉매 · 미개화 괴리 스캔</button></form></div>",
     ]
-    if done == "refreshed":
+    if done == "refreshed" and doc.get("status") == "complete":
         out.append('<p role="status" class="badge-pass">Half-Kelly(25~50%) · Piotroski 기대오차 · ≤12개월 촉매 불변식 검증을 통과한 후보군을 갱신했습니다.</p>')
     elif done == "saved":
         out.append('<p role="status" class="badge-pass">12개월 승부 · Half-Kelly 2축 압축 계약서를 검증·저장했습니다.</p>')
@@ -479,6 +497,17 @@ def render(directory, package, base, csrf, query, css):
         cls = "chip active" if arch_filter == k else "chip"
         out.append(f'<a class="{cls}" href="{link(a_val=k)}">{e(v["badge"])}</a>')
     out.append("</div>")
+
+    if doc:
+        status = {"complete": "완료", "partial": "일부 확인", "unavailable": "자료 부족"}.get(doc.get("status"), "기준일 재확인 필요")
+        out.append(f'<p>최근 점검 {e(doc.get("attempt") or doc.get("updated") or "미확인")} · '
+                   f'{status} · 가격과 이력을 확인한 후보 {len(all_cands)}건</p>')
+    if previous:
+        rows = "".join(f'<li>{e(c["name"])} ({e(c["symbol"])}) · {_price_evidence(c)}</li>' for c in previous
+                       if (include_held or not is_held(c)) and (market_filter == "all" or c["market"] == market_filter)
+                       and (arch_filter == "all" or c.get("archetype") == arch_filter))
+        if rows:
+            out.append(f'<details><summary>이번 점검에서 확인하지 못한 이전 후보</summary><ul>{rows}</ul></details>')
 
     if not all_cands:
         out.append(

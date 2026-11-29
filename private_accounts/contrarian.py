@@ -5,17 +5,20 @@ Enforces hard empirical & CoT anti-regression invariants:
   2. Zero ex-post tenbagger hindsight bias (5-year trough multiple <= 3.6x).
   3. Zero multi-year 'buy & hope' dead-money traps (target horizon <= 12M + Piotroski Expectation-Error filter + 3M check-in & 6M Time-Stop)."""
 
-from datetime import datetime
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 import hashlib
 import ipaddress
 import json
+import math
 import re
 from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
+from zoneinfo import ZoneInfo
 
 from agents import intelligence as intel
-from . import live_valuation, price_history
+from agents.equities import daily_bars
+from . import discovery, live_valuation, price_history
 
 FILE = "contrarian_radar.json"
 PLAYBOOK_FILE = "contrarian_playbooks.json"
@@ -644,26 +647,33 @@ def _monotonic_tranches(entry_val, floor_val, rnd):
     return [t1, t2, t3]
 
 
-def _yahoo_series(symbol, market, venue, rng, interval, get_bytes):
-    if market == "KR":
-        suffixes = (".KQ", ".KS") if venue == "KOSDAQ" else (".KS", ".KQ")
-    else:
-        suffixes = ("",)
-    last_err = None
-    for sfx in suffixes:
-        yh_sym = f"{symbol}{sfx}"
-        url = f"https://query1.finance.yahoo.com/v8/finance/chart/{yh_sym}?range={rng}&interval={interval}"
-        try:
-            doc = json.loads(get_bytes(url).decode("utf-8", errors="replace"))["chart"]["result"][0]
-            q = doc["indicators"]["quote"][0]
-            closes = [float(c) for c in q.get("close", ()) if c is not None and c > 0]
-            if closes:
-                return closes
-        except Exception as exc:
-            last_err = exc
-    if last_err:
-        raise last_err
-    return []
+def _yahoo_series(spec, interval, get_bytes, now, completed_day):
+    sym, market, venue, currency = spec[:4]
+    job = ("KRX" if market == "KR" else venue, sym, currency, venue)
+    base = daily_bars.endpoint(job).split("?")[0]
+    url = base + ("?range=1y&interval=1d" if interval == "1d" else "?range=5y&interval=1wk")
+    raw = get_bytes(url)
+    if interval == "1d":
+        return [dict(day=day, close=float(close), source=url)
+                for day, _, _, _, close in daily_bars.read_bars(job, raw, now)]
+
+    result = json.loads(raw)["chart"]["result"][0]
+    meta = result["meta"]
+    if (meta["symbol"].upper() != base.rsplit("/", 1)[-1].upper()
+            or meta["currency"] != currency or meta["dataGranularity"] != "1wk"):
+        raise ValueError("주봉 종목·통화·주기 불일치")
+    zone = ZoneInfo("Asia/Seoul" if market == "KR" else "America/New_York")
+    local_day = min(now.astimezone(zone).date(), date.fromisoformat(completed_day) + timedelta(days=1))
+    monday = local_day - timedelta(days=local_day.weekday())
+    closes = []
+    prices = result["indicators"]["quote"][0]["close"]
+    if len(result["timestamp"]) != len(prices):
+        raise ValueError("주봉 시각과 가격 개수 불일치")
+    for stamp, close in zip(result["timestamp"], prices):
+        day = datetime.fromtimestamp(stamp, zone).date()
+        if day < monday and close is not None and math.isfinite(close) and close > 0:
+            closes.append(float(close))
+    return closes
 
 
 def _score_candidate(spec, db_bars, cur_price, five_yr_closes=None):
@@ -866,7 +876,7 @@ def _score_candidate(spec, db_bars, cur_price, five_yr_closes=None):
     return item
 
 
-def refresh(package, *, fetcher=None, now=None):
+def refresh(package, *, fetcher=None, now=None, completed_days=None):
     """Scan uncrowded 12-month catalyst universe. Zero portfolio input."""
     get_bytes = fetcher or _default_get
     stamp_dt = now or datetime.now(intel.KST)
@@ -875,44 +885,58 @@ def refresh(package, *, fetcher=None, now=None):
     qb = live_valuation.read(package)
     db_series = {}
     with live_valuation.connection(package) as db:
-        has_bars = bool(db and db.execute("SELECT 1 FROM sqlite_master WHERE name='price_bar'").fetchone())
-        if has_bars:
-            for spec in CONTRARIAN_UNIVERSE:
-                sym, _, venue, ccy = spec[:4]
-                lookup_venue = "KRX" if venue == "KOSDAQ" else venue
-                rows, _ = price_history.series(db, (lookup_venue, sym, ccy), long=True)
-                if not rows:
-                    rows, _ = price_history.series(db, (lookup_venue, sym, ccy))
-                db_series[sym] = [float(r["closing"]) for r in rows[-260:] if float(r["closing"]) > 0]
+        for spec in CONTRARIAN_UNIVERSE:
+            sym, market, venue, ccy = spec[:4]
+            lookup_venue = "KRX" if market == "KR" else venue
+            rows, source = price_history.series(db, (lookup_venue, sym, ccy))
+            db_series[sym] = [dict(day=r["day"], close=float(r["closing"]), source=source)
+                              for r in rows[-260:] if float(r["closing"]) > 0]
 
     candidates = []
     for spec in CONTRARIAN_UNIVERSE:
         sym, market, venue, ccy = spec[:4]
-        tag = f"stock:{market}:{sym}"
-        q = qb.match("kis", sym, ccy, (tag,))
-        cur_px = float(q["price"]) if q else None
-        bars = db_series.get(sym, [])
-        if len(bars) < 60:
+        explicit_day = (completed_days or {}).get(market)
+        completed, _ = discovery.price_window(market, stamp_dt, explicit_day)
+        quote = qb.match("kis", sym, ccy, (f"stock:{market}:{sym}",))
+        bars = [r for r in db_series[sym] if r["day"] <= completed]
+        if len(bars) < 60 or bars[-1]["day"] < completed:
             try:
-                bars = _yahoo_series(sym, market, venue, "1y", "1d", get_bytes)
-            except Exception:
+                public = [r for r in _yahoo_series(spec, "1d", get_bytes, stamp_dt, completed) if r["day"] <= completed]
+                if public and (not bars or public[-1]["day"] >= bars[-1]["day"]):
+                    bars = public
+            except (OSError, ValueError, KeyError, TypeError, IndexError, OverflowError):
                 pass
+        price = discovery.candidate_price(quote, bars, market, stamp_dt, completed_day=explicit_day)
+        if not price or not bars or bars[-1]["day"] != completed:
+            continue
         try:
-            bars_5y = _yahoo_series(sym, market, venue, "5y", "1wk", get_bytes)
-        except Exception:
-            bars_5y = bars
-        if cur_px is None and bars:
-            cur_px = bars[-1]
-        scored = _score_candidate(spec, bars, cur_px, five_yr_closes=bars_5y)
+            five_year = _yahoo_series(spec, "1wk", get_bytes, stamp_dt, completed)
+        except (OSError, ValueError, KeyError, TypeError, IndexError, OverflowError):
+            continue
+        if not five_year:
+            continue
+        scored = _score_candidate(spec, [r["close"] for r in bars], price["price"], five_yr_closes=five_year)
         if scored is not None:
+            scored.update(price)
             candidates.append(scored)
 
     candidates.sort(key=lambda r: (not r["trap_shield_ok"], -r.get("piotroski_3", 2), r["catalyst_months"], -r["total"], -r["asymmetry"], r["symbol"]))
-    doc = dict(updated=stamp, count=len(candidates), candidates=candidates)
+    status = "complete" if len(candidates) == len(CONTRARIAN_UNIVERSE) else ("partial" if candidates else "unavailable")
+
+    def merge(old):
+        if old.get("attempt", "") > stamp:
+            return old
+        previous = {(r["market"], r["symbol"]): r for r in old.get("previous_candidates", [])}
+        previous.update({(r["market"], r["symbol"]): r for r in old.get("candidates", [])})
+        for row in candidates:
+            previous.pop((row["market"], row["symbol"]), None)
+        return dict(attempt=stamp, updated=stamp if candidates else old.get("updated"), status=status,
+                    count=len(candidates), candidates=candidates, previous_candidates=list(previous.values()))
+
     if package is not None:
-        intel.update_json(package, FILE, {}, lambda _: doc)
+        intel.update_json(package, FILE, {}, merge)
         return intel.private_json(package, FILE, {})
-    return doc
+    return merge({})
 
 
 def read(package):

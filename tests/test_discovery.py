@@ -8,7 +8,7 @@ from agents import intelligence
 from private_accounts import discovery, discovery_page, live_valuation, store
 
 
-def _fake_fetcher(url):
+def _fake_fetcher(url, us_day=None):
     if "apewisdom.io" in url:
         return json.dumps({
             "results": [
@@ -34,19 +34,26 @@ def _fake_fetcher(url):
         rows = [["날짜", "시가", "고가", "저가", "종가", "거래량"]]
         base = 500000 if "069500" not in url else 70000
         step = 4000 if "069500" not in url else 100
-        for i in range(65):
-            d = (datetime(2026, 9, 1) + timedelta(days=i)).strftime("%Y%m%d")
+        for i in range(92):
+            day = datetime(2026, 9, 1) + timedelta(days=i)
+            if day.weekday() >= 5:
+                continue
+            d = day.strftime("%Y%m%d")
             px = base + i * step
             rows.append([d, px, px + 500, px - 500, px, 100000])
         return repr(rows).encode()
     if "finance.yahoo.com" in url:
         base = 100.0
         step = 1.2 if "SPY" not in url else 0.2
-        ts = [int((datetime(2026, 9, 1, tzinfo=timezone.utc) + timedelta(days=i)).timestamp()) for i in range(65)]
-        closes = [base + i * step for i in range(65)]
-        vols = [1_000_000 + (200_000 if i % 2 == 0 else 0) for i in range(65)]
+        dates = [datetime(2026, 9, 1, 15, tzinfo=timezone.utc) + timedelta(days=i) for i in range(92)]
+        ts = [int(d.timestamp()) for d in dates if d.weekday() < 5 and (us_day is None or d.date() <= us_day)]
+        closes = [base + i * step for i in range(len(ts))]
+        vols = [1_000_000 + (200_000 if i % 2 == 0 else 0) for i in range(len(ts))]
+        symbol = url.split("/chart/")[1].split("?")[0]
         return json.dumps({
-            "chart": {"result": [{"timestamp": ts, "indicators": {"quote": [{"open": closes, "high": closes, "low": closes, "close": closes, "volume": vols}]}}]}
+            "chart": {"result": [{"meta": {"symbol": symbol, "currency": "USD", "dataGranularity": "1d",
+                                            "currentTradingPeriod": {"regular": {"end": ts[-1] + 21600}}},
+                                   "timestamp": ts, "indicators": {"quote": [{"open": closes, "high": closes, "low": closes, "close": closes, "volume": vols}]}}]}
         }).encode()
     raise OSError(url)
 
@@ -54,7 +61,7 @@ def _fake_fetcher(url):
 def test_six_axis_discovery_streaks_sns_and_portfolio_exclusion(tmp_path):
     pkg, directory = tmp_path.resolve() / "project", tmp_path.resolve() / "vault"
     pkg.mkdir()
-    now = datetime(2026, 11, 26, 12, 0, tzinfo=intelligence.KST)
+    now = datetime(2026, 11, 24, 12, 0, tzinfo=intelligence.KST)
 
     # Seed public geopolitical & macro cache
     intelligence.update_json(pkg, intelligence.CACHE, {}, lambda _: {
@@ -74,15 +81,19 @@ def test_six_axis_discovery_streaks_sns_and_portfolio_exclusion(tmp_path):
             price="175000", at=now.isoformat(), session="OPEN", delay="", feed="KOSPI", page=1, seen=now.isoformat()
         ))
 
-    day1 = discovery.refresh(pkg, fetcher=_fake_fetcher, now=now)
+    day1 = discovery.refresh(pkg, fetcher=lambda u: _fake_fetcher(u, now.date() - timedelta(days=1)), now=now)
     assert day1["candidates"] and any(c["symbol"] == "012450" for c in day1["candidates"])
     hanwha = next(c for c in day1["candidates"] if c["symbol"] == "012450")
     assert hanwha["scores"]["flow"] > 20 and hanwha["scores"]["geo"] >= 8.5 and hanwha["streak"] == 1
     assert hanwha["change_pct"] is not None and hanwha["tech"]["entry_1"] > 0 and hanwha["tech"]["stop_price"] > 0
     assert hanwha["sns_state"] in ("stealth", "positive", "overheat", "caution", "normal")
 
+    assert hanwha["price_as_of"] == "2026-11-23" and hanwha["price_session"] == "close"
+    samsung = next(c for c in day1["candidates"] if c["symbol"] == "005930")
+    assert samsung["price_as_of"] == now.isoformat() and samsung["price_session"] == "intraday"
+
     # Next day run increments streak
-    day2 = discovery.refresh(pkg, fetcher=_fake_fetcher, now=now + timedelta(days=1))
+    day2 = discovery.refresh(pkg, fetcher=lambda u: _fake_fetcher(u, now.date()), now=now + timedelta(days=1))
     hanwha2 = next(c for c in day2["candidates"] if c["symbol"] == "012450")
     assert hanwha2["streak"] == 2 and not hanwha2["is_new"]
 
@@ -90,7 +101,7 @@ def test_six_axis_discovery_streaks_sns_and_portfolio_exclusion(tmp_path):
     with pytest.raises(ValueError):
         discovery.record_sns_note(pkg, dict(market="KR", symbol="012450", tone="호재 확산", summary="루머", url="http://localhost/bad"))
     discovery.record_sns_note(pkg, dict(market="KR", symbol="012450", tone="과열·설거지 주의", summary="단기 루머 급증", url="https://x.com/example/status/1"))
-    day3 = discovery.refresh(pkg, fetcher=_fake_fetcher, now=now + timedelta(days=1, hours=1))
+    day3 = discovery.refresh(pkg, fetcher=lambda u: _fake_fetcher(u, now.date()), now=now + timedelta(days=1, hours=1))
     hanwha3 = next(c for c in day3["candidates"] if c["symbol"] == "012450")
     assert hanwha3["scores"]["sns"] < hanwha2["scores"]["sns"] and "과열·설거지 주의" in hanwha3["sns_note"]
     assert hanwha3["sns_state"] == "overheat"
@@ -110,6 +121,9 @@ def test_discover_http_routes_and_csrf(tmp_path, dashboard_http, monkeypatch):
     pkg, directory = tmp_path.resolve() / "project", tmp_path.resolve() / "vault"
     pkg.mkdir()
     monkeypatch.setattr(discovery, "_default_get", _fake_fetcher)
+    refresh = discovery.refresh
+    fixed = datetime(2026, 11, 29, 18, tzinfo=intelligence.KST)
+    monkeypatch.setattr(discovery, "refresh", lambda package: refresh(package, now=fixed))
     with dashboard_http(directory, pkg) as (url, client):
         u = urlsplit(url)
 
@@ -133,3 +147,26 @@ def test_discover_http_routes_and_csrf(tmp_path, dashboard_http, monkeypatch):
         assert status == 303 and loc.endswith("/discover?done=sns#sns-radar")
         code, updated, _ = req("GET", "/discover?market=US")
         assert code == 200 and "Palantir" in updated and "국방 AI 수주 확대 언급" in updated
+
+
+def test_discovery_retains_previous_on_price_failure_and_ignores_undated_basic(tmp_path, monkeypatch):
+    pkg = tmp_path.resolve()
+    monkeypatch.setattr(discovery, "KR_UNIVERSE", {"012450": discovery.KR_UNIVERSE["012450"]})
+    monkeypatch.setattr(discovery, "US_UNIVERSE", {})
+    sunday = datetime(2026, 11, 29, 18, tzinfo=intelligence.KST)
+    first = discovery.refresh(pkg, fetcher=_fake_fetcher, now=sunday)
+    assert first["candidates"][0]["price_as_of"] == "2026-11-27"
+    assert "2026-11-29" not in first["history"]
+
+    def failed_charts(url):
+        if "siseJson" in url or "yahoo" in url:
+            raise OSError("fixture outage")
+        return _fake_fetcher(url)
+
+    failed = discovery.refresh(pkg, fetcher=failed_charts, now=sunday + timedelta(days=1))
+    assert failed["status"] == "unavailable" and failed["candidates"] == []
+    assert failed["attempt"] != failed["updated"] == first["updated"]
+    assert failed["previous_candidates"] == first["candidates"] and failed["history"] == first["history"]
+    assert not discovery.candidate_price(dict(at=sunday.isoformat(), price=3, session="OPEN", feed="KOSPI", page=1),
+                                         [], "KR", sunday)
+    assert not discovery.candidate_price(None, [dict(day="2026-11-26", close=3, source="https://example.com/bar")], "KR", sunday)

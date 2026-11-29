@@ -140,6 +140,10 @@ def _candidate_card(rank, item, is_held, base):
         else ""
     )
     cur = float(item["price"] or 0)
+    session = "장중" if item.get("price_session") == "intraday" else "종가"
+    price_detail = f'{session} {e(item["price_as_of"])} · <a href="{e(item["price_source"])}" target="_blank" rel="noreferrer noopener">시세 원문</a>'
+    if item.get("inputs_partial"):
+        price_detail += " · 분석 자료 일부 미확인"
     e1 = tech.get("entry_1")
     e2 = tech.get("entry_2")
     sp = tech.get("stop_price")
@@ -166,7 +170,7 @@ def _candidate_card(rank, item, is_held, base):
         f'<strong>{item["total"]:.1f}점{e(delta_txt)}</strong></div>'
         f'<h3>{e(item["name"])} <small>({e(item["symbol"])})</small></h3>'
         f'<div class="kpi-mini">'
-        f'<div><small>현재가{chg_html}</small><b>{_fmt_px(item["price"], ccy)}</b></div>'
+        f'<div><small>관측가{chg_html}</small><b>{_fmt_px(item["price"], ccy)}</b><small>{price_detail}</small></div>'
         f'<div><small>1차 분할 / 방어(-{stop_gap_pct:.0f}%)</small><b>{_fmt_px(e1 or cur, ccy)} / {_fmt_px(sp or cur * 0.92, ccy)}</b></div>'
         f'<div><small>1R 비중 (하방변동성 권장 비중 상한 {tech["down_cap"]}%)</small><b>{one_r_pct:.1f}%</b></div>'
         f'</div>'
@@ -230,7 +234,8 @@ def render(directory, package, base, csrf, query, css):
             or normalize(item["name"]).replace(" ", "") in held_names
         )
 
-    all_cands = doc.get("candidates", [])
+    all_cands = [r for r in doc.get("candidates", []) if r.get("price_as_of") and r.get("price_source")]
+    prior_rows = doc.get("previous_candidates", []) + [r for r in doc.get("candidates", []) if not r.get("price_as_of")]
     excluded_held = sum(1 for c in all_cands if is_held(c))
     themes = sorted({c["theme"] for c in all_cands})
 
@@ -270,6 +275,9 @@ def render(directory, package, base, csrf, query, css):
         return e(base + "/discover" + q_str)
 
     ctx = doc.get("context", {})
+    fx = f'{ctx["fx_rate"]:,.1f}원' if ctx.get("fx_rate") is not None else "미확인"
+    kr_ret = f'{ctx["kr_bench_ret20"]:+.1f}%' if ctx.get("kr_bench_ret20") is not None else "미확인"
+    us_ret = f'{ctx["us_bench_ret20"]:+.1f}%' if ctx.get("us_bench_ret20") is not None else "미확인"
     sns_top_txt = (
         ", ".join(f"{r['symbol']}({r['mentions']}건)" for r in ctx.get("sns_top", [])[:5])
         or "수집 대기"
@@ -289,9 +297,11 @@ def render(directory, package, base, csrf, query, css):
         f'<input type="hidden" name="csrf" value="{e(csrf)}">'
         "<button>오늘의 대장주 새로 분석하기</button></form></div>",
     ]
-    if done == "refreshed":
-        out.append('<p role="status" class="badge-pass">최신 공개 수급·차트·SNS·지정학 데이터를 반영해 대장주 순위를 갱신했습니다.</p>')
-    elif done == "sns":
+    if doc:
+        state = {"complete": "현재 후보 시세 확인", "partial": "일부 후보·분석 자료 미확인",
+                 "unavailable": "이번 수집에서 기준일 시세 미확인"}.get(doc.get("status"), "기존 결과의 시세 기준일 미확인")
+        out.append(f'<p role="status">{e(state)} · 최근 시도 {e(doc.get("attempt") or doc.get("updated") or "미확인")}</p>')
+    if done == "sns":
         out.append('<p role="status" class="badge-pass">X·SNS 관측을 저장하고 대장주 감성 점수에 반영했습니다.</p>')
 
     out.append(
@@ -301,7 +311,7 @@ def render(directory, package, base, csrf, query, css):
         '<div class="guide-banner"><h2>오늘의 6대 변수 레이더 요약</h2>'
         '<div class="step-flow">'
         f'<div class="step-box"><b><span class="step-num">1</span>글로벌·환율 흐름</b>'
-        f'<small>원·달러 {ctx.get("fx_rate", 0):,.1f}원 · 한국지수 20일 {ctx.get("kr_bench_ret20", 0):+.1f}% / 미국지수 20일 {ctx.get("us_bench_ret20", 0):+.1f}%</small></div>'
+        f'<small>원·달러 {fx} · 한국지수 20일 {kr_ret} / 미국지수 20일 {us_ret}</small></div>'
         f'<div class="step-box"><b><span class="step-num">2</span>지정학·정책 핵심</b>'
         f'<small>유엔 안보: {e(ctx.get("un_headline", "점검 대기")[:70])}<br>연준: {e(ctx.get("fed_headline", "점검 대기")[:60])}</small></div>'
         f'<div class="step-box"><b><span class="step-num">3</span>X · 글로벌 SNS 심리</b>'
@@ -341,9 +351,9 @@ def render(directory, package, base, csrf, query, css):
             out.append(f'<a class="{cls}" href="{link(market_filter, "" if theme_filter == th else th)}">{e(th)}</a>')
         out.append("</div>")
 
-    if not doc.get("candidates"):
+    if not all_cands:
         out.append(
-            '<section class="card"><h2>첫 대장주 스캔 대기</h2>'
+            '<section class="card"><h2>기준일 시세 확인 대기</h2>'
             "<p>우측 상단 <b>오늘의 대장주 새로 분석하기</b> 버튼을 누르거나 터미널에서 "
             "<code>python3 -m private_accounts discover --refresh</code>를 실행하면 6대 변수 대장주 순위가 생성됩니다.</p></section>"
         )
@@ -372,6 +382,12 @@ def render(directory, package, base, csrf, query, css):
             out.append("<p>선택한 시장·테마 조건에 해당하는 포트폴리오 외 종목이 없습니다.</p>")
         out.append("</div></section>")
 
+    prior_rows = [r for r in prior_rows if (include_held or not is_held(r))
+                  and (market_filter == "all" or r["market"] == market_filter)
+                  and (not theme_filter or r["theme"] == theme_filter)]
+    if prior_rows:
+        links = "".join(f'<li>{e(r["name"])} · {e(r.get("price_as_of") or "원천 시각 미확인")}</li>' for r in prior_rows)
+        out.append(f'<details><summary>이전 수집 결과 {len(prior_rows)}건</summary><ul>{links}</ul></details>')
     out.append(_sns_form(base, csrf, discovery.sns_notes(package)))
 
     # Daily tracking history summary

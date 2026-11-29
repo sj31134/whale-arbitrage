@@ -285,6 +285,103 @@ def test_research_cli_retry(journal, tmp_path, monkeypatch, capsys):
     assert call(["research-observe","finish",key], quote) == "모의 관측 저장 완료"
 
 
+def test_krx_session_matches_actual_trade_times_from_public_crawl(journal, capsys):
+    from private_accounts import live_valuation, price_history, research_quotes
+    from private_accounts.__main__ import run
+    from agents.equities import daily_bars
+
+    package, clock, fields = journal
+    package.rename(package.parent / "private_accounts")
+    package = package.parent / "private_accounts"
+    asset, benchmark = "0000A0", "069500"
+    book.record(package, dict(fields, asset=f"Sample KRX:{asset}", currency="KRW",
+                              benchmark="KODEX 200 (069500)"))
+    day = "2024-01-03"
+    clock.instant += timedelta(days=1)
+    observed = clock.instant.replace(hour=9, minute=53, second=17)
+    args = ["research-observe", "start", fields["idea"], "--krx-session", day]
+
+    def start():
+        run(args, package.parent / "unused", package.parent)
+        return capsys.readouterr().out.strip()
+
+    def job(symbol):
+        return ("KRX", symbol, "KRW", "KOSPI")
+
+    def chart(symbol, observed):
+        epoch = int(observed.timestamp())
+        start = int(observed.replace(hour=9, minute=0, second=0).timestamp())
+        end = int(observed.replace(hour=15, minute=30, second=0).timestamp())
+        return dict(meta=dict(symbol=symbol + ".KS", exchangeName="KSC", currency="KRW",
+                              exchangeTimezoneName="Asia/Seoul", dataGranularity="1d",
+                              regularMarketTime=epoch, regularMarketPrice=100,
+                              currentTradingPeriod={"regular": {"start": start, "end": end}}),
+                    timestamp=[start], indicators={"quote": [
+                        {"open": [99], "low": [97], "high": [101], "close": [100], "volume": [12]}]})
+
+    def raw(doc):
+        return json.dumps({"chart": {"result": [doc]}})
+
+    assert "대기" in start()
+    with live_valuation.connection(package, write=True) as db:
+        for symbol in (asset, benchmark):
+            stamp = observed.isoformat()
+            db.execute(live_valuation.UPSERT, dict(
+                venue="KRX", symbol=symbol, currency="KRW", feed="KOSPI", name="", english="",
+                price="100", at=stamp, session="OPEN", delay="", page=1, seen=stamp))
+
+    def fetch(request):
+        for symbol in (asset, benchmark):
+            if request["url"] == daily_bars.endpoint(job(symbol)):
+                tick = observed + timedelta(seconds=int(symbol == benchmark))
+                return raw(chart(symbol, tick))
+        raise OSError
+
+    price_history.refresh(package, fetcher=fetch, now=clock.instant)
+    assert "대기" in start()   # same daily candle timestamp, different actual last trades
+    assert book.entries(package)[0]["start"] is None
+    def trade(symbol, tick):
+        return research_quotes.regular_trade(job(symbol), raw(chart(symbol, tick)), clock.instant)
+
+    before_registration = observed - timedelta(days=1)
+    with live_valuation.connection(package, write=True) as db:
+        for symbol in (asset, benchmark):
+            research_quotes.save_trade(db, trade(symbol, before_registration))
+    assert "대기" in research_quotes.start(package, fields["idea"], before_registration.date().isoformat())
+    with live_valuation.connection(package, write=True) as db:
+        row = trade(benchmark, observed)
+        research_quotes.save_trade(db, row)
+        research_quotes.save_trade(db, (*row[:3], "101", row[4]))   # conflicting source second
+    assert "대기" in start()
+    matched = observed + timedelta(seconds=2)
+    with live_valuation.connection(package, write=True) as db:
+        for symbol in (asset, benchmark):
+            research_quotes.save_trade(db, trade(symbol, matched))
+    assert start() == "모의 관측 저장 완료"
+    assert start() == "기존 시작 관측 유지"
+    saved = book.entries(package)[0]["start"]
+    assert datetime.fromisoformat(saved["observed"]) == matched
+    assert saved["source"] == daily_bars.endpoint(job(asset))
+    assert saved["benchmark_source"] == daily_bars.endpoint(job(benchmark))
+    assert saved["exit"] == saved["benchmark_exit"] == "100"
+
+    for change in ({"regularMarketTime": int(clock.instant.timestamp()) + 60},
+                   {"exchangeName": "other"}, {"currency": "USD"}, {"symbol": "OTHER.KS"}):
+        doc = chart(asset, matched)
+        doc["meta"].update(change)
+        assert research_quotes.regular_trade(job(asset), raw(doc), clock.instant) is None
+    for field, values in (("volume", [0]), ("volume", []), ("close", [99])):
+        doc = chart(asset, matched)
+        doc["indicators"]["quote"][0][field] = values
+        assert research_quotes.regular_trade(job(asset), raw(doc), clock.instant) is None
+    doc = chart(asset, matched)
+    doc["timestamp"][-1] -= 86400
+    assert research_quotes.regular_trade(job(asset), raw(doc), clock.instant) is None
+    for tick in (matched.replace(hour=20), matched.replace(day=6)):
+        assert research_quotes.regular_trade(job(asset), raw(chart(asset, tick)),
+                                             tick + timedelta(hours=1)) is None
+
+
 def test_six_persona_institutional_factor_custody_and_combined_stress():
     from private_accounts import live_panel
     stamp = "2026-11-27T23:00:00+09:00"

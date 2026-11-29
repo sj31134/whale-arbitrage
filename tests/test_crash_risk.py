@@ -1,17 +1,32 @@
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
 import json
 import math
 import re
-from urllib.parse import urlencode, urlsplit
+from urllib.parse import unquote, urlencode, urlsplit
 
 from agents import intelligence as intel
-from private_accounts import crash_risk, store
+from private_accounts import crash_risk, crash_risk_page, live_valuation, store
+
+
+NOW = datetime(2026, 11, 29, 11, 30, tzinfo=intel.KST)
 
 
 def _fake_macro_yahoo(url):
+    sym = unquote(urlsplit(url).path.split("/")[-1])
+    day = crash_risk._benchmark_day(sym, NOW)
     closes = [100.0 * math.exp(-0.002 * i) for i in range(140)]
-    ts = [1700000000 + i * 86400 for i in range(140)]
-    return json.dumps({"chart": {"result": [{"timestamp": ts, "indicators": {"quote": [{"close": closes}]}}]}}).encode()
+    last = datetime.combine(day, datetime.min.time(), tzinfo=timezone.utc)
+    ts = [(last - timedelta(days=i)).timestamp() for i in reversed(range(140))]
+    result = dict(meta=dict(symbol=sym, exchangeTimezoneName="UTC", dataGranularity="1d"), timestamp=ts,
+                  indicators=dict(quote=[dict(close=closes)]))
+    return json.dumps({"chart": {"result": [result]}}).encode()
+
+
+def _fx(pkg, when):
+    with live_valuation.connection(pkg, write=True) as db:
+        db.execute("INSERT INTO quote VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                   ("fx", "USD/KRW", "KRW", "", "", "1300", when.isoformat(), "", "", "fx", 1, when.isoformat()))
 
 
 def test_crash_risk_correlation_and_privacy_isolation(tmp_path):
@@ -22,17 +37,20 @@ def test_crash_risk_correlation_and_privacy_isolation(tmp_path):
 
     # Local portfolio overloaded in AI/Semis + Tier 3 RWA + 0% cash
     with store.database(directory, True) as db:
-        store.save(db, "kis", "main", now.isoformat(), [("NVDA", "USD", "10", "150"), ("005930", "KRW", "5", "180000")])
-        store.save(db, "binance", "main", now.isoformat(), [("NVDAX", "USD", "10", "150")])
+        store.save(db, "kis", "main", now.isoformat(), [("NVDA", "USD", "10", "150"), ("005930", "KRW", "5", "180000"), ("USD", "USD", "1", "1"), ("KRW", "KRW", "1", "1")])
+        store.save(db, "binance", "main", now.isoformat(), [("NVDAX", "USD", "10", "150"), ("USD", "USD", "1", "1")])
 
+    _fx(pkg, now)
     doc = crash_risk.refresh(pkg, directory, fetcher=_fake_macro_yahoo, now=now)
     assert doc["exposures"]["ai_semi_pct"] > 45.0
-    assert doc["exposures"]["cash_pct"] == 0.0
+    assert doc["exposures"]["cash_pct"] < 35
     assert doc["exposures"]["tier3_pct"] > 15.0
     assert doc["alert_count"] >= 2
     assert len(doc["risks"]) == 8
     assert doc["risks"][0]["score"] >= doc["risks"][-1]["score"]
+    assert doc["limits"]["ai_cap"] == "초과" and doc["limits"]["cash_floor"] == "미달"
     assert doc["worst_combo_dd"] < 0.0
+    assert crash_risk_page.render(directory, pkg, "/sample", "fixture", {}, "").count(b"<svg") >= 4
     assert len(doc["heatmap"]["matrix"]) == 6
 
     # Verify zero private balance amounts or alias strings persisted in public radar json
@@ -57,7 +75,7 @@ def test_risks_http_route_csrf_and_visual_charts_across_pages(tmp_path, dashboar
 
         code, page, _ = req("GET", "/risks")
         assert code == 200 and "포트폴리오 폭락 리스크 레이더" in page
-        assert page.count("<svg") >= 4  # gauge, donut, tornado bars, heatmap, flow
+        assert "복합충격 순위 산정을 보류" in page
         csrf = re.search(r'name="csrf" value="([^"]+)"', page)[1]
         assert req("POST", "/desk/manager/risks-run", {"csrf": "bad"})[0] == 403
 
@@ -71,3 +89,73 @@ def test_risks_http_route_csrf_and_visual_charts_across_pages(tmp_path, dashboar
         assert code_mgr == 200 and 'id="risk-alert-strip"' in page_mgr
         code_str, page_str, _ = req("GET", "/strategies")
         assert code_str == 200 and "<svg" in page_str
+
+
+def test_missing_stale_and_legacy_sources_never_produce_current_limits(tmp_path):
+    pkg, directory = tmp_path / "project", tmp_path / "vault"
+    pkg.mkdir()
+    with store.database(directory.resolve(), True) as db:
+        store.save(db, "kis", "fixture", NOW.isoformat(), [("USD", "USD", "1", "1")])
+
+    def offline(_):
+        raise OSError
+
+    intel.update_json(pkg, crash_risk.FILE, {}, lambda _: dict(macro_stats=[dict(symbol="^VIX", cur=42)]))
+    pending = crash_risk.refresh(pkg, directory.resolve(), fetcher=offline, now=NOW)
+    assert pending["limits"]["ai_cap"] == pending["limits"]["cash_floor"] == "미확인"
+    assert not pending["risks"]
+    assert all(row["cur"] is None and row["as_of"] is None for row in pending["macro_stats"])
+    _fx(pkg, NOW - timedelta(days=10))
+    assert crash_risk.refresh(pkg, directory.resolve(), fetcher=offline, now=NOW)["exposures"] is None
+    fresh = crash_risk.refresh(pkg, directory.resolve(), fetcher=_fake_macro_yahoo, now=NOW)
+    later = crash_risk.refresh(pkg, directory.resolve(), fetcher=offline, now=NOW + timedelta(days=1))
+    assert [r["as_of"] for r in later["macro_stats"]] == [r["as_of"] for r in fresh["macro_stats"]]
+    assert all(r["state"] == "이전 관측" and r["checked"] == fresh["updated"] for r in later["macro_stats"])
+    assert len(later["limit_history"]) == 2
+    assert crash_risk.refresh(pkg, directory.resolve(), fetcher=offline, now=NOW)["updated"] == later["updated"]
+
+
+def test_unrounded_limits_and_unclassified_factor_bounds(tmp_path):
+    pkg, directory = tmp_path / "project", tmp_path / "vault"
+    pkg.mkdir()
+    def check(minutes, rows):
+        stamp = NOW + timedelta(minutes=minutes)
+        with store.database(directory.resolve(), True) as db:
+            store.save(db, "kis", "fixture", stamp.isoformat(), rows)
+        return crash_risk.refresh(pkg, directory.resolve(), fetcher=_fake_macro_yahoo, now=stamp)["limits"]
+    def row(sym, v):
+        return (sym, "KRW", "1", str(v))
+    exact = check(0, [row("SOXX", 45), row("KRW", 35), row("USDC", 20)])
+    assert exact["ai_cap"] == exact["cash_floor"] == "충족"
+    over = check(1, [row("SOXX", "45.01"), row("KRW", "34.99"), row("USDC", 20)])
+    assert (over["ai_cap"], over["cash_floor"]) == ("초과", "미달")
+    ambiguous = check(2, [row("OTHER", 66), row("KRW", 34)])
+    assert (ambiguous["ai_cap"], ambiguous["cash_floor"]) == ("미확인", "미달")
+    assert len(crash_risk.read(pkg)["limit_history"]) == 1
+
+
+def test_cash_omission_blocks_both_limits_and_empty_get_uses_no_network(tmp_path, monkeypatch):
+    pkg, vault = tmp_path / "project", (tmp_path / "vault").resolve()
+    pkg.mkdir()
+    with store.database(vault, True) as db:
+        store.save(db, "kis", "fixture", NOW.isoformat(), [("SOXX", "KRW", "1", "1")])
+    def should_not_fetch(_):
+        raise AssertionError("unexpected network request")
+    monkeypatch.setattr(crash_risk, "_default_get", should_not_fetch)
+    assert "기록 대기" in crash_risk_page.render(vault, pkg, "/sample", "fixture", {}, "").decode()
+    assert "순위 산정 대기" in crash_risk_page.alert_strip(vault, pkg, "/sample")
+    assert not (pkg / ".local" / crash_risk.FILE).exists()
+    doc = crash_risk.refresh(pkg, vault, fetcher=_fake_macro_yahoo, now=NOW)
+    assert doc["limits"]["ai_cap"] == doc["limits"]["cash_floor"] == "미확인"
+
+def test_explicit_zero_cash_evidence_in_workbook_is_dated_and_currency_specific(monkeypatch):
+    account = dict(provider="kis", account="fixture", source="workbook", as_of=NOW.isoformat(),
+                   marks=[dict(symbol="STOCK", currency="KRW")])
+    by_account = {("kis", "fixture"): dict(rows=[("KRW", "KRW", "0", "0")])}
+    monkeypatch.setattr(crash_risk.local_sources, "workbook_accounts",
+                        lambda _: (account["as_of"], by_account))
+    path = Path("project")
+    assert crash_risk._cash_coverage([account], path, NOW)
+    assert not crash_risk._cash_coverage([account], path, NOW + timedelta(days=5))
+    by_account[("kis", "fixture")]["rows"] = [("USD", "USD", "0", "0")]
+    assert not crash_risk._cash_coverage([account], path, NOW)

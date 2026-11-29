@@ -201,15 +201,14 @@ def test_frozen_member_survives_missing_classification(package):
         assert db.execute("SELECT count(*) FROM experiment").fetchone()[0] == 8
 
 
-def test_authenticated_dashboard_state(package):
+def test_authenticated_dashboard_state(package, listener):
     import http.client
     import re
     import threading
     from urllib.parse import urlencode, urlsplit
-    from private_accounts import view
 
     make_panel(package)
-    server, url = view.server(package.parent, port=0, package=package)
+    server, url = listener(package.parent, port=0, package=package)
     t = threading.Thread(target=server.serve_forever, daemon=True)
     t.start()
     base = urlsplit(url)

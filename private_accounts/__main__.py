@@ -14,7 +14,7 @@ from pathlib import Path
 from agents import intelligence, public_variables
 from agents.portfolio import DOMAINS, portfolio_review
 from . import strategy_registry, work
-from . import market_review, price_history
+from . import crash_risk, market_review, price_history, tournament
 
 from . import contrarian, daily_review, dashboard_launcher, discovery, exchanges, live_valuation, local_sources, reports, research_archive, research_book, store, view
 
@@ -37,12 +37,17 @@ def args_for(argv):
     screen.add_argument("--kr-day", required=True)
     screen.add_argument("--us-day", required=True)
     commands.add_parser("market-crosscheck", help="공개 이상 움직임과 보유분의 로컬 대조 저장")
+    bracket = commands.add_parser("tournament", help="최신 연구 자료로 세 리그 결과를 로컬에 저장")
+    commands.add_parser("crash_risk", help="시장 충격과 포트폴리오 한도 점검을 로컬에 저장")
     disc = commands.add_parser("discover", help="6대 변수 기반 공개 시장 대장주 발굴·갱신")
     disc.add_argument("--refresh", action="store_true", help="공개 수급·차트·SNS·지정학 원천을 새로 분석해 저장")
     disc.add_argument("--market", choices=("all", "KR", "US"), default="all")
     cont = commands.add_parser("contrarian", help="역발상 시장 시선 괴리 스캔 및 1종목 비대칭 후보 조회")
     cont.add_argument("--refresh", action="store_true", help="공개 해자·52주 낙폭·비대칭 괴리 레이더를 새로 스캔해 저장")
     cont.add_argument("--market", choices=("all", "KR", "US"), default="all")
+    for command in (disc, cont, bracket):
+        command.add_argument("--kr-day", help="거래소에서 확인한 한국 완료 거래일")
+        command.add_argument("--us-day", help="거래소에서 확인한 미국 완료 거래일")
     commands.add_parser("price-history", help="공개 일봉 및 로컬 계좌 시점평가를 저장")
     daily = commands.add_parser("daily-review", help="오늘의 손실 기여·수급 검토를 Mac에 저장")
     daily.add_argument("--public-flows", action="store_true", help="표준 입력의 공개 수급 JSON을 함께 기록")
@@ -57,6 +62,8 @@ def args_for(argv):
     observation = commands.add_parser("research-observe", help="가설의 시작 또는 종료 관측 JSON을 표준입력으로 기록")
     observation.add_argument("stage", choices=("start", "finish"))
     observation.add_argument("idea_id")
+    observation.add_argument("--krx-session", metavar="YYYY-MM-DD",
+                             help="공개 원천에서 같은 시각에 관측한 KRX 거래가격으로 추적 시작")
     commands.add_parser("research-snapshot", help="가설 DB와 보고서의 검증된 로컬 스냅샷 생성")
     recovery = commands.add_parser("research-recover", help="별도 폴더에 연구 스냅샷 복구 후 연결 검증")
     recovery.add_argument("snapshot_id")
@@ -97,6 +104,16 @@ def sync(directory, provider, account):
 def run(argv, directory, source_root=None):
     args = args_for(argv)
     package = source_root / "private_accounts" if source_root else None
+    completed_days = None
+    if args.cmd in ("discover", "contrarian", "tournament") and (args.kr_day or args.us_day):
+        if not (args.kr_day and args.us_day):
+            raise ValueError("한국과 미국의 완료 거래일을 함께 지정하세요.")
+        if args.cmd != "tournament" and not args.refresh:
+            raise ValueError("완료 거래일을 지정할 때는 --refresh가 필요합니다.")
+        completed_days = {"KR": args.kr_day, "US": args.us_day}
+        now = datetime.now(timezone.utc)
+        for market, day in completed_days.items():
+            discovery.price_window(market, now, day)
     if args.cmd == "work":
         result = work.execute(args, source_root or store.ROOT, directory)
         print(result if isinstance(result, str) else json.dumps(result, ensure_ascii=False, indent=2))
@@ -109,6 +126,11 @@ def run(argv, directory, source_root=None):
         with research_book.database(package, True):
             pass
         print("가설 연구 DB 준비 완료")
+    elif args.cmd == "research-observe" and args.krx_session:
+        if args.stage != "start":
+            raise ValueError("거래일 대조는 시작 관측에서 사용하세요.")
+        from . import research_quotes
+        print(research_quotes.start(package, args.idea_id, args.krx_session))
     elif args.cmd in ("research-register", "research-observe"):
         raw = sys.stdin.read(20001)
         if len(raw) > 20000:
@@ -241,22 +263,32 @@ def run(argv, directory, source_root=None):
     elif args.cmd == "market-crosscheck":
         market_review.crosscheck(directory, package)
         print("로컬 이상 움직임 대조 저장 완료")
+    elif args.cmd == "tournament":
+        tournament.run_tournament(package, completed_days=completed_days)
+        print("토너먼트 결과 저장 완료")
+    elif args.cmd == "crash_risk":
+        crash_risk.refresh(package, directory)
+        print("로컬 리스크 점검 저장 완료")
     elif args.cmd == "discover":
-        doc = discovery.refresh(package) if args.refresh else discovery.read(package)
+        doc = discovery.refresh(package, completed_days=completed_days) if args.refresh else discovery.read(package)
         rows = [
-            {k: r[k] for k in ("market", "symbol", "name", "theme", "price", "total", "scores", "streak")}
+            {k: r.get(k) for k in ("market", "symbol", "name", "theme", "price", "total", "scores", "streak",
+                                   "price_as_of", "price_session", "price_source")}
             for r in doc.get("candidates", [])
             if args.market == "all" or r["market"] == args.market
         ]
-        print(json.dumps({"updated": doc.get("updated"), "count": len(rows), "leaders": rows[:15]}, ensure_ascii=False, indent=2))
+        print(json.dumps({"updated": doc.get("updated"), "status": doc.get("status", "미확인"),
+                          "count": len(rows), "leaders": rows[:15]}, ensure_ascii=False, indent=2))
     elif args.cmd == "contrarian":
-        doc = contrarian.refresh(package) if args.refresh else contrarian.read(package)
+        doc = contrarian.refresh(package, completed_days=completed_days) if args.refresh else contrarian.read(package)
         rows = [
-            {k: r[k] for k in ("market", "symbol", "name", "archetype_badge", "price", "dd52", "asymmetry", "total")}
+            {k: r.get(k) for k in ("market", "symbol", "name", "archetype_badge", "price", "dd52", "asymmetry", "total",
+                                   "price_as_of", "price_session", "price_source")}
             for r in doc.get("candidates", [])
             if args.market == "all" or r["market"] == args.market
         ]
-        print(json.dumps({"updated": doc.get("updated"), "count": len(rows), "candidates": rows[:15]}, ensure_ascii=False, indent=2))
+        print(json.dumps({"updated": doc.get("updated"), "status": doc.get("status", "미확인"),
+                          "count": len(rows), "candidates": rows[:15]}, ensure_ascii=False, indent=2))
     elif args.cmd == "price-history":
         price_history.snapshots(directory,package)
         price_history.refresh(package)

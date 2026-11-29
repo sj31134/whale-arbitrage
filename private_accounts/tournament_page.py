@@ -18,42 +18,39 @@ def _card(title, badge, headline, body, detail_link=None):
     )
 
 
-def champion_banner(package, base):
-    """Compact 3-champion executive banner embedded at top of ★ 종합 상황판."""
+def _board(package):
     board = tournament.read(package)
-    if not board:
-        board = tournament.run_tournament(package)
-    st = board["stocks"]
-    sg = board["strategies"]
-    pt = board["patterns"]
+    if "status" not in board.get("stocks", {}):
+        return tournament.run_tournament(package, persist=False)
+    return board
+
+
+def _days(days):
+    return " · ".join(f"{m} {d}" for m, d in days.items())
+
+
+def champion_banner(package, base, board=None):
+    board = board or _board(package)
+    st, sg, pt = board["stocks"], board["strategies"], board["patterns"]
     sc = st["champion"]
+    if sc:
+        stock = _card("① 최종 우승 종목", f'{st["pool_count"]}개 종가 후보',
+                      f'{sc["name"]} ({sc["symbol"]})', sc["summary"])
+    else:
+        previous = board.get("last_confirmed")
+        previous_text = (f' 직전 확인 종목 {previous["champion"]} ({_days(previous["days"])})'
+                         if previous else "")
+        stock = _card("① 최종 우승 종목", "판단 보류", st["reason"], previous_text)
+    strategy = sg["champion"]
     return (
         '<section id="tournament-champions" style="background:#f4fbf8;border:2px solid #0b5d46;border-radius:12px;padding:1rem;margin:1rem 0">'
-        '<div class="spread">'
-        '<div><h2 style="margin:0">🏆 누적 토너먼트 최종 우승 챔피언 (한눈에 보기)</h2>'
-        f'<small>갱신 {e(board["updated"])} · 배틀 ID <code>{e(board["battle_id"])}</code> · '
-        f'현재 레짐: <b>{e(board["regime"]["label"])}</b></small></div>'
-        f'<a class="desk-link" href="{e(base)}/tournament"><b>전체 대진표·배틀 로그 열기 ↗</b></a>'
-        '</div>'
-        '<div class="era-grid" style="margin-top:.75rem">'
-        + _card(
-            f'① 최종 우승 종목 ({st["pool_count"]}개 배틀)',
-            f'비중 {sc["recommended_pct"]:.1f}% · 현금 {sc["cash_reserve_pct"]:.1f}%',
-            f'{sc["name"]} ({sc["symbol"]})',
-            sc["summary"],
-        )
-        + _card(
-            f'② 최종 우승 전략 ({sg["pool_count"]}개 배틀)',
-            f'점수 {sg["champion"]["score"]:.0f}',
-            sg["champion"]["name"],
-            f'전환 조건: {sg["champion"]["handover_condition"]}',
-        )
-        + _card(
-            f'③ 최종 승리 패턴 ({pt["pool_count"]}건 오답 통합)',
-            f'점수 {pt["champion"]["score"]:.0f}',
-            pt["champion"]["name"],
-            pt["champion"]["rule"],
-        )
+        '<div class="spread"><div><h2 style="margin:0">🏆 최종 우승 종목과 연구 규칙</h2>'
+        f'<small>목표 마감일 {e(_days(board["days"]))} · 점검 시각 {e(board["updated"])}</small></div>'
+        f'<a class="desk-link" href="{e(base)}/tournament">전체 대진표·이력 열기 ↗</a></div>'
+        '<div class="era-grid" style="margin-top:.75rem">' + stock
+        + _card("② 국면별 전략 규칙", "연구 모형", strategy["name"] if strategy else "국면 자료 대기",
+                "전략 점수는 사전에 설정한 과거 시나리오 비교값입니다.")
+        + _card("③ 오답 복기 규칙", "과거 사례", pt["champion"]["name"], pt["champion"]["rule"])
         + '</div></section>'
     )
 
@@ -61,7 +58,12 @@ def champion_banner(package, base):
 def _match_table(matches):
     rows = []
     for m in matches:
-        win_a = m["winner"] in m["a"] or m["score_a"] >= m["score_b"]
+        if m["winner"] in m["a"]:
+            win_a = True
+        elif m["winner"] in m["b"]:
+            win_a = False
+        else:
+            win_a = m["score_a"] >= m["score_b"]
         a_txt = f'<b>🏆 {e(m["a"])}</b>' if win_a else e(m["a"])
         b_txt = f'<b>🏆 {e(m["b"])}</b>' if not win_a else e(m["b"])
         rows.append(
@@ -80,19 +82,22 @@ def _match_table(matches):
 
 def render(package, base, csrf, query, css):
     q = query or {}
-    board = tournament.read(package)
-    if not board:
-        board = tournament.run_tournament(package)
+    board = _board(package)
     logs = tournament.history(package)
-
+    st, sg, pt = board["stocks"], board["strategies"], board["patterns"]
+    sc = st["champion"]
     done_banner = ""
     if q.get("done") == "battled":
-        done_banner = '<p class="badge-pass" style="padding:8px 12px;display:inline-block">전체 종목·전략·패턴 토너먼트 재배틀 및 로그 기록을 완료했습니다.</p>'
-
-    st = board["stocks"]
-    sg = board["strategies"]
-    pt = board["patterns"]
-    sc = st["champion"]
+        done_banner = f'<p>{e(st["reason"])}</p>'
+    source_link = (f'<p><a href="{e(sc["price_source"])}">우승 후보 종가 원문</a> · {e(sc["price_as_of"])}</p>'
+                   if sc else "")
+    scores = []
+    if sc:
+        scores.append((f'{sc["name"]} ({sc["symbol"]})', sc["score"], "#0b5d46", "역발상"))
+    if st["core_score"] is not None:
+        scores.append((st["core_champion"], st["core_score"], "#2b5b84", "코어"))
+    if st["runner_score"] is not None:
+        scores.append((st["runner_up"], st["runner_score"], "#c26a1b", "차선"))
 
     elim_rows = "".join(
         f'<tr><td><code>{e(x["symbol"])}</code></td><td><b>{e(x["name"])}</b></td>'
@@ -100,7 +105,7 @@ def render(package, base, csrf, query, css):
         for x in st["eliminated_sample"]
     )
     log_rows = "".join(
-        f'<tr><td>{e(r["updated"])}</td><td><code>{e(r["battle_id"])}</code></td>'
+        f'<tr><td>{e(_days(r["days"]) if r.get("days") else "과거 기록 · 원천일 미확인")}</td><td><code>{e(r["battle_id"])}</code></td>'
         f'<td>{e(r["regime"])}</td><td><b>{e(r["champion_stock"])}</b></td>'
         f'<td>{e(r["champion_strategy"])}</td><td>{e(r["champion_pattern"])}</td></tr>'
         for r in logs[:25]
@@ -118,40 +123,26 @@ def render(package, base, csrf, query, css):
         '</style><header><div><strong>Whale Tracking</strong><small>로컬 투자 관리 · 누적 토너먼트 결승</small></div></header><main>',
         chat_page.navigation(base, "tournament"),
         '<div class="spread" style="margin-top:1rem"><div><h1 style="margin:0">🏆 누적 종목·전략·패턴 토너먼트 결승실</h1>'
-        f'<small>수십 개 종목·백테스트·오답 패턴은 모두 로그에 남기고, 배틀에서 살아남은 <b>단 하나의 최종 챔피언만</b> 제시합니다 · 갱신 {e(board["updated"])}</small></div>'
+        f'<small>검증된 완료 종가 {_days(st["source_days"]) or "미확인"}</small></div>'
         f'<form method="post" action="{e(base)}/desk/manager/tournament-run"><input type="hidden" name="csrf" value="{e(csrf)}">'
         '<button type="submit">토너먼트 재배틀 실행</button></form></div>',
         done_banner,
-        champion_banner(package, base),
-        '<div class="figure-grid">'
-        + visuals.flow_svg("토너먼트 녹아웃 배틀 파이프라인", [
-            ("POOL", f'{st["pool_count"]}종목 · {sg["pool_count"]}전략', "누적 분석 전부 로그 보존", "#2b5b84"),
-            ("R1 컷", f'{st["eliminated_count"]}건 탈락', "거품·칼날·G2·과열 제외", "#b93829"),
-            ("결승", "4강/결승 맞대결", "Piotroski 3/3·레짐 대결", "#c26a1b"),
-            ("우승", f'{sc["symbol"]} · {sg["champion"]["key"]}', "단일 챔피언만 제시", "#0b5d46"),
-        ])
-        + visuals.hbar_svg("종목 결승 진출 & 대기 후보 점수 비교", [
-            (f'🏆 {sc["name"]} ({sc["symbol"]})', sc["score"], "#0b5d46", f'{sc["recommended_pct"]:.0f}%'),
-            (f'코어 1위 ({st["core_champion"].split("(")[0].strip()})', 82.0, "#2b5b84", "코어"),
-            (f'준우승 ({st["runner_up"].split("(")[0].strip()})', 86.0 if "없음" not in st["runner_up"] else 0.0, "#c26a1b", "대안"),
-        ], unit="점")
-        + '</div>',
-        '<section id="stock-bracket"><h2>1. 종목 토너먼트 대진표 (누적 ' + str(st["pool_count"]) + '종목 → 최종 1챔피언)</h2>'
-        f'<p>역발상 완전 통과주 <b>{st["contrarian_pass_count"]}건</b> · 최종 우승 <b>{e(sc["name"])} ({e(sc["symbol"])})</b> · '
-        f'차선 준우승: <b>{e(st["runner_up"])}</b> · 코어 트랙 우승: <b>{e(st["core_champion"])}</b> · '
-        f'국내 대기(눌림/손익비): {e(st["kr_watchlist"])}</p>'
-        + _match_table(st["matches"])
+        champion_banner(package, base, board),
+        visuals.hbar_svg("관측된 후보의 선발 점수", scores, unit="점") if scores else "",
+        '<section id="stock-bracket"><h2>1. 종목 대진표</h2>'
+        f'<p>검증 {st["pool_count"]}건 · 역발상 통과 {st["contrarian_pass_count"]}건 · {e(st["reason"])}</p>'
+        + source_link + _match_table(st["matches"])
         + f'<details><summary>1라운드 탈락 후보 {st["eliminated_count"]}건 탈락 사유 보기 (로그 보존)</summary>'
         '<div class="comparison"><table><thead><tr><th>티커</th><th>종목명</th><th>트랙</th><th>1라운드 탈락 사유</th></tr></thead>'
         f'<tbody>{elim_rows}</tbody></table></div></details></section>',
-        '<section id="strategy-bracket"><h2>2. 전략 토너먼트 대진표 (31년 백테스트 · /quant 워크포워드 '
+        '<section id="strategy-bracket"><h2>2. 사전 설정 전략 점수와 과거 비교 (/quant 워크포워드 '
         f'{sg["quant_stats"]["selected"]}/{sg["quant_stats"]["total"]} 통과 반영)</h2>'
         + _match_table(sg["matches"]) + '</section>',
-        '<section id="pattern-bracket"><h2>3. 실행 패턴 토너먼트 대진표 (누적 오답노트 ' + str(pt["pool_count"]) + '건 통합)</h2>'
+        '<section id="pattern-bracket"><h2>3. 과거 복기 규칙과 예시 점수 (누적 오답노트 ' + str(pt["pool_count"]) + '건 통합)</h2>'
         + _match_table(pt["matches"]) + '</section>',
         f'<details><summary>과거 토너먼트 배틀 로그 이력 ({len(logs)}회 누적 보존)</summary>'
-        '<div class="comparison"><table><thead><tr><th>시각</th><th>배틀 ID</th><th>국면</th><th>우승 종목</th><th>우승 전략</th><th>승리 패턴</th></tr></thead>'
-        f'<tbody>{log_rows or "<tr><td colspan=6>초회 실행 기록이 저장되었습니다.</td></tr>"}</tbody></table></div></details>',
+        '<div class="comparison"><table><thead><tr><th>마감일</th><th>배틀 ID</th><th>국면</th><th>우승 종목</th><th>우승 전략</th><th>승리 패턴</th></tr></thead>'
+        f'<tbody>{log_rows or "<tr><td colspan=6>확정 결과가 없습니다.</td></tr>"}</tbody></table></div></details>',
         '</main></html>',
     ]
     return "".join(body).encode()

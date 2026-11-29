@@ -5,13 +5,16 @@ to crown a single clear Champion Stock, Champion Strategy, and Champion Executio
 while preserving the complete elimination bracket and historical tournament ledger.
 """
 
-from datetime import datetime
+from datetime import date, datetime
 import hashlib
 import json
+import math
 from pathlib import Path
+from urllib.parse import urlsplit
+from zoneinfo import ZoneInfo
 
 from agents import intelligence as intel
-from . import contrarian, discovery, strategy_catalog, strategy_registry as registry
+from . import contrarian, discovery, strategy_catalog
 
 FILE = "tournament_board.json"
 HISTORY_FILE = "tournament_history.json"
@@ -41,15 +44,43 @@ def _quant_summary(package):
     return dict(total=total, selected=selected, pass_rate_pct=rate, best_excess_pct=round(best_excess, 2))
 
 
-def _live_regime_phase(package):
-    """Determine Phase 1 (Defense) vs Phase 2 (Recovery) from cached discovery benchmark returns."""
-    disc = discovery.read(package) or {}
+def _live_regime_phase(disc, days):
+    """Benchmark returns are available only when both comparison series exist."""
     ctx = disc.get("context") or {}
     kr20 = ctx.get("kr_bench_ret20")
     us20 = ctx.get("us_bench_ret20")
-    phase1 = True if (kr20 is None and us20 is None) else bool((kr20 or 0.0) < 0.0 or (us20 or 0.0) < -1.0)
-    label = "Phase 1 · 방어·선별 압축기" if phase1 else "Phase 2 · 추세 회복·수익 극대화기"
+    known = (disc.get("status") in ("complete", "partial")
+             and all(ctx.get(m.lower() + "_bench_day") == d for m, d in days.items())
+             and all(isinstance(x, (int, float)) and math.isfinite(x) for x in (kr20, us20)))
+    phase1 = (kr20 < 0 or us20 < -1) if known else None
+    label = "국면 자료 대기" if not known else (
+        "Phase 1 · 방어·선별 압축기" if phase1 else "Phase 2 · 추세 회복·수익 극대화기"
+    )
     return dict(phase1=phase1, label=label, kr_ret20=kr20, us_ret20=us20)
+
+
+def _has_session_close(row, days, now):
+    market = row.get("market")
+    if market not in days or row.get("price_session") != "close":
+        return False
+    try:
+        source = urlsplit(row["price_source"])
+        stamp = row["price_as_of"]
+        if len(stamp) == 10:
+            day = date.fromisoformat(stamp)
+        else:
+            at = datetime.fromisoformat(stamp)
+            if not at.tzinfo or at > now:
+                return False
+            day = at.astimezone(intel.KST if market == "KR" else ZoneInfo("America/New_York")).date()
+        score = float(row["total"])
+        price = float(row["price"])
+        return (day.isoformat() == days[market] and source.scheme == "https" and bool(source.hostname)
+                and not source.username and not source.password
+                and bool(row.get("symbol") and row.get("name")) and math.isfinite(score)
+                and math.isfinite(price) and price > 0)
+    except (KeyError, ValueError, TypeError, OverflowError):
+        return False
 
 
 def _match(round_name, side_a, side_b, winner_id, score_a, score_b, reason):
@@ -64,38 +95,19 @@ def _match(round_name, side_a, side_b, winner_id, score_a, score_b, reason):
     )
 
 
-def _stock_tournament(package):
-    """Knockout battle across accumulated /contrarian + /discover candidates."""
-    radar = contrarian.read(package) or {}
-    contrarian_cands = list(radar.get("candidates") or [])
-    if not contrarian_cands:
-        # Fallback baseline snapshot directly from audited metadata if radar cache hasn't run yet.
-        for spec in contrarian.CONTRARIAN_UNIVERSE:
-            sym, mkt, _, ccy, name, _, solv_key, essence, p3, cat_m, cat_txt, _, _, _, _ = spec
-            gov_tier = contrarian.GOVERNANCE_AUDIT.get(sym, ("G1", ""))[0]
-            pen = contrarian.GOVERNANCE_TIERS[gov_tier]["penalty"]
-            contrarian_cands.append(dict(
-                symbol=sym, market=mkt, currency=ccy, name=name,
-                piotroski_3=p3, gov_tier=gov_tier, total=round(essence + 58.0 - pen, 1),
-                trap_shield_ok=bool(p3 >= 3 and solv_key != "distressed_block" and sym != "035900"),
-                sizing=dict(recommended_pct=32.0 if p3 >= 3 else 0.0),
-                catalyst_12m=cat_txt, overheated=(sym == "035900"), ex_tenbagger=False,
-                crowd_fear="초기 기준 평가", asymmetry=6.0, mult_5y_low=1.6,
-            ))
-
+def _stock_tournament(package, radar, disc, regime, days, now):
+    sources = (radar, disc)
+    raw = [doc.get("candidates") or [] for doc in sources]
+    contrarian_cands, disc_cands = [
+        [row for row in rows if _has_session_close(row, days, now)]
+        if doc.get("status") in ("partial", "complete") else []
+        for doc, rows in zip(sources, raw)
+    ]
+    complete = (all(doc.get("status") == "complete" for doc in sources)
+                and all((contrarian_cands, disc_cands))
+                and len(contrarian_cands) + len(disc_cands) == sum(map(len, raw)))
     playbooks = contrarian.playbooks(package) if package is not None else []
     pb_by_sym = {p.get("symbol"): p for p in playbooks}
-
-    disc = discovery.read(package) or {}
-    disc_cands = list(disc.get("candidates") or [])
-    if not disc_cands:
-        disc_cands = [
-            dict(symbol=sym, market="KR", name=meta[0], theme=meta[1], score=80.0 - idx * 1.2)
-            for idx, (sym, meta) in enumerate(list(discovery.KR_UNIVERSE.items())[:4])
-        ] + [
-            dict(symbol=sym, market="US", name=meta[0], theme=meta[2], score=79.5 - idx * 1.1)
-            for idx, (sym, meta) in enumerate(list(discovery.US_UNIVERSE.items())[:4])
-        ]
 
     # Round 1: Hard Filter Elimination (Separating survivors from knocked-out candidates)
     eliminated = []
@@ -132,11 +144,11 @@ def _stock_tournament(package):
     survivors_contrarian.sort(key=_c_rank, reverse=True)
 
     # Core Momentum Track (/discover): pick top KR and top US leader
-    kr_disc = sorted([c for c in disc_cands if c.get("market") == "KR"], key=lambda x: float(x.get("score") or 0.0), reverse=True)
-    us_disc = sorted([c for c in disc_cands if c.get("market") == "US"], key=lambda x: float(x.get("score") or 0.0), reverse=True)
-    kr_top = kr_disc[0] if kr_disc else dict(symbol="012450", name="한화에어로스페이스", market="KR", score=80.0, theme="방산·우주")
-    us_top = us_disc[0] if us_disc else dict(symbol="COST", name="Costco", market="US", score=79.0, theme="필수소비 요새")
+    def leader(market):
+        return max((c for c in disc_cands if c["market"] == market),
+                   key=lambda c: float(c["total"]), default=None)
 
+    kr_top, us_top = leader("KR"), leader("US")
     matches = []
     # Bracket Match 1: Contrarian Semi-Final (#1 vs #2 clean Piotroski 3/3)
     if len(survivors_contrarian) >= 2:
@@ -156,67 +168,58 @@ def _stock_tournament(package):
         matches.append(_match(
             "역발상 단독 결승 진출",
             f'{contrarian_champ["name"]} ({contrarian_champ["symbol"]})',
-            "국내/기타 역발상 적격주 (0건)",
+            "추가 비교 후보 없음",
             contrarian_champ["symbol"], _c_rank(contrarian_champ), 0.0,
-            "다른 역발상 후보가 버블·칼날·과열·Piotroski 관문에서 전멸해 억지 채우기 없이 단독 통과",
+            "현재 검증된 표본에서 한 종목이 선발 조건을 충족했습니다.",
         ))
     else:
         contrarian_champ = None
         runner_up = None
 
     # Bracket Match 2: Discover Core KR Leader vs US Leader (adjusted by current regime)
-    regime = _live_regime_phase(package)
-    kr_adj = float(kr_top.get("score") or 80.0) - (5.0 if regime["phase1"] else 0.0)
-    us_adj = float(us_top.get("score") or 79.0)
-    core_champ = us_top if us_adj >= kr_adj else kr_top
-    matches.append(_match(
-        "코어 대장주 결승 · KR 1위 vs US 1위",
-        f'{kr_top.get("name")} ({kr_top.get("symbol")})',
-        f'{us_top.get("name")} ({us_top.get("symbol")})',
-        core_champ.get("symbol"), kr_adj, us_adj,
-        f'현재 {regime["label"]} 기준 방어·비AI 요새 및 레짐 적합도 우위로 {core_champ.get("name")} 코어 트랙 우승',
-    ))
-
-    # Grand Final: Best Actionable Contrarian Champion vs Core Champion (Champion-of-Champions)
-    if contrarian_champ is not None:
-        champ_sym = contrarian_champ["symbol"]
-        pb = pb_by_sym.get(champ_sym)
-        weight_pct = float(((pb or contrarian_champ).get("sizing") or {}).get("recommended_pct") or 32.0)
-        gf_a = _c_rank(contrarian_champ)
-        gf_b = max(kr_adj, us_adj)
+    core_champ = None
+    core_score = None
+    if kr_top and us_top and regime["phase1"] is not None:
+        kr_score = float(kr_top["total"]) - (5.0 if regime["phase1"] else 0.0)
+        us_score = float(us_top["total"])
+        core_champ = us_top if us_score >= kr_score else kr_top
+        core_score = max(kr_score, us_score)
         matches.append(_match(
-            "최종 결승전 (Grand Final) · 역발상 우승 vs 코어 우승",
-            f'[역발상] {contrarian_champ["name"]} ({champ_sym} · 비중 {weight_pct:.1f}%)',
-            f'[코어] {core_champ.get("name")} ({core_champ.get("symbol")})',
-            champ_sym, gf_a, gf_b,
-            f'실전 계약서·6대 관문·AI 비상관·1년 내 비대칭(6~9M)을 모두 통과한 {contrarian_champ["name"]}({champ_sym})이 통합 최종 챔피언',
+            "코어 대장주 결승 · KR 1위 vs US 1위",
+            f'{kr_top["name"]} ({kr_top["symbol"]})', f'{us_top["name"]} ({us_top["symbol"]})',
+            core_champ["symbol"], kr_score, us_score, f'{regime["label"]} 적용 후 코어 트랙 최고 점수',
         ))
-        champion = dict(
-            symbol=champ_sym,
-            name=contrarian_champ["name"],
-            market=contrarian_champ["market"],
-            track="바구니 3 · 12개월 역발상 압축 챔피언",
-            recommended_pct=weight_pct,
-            cash_reserve_pct=round(max(0.0, 100.0 - weight_pct), 1),
-            score=round(gf_a, 1),
-            summary=(
-                f'전체 {len(contrarian_cands) + len(disc_cands)}개 누적 후보 배틀 결과 · '
-                f'{contrarian_champ["name"]}({champ_sym}) 단일 {weight_pct:.1f}% (현금 {100.0 - weight_pct:.1f}% 예비 유보 · 억지 2슬롯 채우기 금지)'
-            ),
-            catalyst=contrarian_champ.get("catalyst_12m", ""),
-        )
-    else:
-        champion = dict(
-            symbol="CASH",
-            name="현금·단기금리 대기 (RP / SGOV)",
-            market="ALL",
-            track="바구니 1 · 전면 방어",
-            recommended_pct=100.0,
-            cash_reserve_pct=100.0,
-            score=85.0,
-            summary="적격 통과 종목이 없어 전액 현금·단기채로 방어합니다.",
-            catalyst="추세·실적 반전 확인 시 진입",
-        )
+
+    champion = None
+    reason = "검증된 완료 종가 후보가 없습니다."
+    status = "unavailable"
+    if contrarian_cands or disc_cands:
+        status = "partial"
+        reason = "일부 표본 또는 국면 자료가 빠져 통합 우승을 보류합니다."
+    if complete and core_champ:
+        status = "no_qualifier"
+        reason = "역발상 관문 통과 종목이 없습니다."
+        if contrarian_champ:
+            c = contrarian_champ
+            pb = pb_by_sym.get(c["symbol"]) or {}
+            weight = (pb.get("sizing") or {}).get("recommended_pct")
+            if weight is None:
+                weight = c["sizing"]["recommended_pct"]
+            if 0 < float(weight) <= 100:
+                weight = float(weight)
+                matches.append(_match(
+                    "최종 결승전 · 역발상 우승 vs 코어 우승",
+                    f'[역발상] {c["name"]} ({c["symbol"]})', f'[코어] {core_champ["name"]} ({core_champ["symbol"]})',
+                    c["symbol"], _c_rank(c), core_score, "기존 선발 규칙은 역발상 적격 후보를 최종 후보로 우선합니다.",
+                ))
+                champion = dict(symbol=c["symbol"], name=c["name"], market=c["market"],
+                                recommended_pct=weight, cash_reserve_pct=round(100 - weight, 1),
+                                track="역발상", score=round(_c_rank(c), 1), price_as_of=c["price_as_of"],
+                                price_source=c["price_source"], catalyst=c.get("catalyst_12m", ""),
+                                summary=f'검증 종가 기준의 연구 후보입니다. 모형 비중 {weight:.1f}%')
+                status, reason = "complete", "양쪽 후보군의 시장별 완료 종가를 대조했습니다."
+            else:
+                reason = "선정 후보의 모형 비중 조건을 충족하지 못했습니다."
 
     kr_watchlist = [
         f'{c["name"]}({c["symbol"]})'
@@ -224,11 +227,13 @@ def _stock_tournament(package):
         if c.get("market") == "KR" and c.get("symbol") in ("035900", "000100")
     ]
     return dict(
-        pool_count=len(contrarian_cands) + len(disc_cands),
+        pool_count=len(contrarian_cands) + len(disc_cands), status=status, reason=reason,
+        source_days={m: days[m] for m in days if any(c["market"] == m for rows in (disc_cands, contrarian_cands) for c in rows)},
         contrarian_pass_count=len(survivors_contrarian),
         champion=champion,
         runner_up=(f'{runner_up["name"]} ({runner_up["symbol"]} · {runner_up.get("sizing", {}).get("recommended_pct", 0):.1f}%)' if runner_up else "없음"),
-        core_champion=f'{core_champ.get("name")} ({core_champ.get("symbol")} · {core_champ.get("theme", "코어")})',
+        core_champion=f'{core_champ["name"]} ({core_champ["symbol"]})' if core_champ else "미확인",
+        core_score=core_score, runner_score=_c_rank(runner_up) if runner_up else None,
         kr_watchlist=", ".join(kr_watchlist) if kr_watchlist else "없음 (과열/손익비 대기)",
         matches=matches,
         eliminated_sample=eliminated[:10],
@@ -236,9 +241,8 @@ def _stock_tournament(package):
     )
 
 
-def _strategy_tournament(package):
+def _strategy_tournament(package, regime):
     """Knockout battle across accumulated quant, 31Y backtest, and sizing strategies."""
-    regime = _live_regime_phase(package)
     qstats = _quant_summary(package)
     phase1 = regime["phase1"]
 
@@ -275,11 +279,11 @@ def _strategy_tournament(package):
         else "Phase 2 통합 공격형 · 하방 변동성 캡(downside-cap) + 12~18M 코어 집중"
     )
     matches.append(_match(
-        "최종 결승전 (Grand Final) · 현 국면 최적 전략",
+        "역사적 국면별 전략 규칙 예시",
         "대칭 variance-cap (2008 +27.2%·2026 6M -5.8% 방어 1위)",
         "하방 downside-cap (1997 +284.7%·2023~26 +167.3% 반등 1위)",
         champ_key, sym_score, dn_score,
-        f'현재 {regime["label"]}이므로 대칭 variance-cap(+현금 35%+) 우승 · 지수 20/60MA 돌파 시 downside-cap으로 자동 승계',
+        f'{regime["label"]}에 대응하는 규칙은 {champ_key}입니다.',
     ))
 
     return dict(
@@ -291,8 +295,8 @@ def _strategy_tournament(package):
             name=champ_name,
             score=max(sym_score, dn_score),
             handover_condition="KODEX 200·SPY가 20일선 및 60일선 안착 + 외국인 3일 연속 순매수 확인 시 Phase 2(downside-cap)로 왕좌 자동 교체",
-        ),
-        matches=matches,
+        ) if phase1 is not None else None,
+        matches=matches if phase1 is not None else matches[:-1],
     )
 
 
@@ -349,66 +353,56 @@ def _pattern_tournament(package):
     )
 
 
-def run_tournament(package=None, *, now=None):
-    """Execute all 3 tournament leagues and persist current bracket + rolling battle log."""
-    stamp_dt = now or datetime.now(intel.KST)
-    stamp = stamp_dt.astimezone(intel.KST).isoformat(timespec="seconds")
-
-    stocks = _stock_tournament(package)
-    strategies = _strategy_tournament(package)
+def run_tournament(package=None, *, now=None, completed_days=None, persist=True):
+    """Rank verified closing candidates and atomically save the board and its results."""
+    now = now or datetime.now(intel.KST)
+    stamp = now.astimezone(intel.KST).isoformat(timespec="microseconds")
+    if completed_days is not None and set(completed_days) != {"KR", "US"}:
+        raise ValueError("한·미 완료 거래일이 필요합니다.")
+    days = {m: discovery.price_window(m, now, completed_days[m] if completed_days else None)[0]
+            for m in ("KR", "US")}
+    disc = discovery.read(package) or {}
+    regime = _live_regime_phase(disc, days)
+    stocks = _stock_tournament(package, contrarian.read(package) or {}, disc, regime, days, now)
+    strategies = _strategy_tournament(package, regime)
     patterns = _pattern_tournament(package)
+    result = dict(days=days, stocks=stocks, strategies=strategies, patterns=patterns)
+    confirmed = stocks["status"] == "complete"
+    digest_src = json.dumps(result, sort_keys=True, ensure_ascii=False)
+    battle_id = hashlib.sha256(digest_src.encode()).hexdigest()[:12] if confirmed else None
+    board = dict(updated=stamp, battle_id=battle_id, regime=regime, **result)
+    if package is None:
+        return board
 
-    digest_src = json.dumps(
-        dict(
-            stock=stocks["champion"]["symbol"],
-            weight=stocks["champion"]["recommended_pct"],
-            strategy=strategies["champion"]["key"],
-            pattern=patterns["champion"]["name"],
-        ),
-        sort_keys=True,
-        ensure_ascii=False,
-    )
-    battle_id = hashlib.sha256(digest_src.encode()).hexdigest()[:12]
+    legacy = intel.private_json(package, HISTORY_FILE, {}).get("items", [])
 
-    board = dict(
-        updated=stamp,
-        battle_id=battle_id,
-        regime=strategies["regime"],
-        stocks=stocks,
-        strategies=strategies,
-        patterns=patterns,
-    )
+    def merge(old):
+        if "history" in old and old.get("updated", "") > stamp:
+            return old
+        items = list(old.get("history", legacy))
+        last = old.get("last_confirmed")
+        if confirmed:
+            champ = stocks["champion"]
+            label = f'{champ["name"]} ({champ["symbol"]})'
+            last = dict(champion=label, days=days, battle_id=battle_id, price_source=champ["price_source"])
+            if not any(row["battle_id"] == battle_id for row in items):
+                items.insert(0, dict(updated=stamp, battle_id=battle_id, days=days, regime=regime["label"],
+                                     champion_stock=label, champion_strategy=strategies["champion"]["name"],
+                                     champion_pattern=patterns["champion"]["name"]))
+        return dict(board, last_confirmed=last, history=items[:100])
 
-    if package is not None:
-        intel.update_json(package, FILE, {}, lambda _: board)
-
-        log_row = dict(
-            updated=stamp,
-            battle_id=battle_id,
-            regime=strategies["regime"]["label"],
-            champion_stock=f'{stocks["champion"]["name"]} ({stocks["champion"]["symbol"]}) · {stocks["champion"]["recommended_pct"]:.1f}%',
-            champion_strategy=strategies["champion"]["name"],
-            champion_pattern=patterns["champion"]["name"],
-            pool_sizes=dict(stocks=stocks["pool_count"], strategies=strategies["pool_count"], patterns=patterns["pool_count"]),
-        )
-
-        def _append_log(old):
-            items = list(old.get("items", []))
-            items.insert(0, log_row)
-            return dict(updated=stamp, items=items[:100])
-
-        intel.update_json(package, HISTORY_FILE, {}, _append_log)
-        return intel.private_json(package, FILE, {})
-    return board
+    if not persist:
+        return merge(read(package))
+    intel.update_json(package, FILE, {}, merge)
+    return read(package)
 
 
 def read(package):
-    if package is None:
-        return {}
-    return intel.private_json(package, FILE, {})
+    return intel.private_json(package, FILE, {}) if package is not None else {}
 
 
 def history(package):
-    if package is None:
-        return []
-    return intel.private_json(package, HISTORY_FILE, {}).get("items", [])
+    board = read(package)
+    if "history" in board:
+        return board["history"]
+    return intel.private_json(package, HISTORY_FILE, {}).get("items", []) if package is not None else []

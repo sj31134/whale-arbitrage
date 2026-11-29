@@ -514,7 +514,7 @@
 </details>
 
 <details>
-<summary>주식 (83개)</summary>
+<summary>주식 (84개)</summary>
 
 - `agents/`
   - `equities/`
@@ -593,6 +593,7 @@
   - [equity_screen.py](<../private_accounts/equity_screen.py>)
   - [quant.py](<../private_accounts/quant.py>)
   - [quant_page.py](<../private_accounts/quant_page.py>)
+  - [research_quotes.py](<../private_accounts/research_quotes.py>)
   - [strategy_catalog.py](<../private_accounts/strategy_catalog.py>)
   - [strategy_page.py](<../private_accounts/strategy_page.py>)
   - [strategy_registry.py](<../private_accounts/strategy_registry.py>)

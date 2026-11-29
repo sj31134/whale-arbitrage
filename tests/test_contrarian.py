@@ -2,6 +2,7 @@ from datetime import datetime, timedelta
 import json
 import re
 from urllib.parse import urlencode, urlsplit
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -15,7 +16,22 @@ def _fake_yahoo_uncrowded(url):
         closes = [85.0 + 0.3 * (i % 40) for i in range(180)] + [200.0 - 1.1 * i for i in range(80)]
     else:
         closes = [200.0 - 0.52 * i for i in range(170)] + [112.0 + (0.1 if i % 2 == 0 else -0.1) for i in range(82)]
-    return json.dumps({"chart": {"result": [{"indicators": {"quote": [{"close": closes}]}}]}}).encode()
+    symbol = urlsplit(url).path.rsplit("/", 1)[-1]
+    korean = symbol.endswith((".KS", ".KQ"))
+    zone = ZoneInfo("Asia/Seoul" if korean else "America/New_York")
+    weekly = "range=5y" in url
+    last = datetime(2026, 11, 16 if weekly else 27, 9, 30, tzinfo=zone)
+    days = []
+    while len(days) < len(closes):
+        if last.weekday() < 5:
+            days.append(int(last.timestamp()))
+        last -= timedelta(days=7 if weekly else 1)
+    meta = dict(symbol=symbol, currency="KRW" if korean else "USD", dataGranularity="1wk" if weekly else "1d")
+    end = datetime(2026, 11, 27, 15 if korean else 13, 30 if korean else 0, tzinfo=zone)
+    meta["currentTradingPeriod"] = {"regular": {"end": int(end.timestamp())}}
+    return json.dumps({"chart": {"result": [{"meta": meta, "timestamp": days[::-1], "indicators": {
+        "quote": [{key: closes for key in ("open", "high", "low", "close")}],
+    }}]}}).encode()
 
 
 def test_contrarian_half_kelly_piotroski_and_dual_time_stop(tmp_path):
@@ -156,6 +172,43 @@ def test_contrarian_half_kelly_piotroski_and_dual_time_stop(tmp_path):
     assert "(214150 ·" not in html_def
     html_inc = contrarian_page.render(directory, pkg, "/unit", "csrf1", {"include_held": "1"}, "").decode()
     assert "(214150 ·" in html_inc and "내 보유 중" in html_inc
+
+
+def test_contrarian_partial_failure_keeps_prior_evidence_out_of_current_candidates(tmp_path, monkeypatch):
+    specs = (contrarian.CONTRARIAN_UNIVERSE[0], contrarian.CONTRARIAN_UNIVERSE[-1])
+    monkeypatch.setattr(contrarian, "CONTRARIAN_UNIVERSE", specs)
+    saturday = datetime(2026, 11, 28, 12, tzinfo=intelligence.KST)
+    first = contrarian.refresh(tmp_path, fetcher=_fake_yahoo_uncrowded, now=saturday)
+    assert first["status"] == "complete"
+    assert {r["price_as_of"] for r in first["candidates"]} == {"2026-11-27"}
+    assert all(r["price_session"] == "close" and r["price_source"].startswith("https://") for r in first["candidates"])
+
+    def partial(url):
+        if specs[0][0] in url:
+            raise OSError("offline")
+        return _fake_yahoo_uncrowded(url)
+
+    second = contrarian.refresh(tmp_path, fetcher=partial, now=saturday + timedelta(hours=1))
+    assert second["status"] == "partial"
+    assert [r["symbol"] for r in second["candidates"]] == [specs[1][0]]
+    assert [r["symbol"] for r in second["previous_candidates"]] == [specs[0][0]]
+
+    monday_close = datetime(2026, 11, 30, 18, tzinfo=intelligence.KST)
+    third = contrarian.refresh(tmp_path, fetcher=_fake_yahoo_uncrowded, now=monday_close,
+                              completed_days={"KR": "2026-11-30", "US": "2026-11-27"})
+    assert [r["market"] for r in third["candidates"]] == ["US"]
+
+    def wrong_currency(url):
+        doc = json.loads(_fake_yahoo_uncrowded(url))
+        doc["chart"]["result"][0]["meta"]["currency"] = "INVALID"
+        return json.dumps(doc).encode()
+
+    failed = contrarian.refresh(tmp_path, fetcher=wrong_currency, now=monday_close + timedelta(minutes=1))
+    assert failed["status"] == "unavailable" and not failed["candidates"]
+    assert failed["attempt"] != failed["updated"]
+    assert {r["symbol"] for r in failed["previous_candidates"]} == {s[0] for s in specs}
+    html = contrarian_page.render(tmp_path / "vault", tmp_path, "/test", "example", {}, "").decode()
+    assert "이번 점검에서 확인하지 못한 이전 후보" in html and "2026-11-27 · 종가" in html
 
 
 def test_contrarian_http_routes_and_csrf(tmp_path, dashboard_http, monkeypatch):
