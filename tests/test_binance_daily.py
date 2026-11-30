@@ -1,6 +1,6 @@
 import json
 import sqlite3
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
@@ -29,7 +29,15 @@ def test_token_identity_and_completed_trades(tmp_path):
     assert len(daily_bars.read_bars(job, json.dumps(rows), now)) == 1
     for _ in range(2):
         assert binance_daily.ingest(tmp_path, None, "NVDAB", url, rows, now) == 1
+    with live_valuation.connection(tmp_path, write=True) as db:
+        db.execute("UPDATE bar_job SET status='HTTP 503',attempt=?", ((now + timedelta(minutes=1)).isoformat(),))
+    binance_daily.ingest(tmp_path, None, "NVDAB", url, rows, now)
     with live_valuation.connection(tmp_path) as db:
+        assert db.execute("SELECT status FROM bar_job").fetchone()[0] == "HTTP 503"
+    later = now + timedelta(minutes=2)
+    binance_daily.ingest(tmp_path, None, "NVDAB", url, rows, later)
+    with live_valuation.connection(tmp_path) as db:
+        assert db.execute("SELECT status,success FROM bar_job").fetchone()[:] == ("수집 완료", later.isoformat())
         assert (
             db.execute("select count(*) from binance_spot_activity").fetchone()[0] == 1
         )

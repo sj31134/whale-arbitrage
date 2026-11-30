@@ -5,16 +5,35 @@ import io
 import json
 import os
 import re
+import socket
+import ssl
+import time
 import xml.etree.ElementTree as ET
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 from email.utils import parsedate_to_datetime
-from urllib.parse import urlencode
+from http.client import IncompleteRead
+from urllib.error import HTTPError, URLError
+from urllib.parse import urlencode, urlsplit
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
 
 class SourceUnavailable(ValueError):
     pass
+
+
+def network_status(error):
+    """A public diagnostic without endpoints, credentials or exception arguments."""
+    cause = error.reason if isinstance(error, URLError) else error
+    if isinstance(cause, socket.gaierror):
+        return "원천 도메인 이름 조회 실패(DNS)"
+    if isinstance(cause, ssl.SSLError):
+        return "원천 TLS 연결 실패"
+    if isinstance(cause, (socket.timeout, TimeoutError)):
+        return "원천 응답 시간 초과"
+    if isinstance(cause, IncompleteRead):
+        return "응답 전송 중단"
+    return "원천 네트워크 연결 실패"
 
 
 FRED_CAPTURES = {
@@ -41,19 +60,72 @@ class NoRedirect(HTTPRedirectHandler):
         return None
 
 
+def _source_setting(name):
+    from private_accounts import local_sources
+
+    value = os.environ.get(name)
+    if value:
+        return value
+    # Schedulers need not inherit an interactive shell. Read only the requested
+    # literal setting and never export the file's other values to the process.
+    try:
+        with local_sources.open_private(local_sources.KEYS_FILE) as stream:
+            raw = stream.read(256 * 1024 + 1)
+    except FileNotFoundError:
+        return None
+    if len(raw) > 256 * 1024:
+        raise SourceUnavailable("조회 키 설정 파일 크기 확인")
+    found = None
+    for line in raw.decode("utf-8-sig").splitlines():
+        key, sep, value = line.strip().removeprefix("export ").partition("=")
+        if sep and key.strip() == name:
+            value = value.strip()
+            if len(value) > 1 and value[0] == value[-1] and value[0] in "\"'":
+                value = value[1:-1]
+            if found is not None or not value or value.startswith(("$", "`")):
+                raise SourceUnavailable(f"{name} 설정값 확인")
+            found = value
+    return found
+
+
+def _retry_delay(error):
+    if isinstance(error, HTTPError):
+        if error.code not in {408, 429, 500, 502, 503, 504}:
+            return None
+        header = (error.headers or {}).get("Retry-After")
+        if header:
+            try:
+                delay = (int(header) if header.isdigit() else
+                         (parsedate_to_datetime(header) - datetime.now(timezone.utc)).total_seconds())
+                return max(0, delay) if delay <= 5 else None
+            except (AttributeError, ValueError, OverflowError, TypeError):
+                pass
+        return 1
+    cause = error.reason if isinstance(error, URLError) else error
+    if isinstance(cause, (ConnectionError, socket.timeout, TimeoutError, IncompleteRead)):
+        return 1
+    if isinstance(cause, socket.gaierror) and cause.errno == socket.EAI_AGAIN:
+        return 1
+    return None
+
+
 def fetch(source):
     headers = {"User-Agent": "whale-tracking/1.0 local public research"}
     endpoint = source["url"]
+    credential_hosts = {"x": "api.x.com", "dart": "opendart.fss.or.kr", "atom": "www.sec.gov"}
+    host = credential_hosts.get(source["kind"])
+    if host and (urlsplit(endpoint).scheme, urlsplit(endpoint).netloc) != ("https", host):
+        raise SourceUnavailable("공식 조회 주소 확인")
     if source["kind"] == "x":
-        token = os.environ.get("X_BEARER_TOKEN")
+        token = _source_setting("X_BEARER_TOKEN")
         if not token:
             raise SourceUnavailable("X 조회 토큰 필요")
         headers["Authorization"] = "Bearer " + token
     if source["kind"] == "dart":
-        key = os.environ.get("DART_API_KEY")
+        key = _source_setting("DART_API_KEY")
         if not key:
             raise SourceUnavailable("DART 조회 키 필요")
-        today = date.today()
+        today = datetime.now(timezone(timedelta(hours=9))).date()
         endpoint += "?" + urlencode(
             dict(
                 crtfc_key=key,
@@ -63,15 +135,35 @@ def fetch(source):
                 page_count=100,
             )
         )
-    if source["kind"] == "atom" and os.environ.get("SEC_USER_AGENT"):
-        headers["User-Agent"] = os.environ["SEC_USER_AGENT"]
+    if source["kind"] == "atom":
+        sec_agent = _source_setting("SEC_USER_AGENT")
+        if sec_agent:
+            headers["User-Agent"] = sec_agent
     # Keep credentials on the exact configured HTTPS endpoint, without an ambient proxy.
     req = Request(endpoint, headers=headers)
-    with build_opener(ProxyHandler({}), NoRedirect()).open(req, timeout=7) as response:
-        data = response.read(4_000_001)
-    if len(data) > 4_000_000:
-        raise SourceUnavailable("응답 크기 초과")
-    return data
+    opener = build_opener(ProxyHandler({}), NoRedirect())
+    for attempt in range(2):
+        try:
+            with opener.open(req, timeout=7) as response:
+                data = response.read(4_000_001)
+                if len(data) > 4_000_000:
+                    raise SourceUnavailable("응답 크기 초과")
+                expected = response.headers.get("Content-Length")
+                if expected and expected.isdigit() and len(data) < int(expected):
+                    raise IncompleteRead(data, int(expected) - len(data))
+                return data
+        except (HTTPError, URLError, ConnectionError, socket.timeout, TimeoutError, IncompleteRead) as exc:
+            delay = _retry_delay(exc)
+            if isinstance(exc, HTTPError):
+                if exc.fp is not None:
+                    exc.close()
+                if source["kind"] == "atom" and exc.code == 403 and not sec_agent:
+                    raise SourceUnavailable("HTTP 403 · SEC_USER_AGENT 운영 연락처 설정 확인") from None
+            if attempt or delay is None:
+                if isinstance(exc, IncompleteRead):
+                    raise SourceUnavailable("응답 전송 중단") from None
+                raise
+            time.sleep(delay)
 
 
 def normalized_time(value):

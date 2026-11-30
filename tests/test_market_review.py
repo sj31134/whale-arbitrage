@@ -148,6 +148,20 @@ def test_verified_us_session_survives_holiday_and_checks_early_close(tmp_path):
     assert review.overnight_watch(tmp_path, after, completed_day="2026-11-27")["samples"] == {}
 
 
+@pytest.mark.parametrize("market,stamp,expected", [
+    ("US", "2026-11-26T11:30:00-05:00", ("2026-11-25", None)),
+    ("US", "2026-11-27T13:00:00-05:00", ("2026-11-27", None)),
+    ("KR", "2026-12-31T11:30:00+09:00", ("2026-12-30", None)),
+    ("KR", "2027-01-04T08:00:00+09:00", ("2026-12-30", None)),
+    ("KR", "2027-02-09T16:00:00+09:00", ("2027-02-05", None)),
+    ("US", "2027-12-31T17:00:00-05:00", ("2027-12-31", None)),
+    ("US", "2028-07-03T13:00:00-04:00", ("2028-07-03", None)),
+])
+def test_schedule_skips_exchange_specific_closures(market, stamp, expected):
+    from private_accounts import discovery
+    assert discovery.price_window(market, datetime.fromisoformat(stamp)) == expected
+
+
 def test_alternate_program_table_requires_matching_venue_date_and_money_unit():
     header = ["일자", "차익거래순매수 (백만원)", "비차익거래순매수 (백만원)", "전체순매수 (백만원)"]
     def tr(values):
@@ -161,3 +175,29 @@ def test_alternate_program_table_requires_matching_venue_date_and_money_unit():
     assert not scan.daily_program(body.encode(), "KOSPI", "2025-05-21")
     with pytest.raises(ValueError):
         scan.daily_program(body.replace("백만원", "천주").encode(), "KOSPI", DAY)
+
+
+def test_program_collection_reads_shared_live_table_once_per_request():
+    calls = []
+    def fetch(source):
+        calls.append(source["url"])
+        return b"<html></html>"
+    result = scan.collect(DAYS, fetcher=fetch, selected={"프로그램 KOSPI", "프로그램 KOSDAQ"})
+    assert calls == [scan.PROGRAM_DAILY]
+    assert {r["status"] for r in result.values()} == {"프로그램 일별 표 해당일 없음"}
+
+
+def test_incomplete_fixed_token_book_records_only_received_quotes():
+    raw = json.dumps(dict(error=[], result={"AAPLxUSD": {"a": ["11"], "b": ["10"]}})).encode()
+    feed = scan.collect(DAYS, fetcher=lambda _: raw, selected={"Kraken xStocks"})["Kraken xStocks"]
+    assert feed["status"] == "일부 호가 누락" and len(feed["rows"]) == 1
+
+
+def test_session_keeps_other_venue_when_only_one_cutoff_advances(tmp_path):
+    sample = dict(section="moves", status="확인", rows=[dict(day=DAY, market="KR")])
+    review.run_scan(tmp_path, DAYS, collector=lambda _: {"KOSPI": sample})
+    stamp = intel.private_json(tmp_path, review.FILE, {})["feeds"]["KOSPI"]["success"]
+    next_days = dict(DAYS, US="2025-05-21")
+    review.run_scan(tmp_path, next_days, collector=lambda _: {})
+    saved = intel.private_json(tmp_path, "market_session_2025-05-20_2025-05-21.json", {})["feeds"]["KOSPI"]
+    assert saved["rows"] == sample["rows"] and saved["success"] == stamp

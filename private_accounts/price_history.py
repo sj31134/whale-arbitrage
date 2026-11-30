@@ -44,6 +44,24 @@ def install(db):
 VENUE_BARS = "(venue!='KRX' OR source NOT LIKE 'https://fchart.stock.naver.com/%')"
 REGULAR_CLOSE = """(venue!='KRX' OR feed NOT IN ('KOSPI','KOSDAQ','etf')
                    OR time(source_at,'+9 hours') BETWEEN '15:30:00' AND '15:30:59')"""
+UNLISTED_TOKEN = "Kraken 토큰화 USD 공식 목록 제외"
+
+
+def sync_kraken_jobs(db, pairs, stamp):
+    if not pairs:
+        raise ValueError("검증된 토큰 목록이 비었습니다")
+    db.execute("CREATE TEMP TABLE verified_kraken_pair(symbol TEXT PRIMARY KEY)")
+    db.executemany("INSERT INTO verified_kraken_pair VALUES(?)", ((s,) for s in pairs))
+    db.execute("""UPDATE bar_job SET status=?, attempt=?, due='9999-12-31'
+                  WHERE venue='KRAKEN_X' AND status IS NOT ? AND NOT EXISTS (
+                    SELECT 1 FROM verified_kraken_pair v WHERE v.symbol=bar_job.symbol)""",
+               (UNLISTED_TOKEN, stamp, UNLISTED_TOKEN))
+    db.executemany("""INSERT INTO bar_job(venue,symbol,currency,feed,due)
+                      VALUES('KRAKEN_X',?,'USD',?,'') ON CONFLICT(venue,symbol,currency)
+                      DO UPDATE SET feed=excluded.feed,due='',status=NULL
+                      WHERE bar_job.status=? OR bar_job.feed!=excluded.feed""",
+                   ((symbol, feed, UNLISTED_TOKEN) for symbol, feed in pairs.items()))
+    db.execute("DROP TABLE verified_kraken_pair")
 
 
 def persist(db, key, source, bars, stamp):
@@ -151,10 +169,12 @@ def capture_closes(db):
     )
 
 
-def refresh(package, fetcher=analyst_feeds.fetch, *, limit=24, now=None):
-    now = now or datetime.now(timezone.utc)
+def refresh(package, fetcher=analyst_feeds.fetch, *, limit=24, now=None, retry_failed=False):
+    if limit < 1:
+        raise ValueError("일봉 작업 수는 1 이상이어야 합니다")
+    now = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
     stamp = now.isoformat()
-    lease = (now + timedelta(minutes=10)).isoformat()
+    lease = (now + max(timedelta(minutes=10), timedelta(seconds=10 * limit))).isoformat()
     with live_valuation.connection(package, write=True) as db:
         install(db)
         db.execute("DELETE FROM krx_regular_trade WHERE day < ?",
@@ -163,48 +183,58 @@ def refresh(package, fetcher=analyst_feeds.fetch, *, limit=24, now=None):
         db.execute("""INSERT OR IGNORE INTO bar_job(venue,symbol,currency,feed,due)
             SELECT venue,symbol,currency,feed,'' FROM quote WHERE venue IN ('KRX','NASDAQ','NYSE','AMEX')""")
         prev = db.execute(
-            "SELECT attempt FROM bar_source WHERE name='kraken_pairs'"
+            "SELECT attempt,status FROM bar_source WHERE name='kraken_pairs'"
         ).fetchone()
         discover = (
             not prev or datetime.fromisoformat(prev[0]) + timedelta(hours=1) <= now
+            or (retry_failed and prev["status"] not in ("수집 완료", "조회 중"))
         )
         if discover:
             db.execute(
                 "INSERT INTO bar_source VALUES ('kraken_pairs',?,NULL,'조회 중') ON CONFLICT(name) DO UPDATE SET attempt=excluded.attempt,status=excluded.status",
                 (stamp,),
             )
+    listing_status = prev["status"] if prev else None
     if discover:
         try:
             pairs = daily_bars.token_listing(
                 fetcher(dict(kind="quotes", url=daily_bars.PAIRS))
             )
+            listing_status = "수집 완료"
+        except HTTPError as err:
+            pairs, listing_status = {}, f"HTTP {err.code}"
+        except URLError as err:
+            pairs = {}
+            listing_status = "DNS 실패" if isinstance(err.reason, socket.gaierror) else "원천 연결 실패"
         except (OSError, ValueError, KeyError, TypeError, IndexError):
             pairs = {}
+            listing_status = "공개 목록 수집 실패"
         with live_valuation.connection(package, write=True) as db:
-            db.executemany(
-                "INSERT OR IGNORE INTO bar_job(venue,symbol,currency,feed,due) VALUES ('KRAKEN_X',?,'USD',?,'')",
-                pairs.items(),
-            )
-            db.execute(
+            current = db.execute(
                 "UPDATE bar_source SET status=?,success=coalesce(?,success) WHERE name='kraken_pairs' AND attempt=?",
                 (
-                    "수집 완료" if pairs else "공개 목록 수집 실패",
+                    listing_status,
                     stamp if pairs else None,
                     stamp,
                 ),
             )
+            if pairs and current.rowcount:
+                sync_kraken_jobs(db, pairs, stamp)
     with live_valuation.connection(package, write=True) as db:
+        eligibility = ("status IS NOT NULL AND status!='수집 완료' AND "
+                       "(status!='조회 중' OR due<=?)") if retry_failed else "due<=?"
         jobs = [
             tuple(r)
             for r in db.execute(
-                """SELECT venue,symbol,currency,feed FROM
-          (SELECT *,row_number() over (partition by venue order by due,symbol) priority FROM bar_job WHERE due<=?)
+                f"""SELECT venue,symbol,currency,feed FROM
+          (SELECT *,row_number() over (partition by venue order by due,symbol) priority FROM bar_job
+             WHERE status IS NOT ? AND {eligibility})
           ORDER BY priority,venue LIMIT ?""",
-                (stamp, limit),
+                (UNLISTED_TOKEN, stamp, limit),
             )
         ]
         db.executemany(
-            "UPDATE bar_job SET attempt=?,due=? WHERE (venue,symbol,currency)=(?,?,?)",
+            "UPDATE bar_job SET attempt=?,due=?,status='조회 중' WHERE (venue,symbol,currency)=(?,?,?)",
             [(stamp, lease, *j[:3]) for j in jobs],
         )
 
@@ -222,13 +252,19 @@ def refresh(package, fetcher=analyst_feeds.fetch, *, limit=24, now=None):
             url = daily_bars.endpoint(job)
             raw = fetcher(dict(kind="quotes", url=url))
             activity = []
+            rejected = []
             if job[0] == "BINANCE_B":
                 activity = list(daily_bars.binance_daily(json.loads(raw), now))
                 bars = [bar for bar, _ in activity]
             else:
-                bars = daily_bars.read_bars(job, raw, now)
+                bars = daily_bars.read_bars(job, raw, now, rejected=rejected)
             trade = research_quotes.regular_trade(job, raw, now)
-            return url, bars, "수집 완료" if bars else "완료 거래일 자료 없음", activity, trade
+            status = "수집 완료" if bars else "완료 거래일 자료 없음"
+            if rejected:
+                status = f"OHLC 형식·범위 오류 {len(rejected)}일"
+            return url, bars, status, activity, trade
+        except daily_bars.BarSourceError as err:
+            return "", [], str(err), [], None
         except HTTPError as err:
             return "", [], f"HTTP {err.code}", [], None
         except URLError as err:
@@ -266,6 +302,8 @@ def refresh(package, fetcher=analyst_feeds.fetch, *, limit=24, now=None):
             pass
         return primary
 
+    counts = dict(attempted=len(jobs), completed=0, partial=0, failed=0,
+                  listing_checked=discover, listing_status=listing_status)
     with ThreadPoolExecutor(max_workers=3) as pool:
         for job, (source, bars, status, activity, trade) in zip(jobs, pool.map(collect, jobs)):
             with live_valuation.connection(package, write=True) as db:
@@ -275,7 +313,8 @@ def refresh(package, fetcher=analyst_feeds.fetch, *, limit=24, now=None):
                     persist_activity(db, job[3], source, activity, stamp)
                 if bars:
                     persist(db, job[:3], source, bars, stamp)
-                regular_ok = bool(bars) and not (job[0] == "KRX" and source.startswith("https://fchart.stock.naver.com/"))
+                regular_ok = bool(bars) and status == "수집 완료"
+                counts["completed" if regular_ok else "partial" if bars else "failed"] += 1
                 retry = now + timedelta(hours=6 if regular_ok else 2)
                 db.execute(
                     """UPDATE bar_job SET due=?,success=coalesce(?,success),status=?
@@ -288,6 +327,13 @@ def refresh(package, fetcher=analyst_feeds.fetch, *, limit=24, now=None):
                         stamp,
                     ),
                 )
+    with live_valuation.connection(package) as db:
+        counts["pending"], counts["unattempted"] = db.execute(
+            """SELECT count(*) FILTER (WHERE status IS NOT NULL AND status!='수집 완료'),
+                      count(*) FILTER (WHERE status IS NULL) FROM bar_job WHERE status IS NOT ?""",
+            (UNLISTED_TOKEN,),
+        ).fetchone()
+    return counts
 
 
 def local_history_key(db, provider, mark):

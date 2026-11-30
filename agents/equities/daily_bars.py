@@ -9,7 +9,11 @@ from zoneinfo import ZoneInfo
 
 US = ("NASDAQ", "NYSE", "AMEX")
 VENUES = ("KRX", *US, "KRAKEN_X", "BINANCE_B")
-PAIRS = "https://api.kraken.com/0/public/AssetPairs?asset_class=tokenized_asset"
+PAIRS = "https://api.kraken.com/0/public/AssetPairs?aclass_base=tokenized_asset"
+
+
+class BarSourceError(ValueError):
+    """A bounded diagnostic safe to store as a public collector status."""
 
 
 # Public Binance Spot bStocks listing notices. Never derive queries from accounts.
@@ -64,6 +68,7 @@ def token_listing(raw):
         name = info.get("wsname", "").split("/")
         if (
             len(name) == 2
+            and info.get("aclass_base") == "tokenized_asset"
             and name[1] == "USD"
             and re.fullmatch(r"[A-Za-z0-9.]+[xX]", name[0])
         ):
@@ -106,7 +111,7 @@ def endpoint(job):
         if currency != "USD" or feed.upper() != symbol + "USD":
             raise ValueError("거래쌍 식별 오류")
         return "https://api.kraken.com/0/public/OHLC?" + urlencode(
-            dict(pair=feed, interval=1440, asset_class="tokenized_asset")
+            dict(pair=feed, interval=1440, asset_class="tokenized_asset", assetVersion=1)
         )
     code = symbol.replace(".", "-")
     if venue == "KRX":
@@ -118,7 +123,7 @@ def endpoint(job):
     )
 
 
-def read_bars(job, raw, now):
+def read_bars(job, raw, now, *, rejected=None):
     venue, symbol, currency, feed = job
     doc = json.loads(raw, parse_float=Decimal)
     if venue == "BINANCE_B":
@@ -126,10 +131,14 @@ def read_bars(job, raw, now):
         return [bar for bar, _ in binance_daily(doc, now)]
     if venue == "KRAKEN_X":
         if doc["error"]:
-            raise ValueError("거래소 응답 오류")
-        series = [v for k, v in doc["result"].items() if k.upper() == feed.upper()]
+            known = ("EGeneral:Invalid arguments", "EQuery:Unknown asset pair",
+                     "EAPI:Rate limit exceeded", "EService:Unavailable")
+            reason = next((code for code in known if code in doc["error"]), None)
+            raise BarSourceError("Kraken " + (reason or "API 오류"))
+        keys = {feed.upper(), symbol.upper() + "/USD"}
+        series = [v for k, v in doc["result"].items() if k.upper() in keys]
         if len(series) != 1:
-            raise ValueError("거래쌍 응답 불일치")
+            raise BarSourceError("Kraken 거래쌍 응답 불일치")
         today = now.astimezone(timezone.utc).date()
         return [
             candle(datetime.fromtimestamp(r[0], timezone.utc).date(), r[1:5])
@@ -145,7 +154,7 @@ def read_bars(job, raw, now):
         or meta["currency"] != currency
         or meta.get("dataGranularity") != "1d"
     ):
-        raise ValueError("시계열 식별 불일치")
+        raise BarSourceError("Yahoo 종목·통화·주기 불일치")
     tz = ZoneInfo("Asia/Seoul" if venue == "KRX" else "America/New_York")
     today = now.astimezone(tz).date()
     closing = meta.get("currentTradingPeriod", {}).get("regular", {}).get("end")
@@ -162,7 +171,14 @@ def read_bars(job, raw, now):
             continue
         values = [q[k][i] for k in ("open", "high", "low", "close")]
         if all(x is not None for x in values):
-            bars.append(candle(day, values))
+            try:
+                bars.append(candle(day, values))
+            except ValueError:
+                if rejected is None:
+                    raise
+                rejected.append(day)
+        elif any(x is not None for x in values) and rejected is not None:
+            rejected.append(day)
     return bars
 
 

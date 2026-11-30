@@ -136,6 +136,86 @@ def test_refresh_failure_retains_prior_observations(local):
     assert cache["macro/UNRATE"]["attempt"] >= cache["macro/UNRATE"]["collected"]
 
 
+def test_overlapping_later_failure_keeps_earlier_success(local):
+    from concurrent.futures import ThreadPoolExecutor
+
+    _, package = local
+    started = threading.Event()
+    finish = threading.Event()
+
+    def delayed(source):
+        started.set()
+        assert finish.wait(10)
+        return public_fixture(source)
+
+    with ThreadPoolExecutor(max_workers=1) as worker:
+        slow = worker.submit(intel.collect, package, "macro", fetcher=delayed)
+        try:
+            assert started.wait(10)
+            intel.collect(package, "macro", fetcher=Mock(side_effect=TimeoutError()))
+        finally:
+            finish.set()
+        assert set(slow.result().values()) == {"수집 완료"}
+    state = intel.private_json(package, intel.CACHE, {})["macro/UNRATE"]
+    assert state["status"] != "수집 완료"
+    assert state["success_attempt"] < state["attempt"] <= state["collected"]
+    assert state["items"][0]["value"] == "4.5 %"
+
+
+def test_public_fetch_recovers_cutoff_and_respects_retry_after(monkeypatch):
+    import io
+    from urllib.error import HTTPError
+
+    def response(body, length):
+        stream = io.BytesIO(body)
+        stream.headers = {"Content-Length": str(length)}
+        return stream
+
+    source = {"kind": "rss", "url": "https://example.org/feed"}
+    opener = Mock()
+    monkeypatch.setattr(feeds, "build_opener", lambda *args: opener)
+    waits = []
+    monkeypatch.setattr(feeds.time, "sleep", waits.append)
+    opener.open.side_effect = [response(b"part", 10), response(b"complete", 8)]
+    assert feeds.fetch(source) == b"complete"
+    assert waits == [1]
+
+    opener.open.reset_mock()
+    waits.clear()
+    opener.open.side_effect = [HTTPError(source["url"], 429, "slow down", {"Retry-After": "2"}, None),
+                               response(b"ok", 2)]
+    assert feeds.fetch(source) == b"ok" and waits == [2]
+    for code, header in [(429, {"Retry-After": "120"}), (403, {})]:
+        opener.open.reset_mock()
+        waits.clear()
+        opener.open.side_effect = HTTPError(source["url"], code, "deferred", header, None)
+        with pytest.raises(HTTPError):
+            feeds.fetch(source)
+        assert opener.open.call_count == 1 and waits == []
+
+
+def test_scheduled_source_reads_only_its_setting(tmp_path, monkeypatch):
+    import io
+    from private_accounts import local_sources
+
+    monkeypatch.delenv("X_BEARER_TOKEN", raising=False)
+    vault = tmp_path / "credentials.env"
+    vault.write_text('export X_BEARER_TOKEN="test-token"\nUNRELATED_API_KEY=unused\n')
+    vault.chmod(0o600)
+    monkeypatch.setattr(local_sources, "KEYS_FILE", vault)
+    opener = Mock()
+    body = io.BytesIO(b"{}")
+    body.headers = {}
+    opener.open.return_value = body
+    monkeypatch.setattr(feeds, "build_opener", lambda *args: opener)
+    assert feeds.fetch({"kind": "x", "url": "https://api.x.com/2/trends/by/woeid/1"}) == b"{}"
+    assert opener.open.call_args.args[0].get_header("Authorization") == "Bearer test-token"
+    assert "X_BEARER_TOKEN" not in feeds.os.environ
+    with pytest.raises(feeds.SourceUnavailable, match="공식 조회 주소"):
+        feeds.fetch({"kind": "x", "url": "https://example.org/not-x"})
+    assert opener.open.call_count == 1
+
+
 def test_verified_quotes_survive_dns_failure_and_do_not_duplicate_api(local, monkeypatch, capsys):
     import io
     from urllib.error import URLError
@@ -195,6 +275,48 @@ def test_official_filing_import_preserves_desk_scope_and_rejects_wrong_origins(l
     assert imported["dart_recent"]["domains"] == ["equities"]
     equity = next(r for r in intel.agent_brief(directory, package, "equities")["positions"] if r["symbol"] == "ALPHA")
     assert equity["evidence"]["fundamentals"][0]["origin"] == dart["url"]
+
+
+def test_new_sec_sample_preserves_legacy_filing_and_its_check_time(local):
+    _, package = local
+    first = dict(title="10-Q - Example (0000001234) (Filer)", time="2025-01-01T12:00:00-05:00",
+                 url="https://www.sec.gov/Archives/edgar/data/1234/000000123425000001/0000001234-25-000001-index.htm")
+    second = dict(first, url=first["url"].replace("000001", "000002"), time="2025-01-02T12:00:00-05:00")
+    first_check = store.timestamp("2025-01-02T00:00:00Z")
+    second_check = store.timestamp("2025-01-03T00:00:00Z")
+    old_items = feeds.captured_observations("edgar", [first], datetime.fromisoformat(first_check))
+    intel.update_json(package, intel.CAPTURE_FILE, {}, lambda _: {"edgar": dict(items=old_items, collected=first_check)})
+    for _ in range(2):
+        assert intel.import_capture(package, "edgar", second_check, [second]) == 1
+    with pytest.raises(ValueError, match="같은 확인시각"):
+        intel.import_capture(package, "edgar", second_check, [dict(second, time=first["time"])])
+    saved = intel.private_json(package, intel.CAPTURE_FILE, {})["edgar"]
+    assert {r["origin"]: r["checked_at"] for r in saved["items"]} == {
+        first["url"]: first_check, second["url"]: second_check}
+
+
+def test_official_dart_rss_preserves_periodic_receipts_separately_from_api(local):
+    from private_accounts import evidence_pipeline
+    directory, package = local
+    xml = """<rss xmlns:dc="http://purl.org/dc/elements/1.1/"><channel><item>
+        <title>(코스닥)ALPHA - [기재정정]분기보고서 (2025.03)</title><category>코스닥</category>
+        <link>https://dart.fss.or.kr/api/link.jsp?rcpNo=20250101000123</link>
+        <dc:creator>ALPHA</dc:creator><dc:date>2025-01-01T03:22:00Z</dc:date>
+        </item></channel></rss>""".encode()
+    calls = []
+    assert evidence_pipeline.collect(package, lambda url: calls.append(url) or xml) == "수신"
+    assert calls == [evidence_pipeline.RSS]
+    filings = intel.board(directory, package)["categories"]["fundamentals"]
+    row, = (r for r in filings["observations"] if r["source_id"] == "dart_rss")
+    assert row["subjects"] == ["ALPHA"] and row["as_of"] == "2025-01-01T03:22:00+00:00"
+    assert {r["source_id"]: r["status"] for r in filings["runs"]}["dart"] == "미수집"
+    assert evidence_pipeline.collect(package, lambda _: b"<rss><channel/></rss>") == "수신"
+    assert evidence_pipeline.collect(package, lambda _: b"truncated") == "원천 미수신"
+    assert evidence_pipeline.read(package)["rss_regular"][row["origin"]]["as_of"] == row["as_of"]
+    intel.collect(package, "fundamentals", fetcher=public_fixture)
+    combined = intel.board(directory, package)["categories"]["fundamentals"]["observations"]
+    single, = (r for r in combined if r["origin"] == row["origin"])
+    assert single["source_id"] == "dart" and "000001" in single["subjects"]
 
 
 def test_user_evidence_mapping_and_cash_schedule(local):

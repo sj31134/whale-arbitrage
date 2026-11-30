@@ -48,10 +48,12 @@ def _macro_panel(doc):
         label = e(row["title"])
         if day:
             label = f'<a href="{e(row["source"])}" rel="noreferrer">{label}</a>'
+        receipt = row.get("checked") or "—"
+        status = " · ".join(filter(None, [row.get("state", "기준일 미확인"), row.get("fetch_status")]))
         rows.append(f'<tr><td>{label}</td><td>{e(day or "—")}</td>'
-                    f'<td>{row["cur"] if day else "—"}</td><td>{e(row.get("state", "기준일 미확인"))}</td></tr>')
+                    f'<td>{row["cur"] if day else "—"}</td><td>{e(status)}</td><td>{e(receipt)}</td></tr>')
     return ('<section><h2>매크로 관측 근거</h2><table><thead><tr><th>원천</th><th>완료 일봉</th>'
-            '<th>종가</th><th>수집 상태</th></tr></thead><tbody>' + "".join(rows) + '</tbody></table></section>')
+            '<th>종가</th><th>수집 상태</th><th>원천 확인시각</th></tr></thead><tbody>' + "".join(rows) + '</tbody></table></section>')
 
 
 def _current_ranking(doc, limits):

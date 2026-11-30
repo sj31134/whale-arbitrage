@@ -9,16 +9,19 @@ from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 import json
 import math
+import re
+from urllib.error import HTTPError
 from urllib.parse import quote
-from urllib.request import Request, urlopen
 from zoneinfo import ZoneInfo
 
-from agents import intelligence as intel, market_prices
+from agents import intelligence as intel, market_anomalies, market_prices
 from agents.equities.daily_bars import BSTOCKS
 from agents.portfolio import normalize, portfolio_accounts
 from . import contrarian, discovery, live_valuation, local_sources, market_review, price_history, store
 
 FILE = "crash_risk_radar.json"
+MACRO_SERIES_FILE = "macro_benchmark_series.json"
+BTC_HISTORY = "https://chartexchange.com/symbol/crypto-btcusd/historical/"
 
 MACRO_BENCHMARKS = (
     ("SOXX", "미국 반도체 ETF (SOXX)", -0.20, "AI·반도체 Capex 피크아웃 충격"),
@@ -31,9 +34,7 @@ MACRO_BENCHMARKS = (
 
 
 def _default_get(url):
-    req = Request(url, headers={"User-Agent": "whale-tracking/1.0 local risk radar"})
-    with urlopen(req, timeout=7) as resp:
-        return resp.read(2_000_000)
+    return intel.feeds.fetch({"kind": "quotes", "url": url})
 
 
 def _benchmark_day(sym, now, completed_days=None):
@@ -61,10 +62,42 @@ def _yahoo_closes(sym, url, cutoff, now, get_bytes):
     ended = (isinstance(session_end, (int, float)) and datetime.fromtimestamp(session_end, zone).date() == today
              and now.timestamp() >= session_end + 1200)
     points = {}
-    for stamp, value in zip(result["timestamp"], result["indicators"]["quote"][0]["close"]):
+    closes = result["indicators"]["quote"][0]["close"]
+    if len(result["timestamp"]) != len(closes):
+        raise ValueError("매크로 일봉 시각·종가 개수 불일치")
+    for stamp, value in zip(result["timestamp"], closes):
         day = datetime.fromtimestamp(stamp, zone).date()
         if day <= cutoff and (day < today or (day == today and ended)) and isinstance(value, (int, float)) and math.isfinite(value) and value > 0:
             points[day.isoformat()] = value
+    return sorted(points.items())
+
+
+def _btc_closes(raw, cutoff):
+    html = raw.decode("utf-8")
+    table = market_anomalies.Table()
+    table.feed(html)
+    if "btcusd historical prices" not in re.sub(r"<[^>]+>", " ", html).lower():
+        raise ValueError("BTC/USD 원문 표제 미확인")
+    header = next((i for i, row in enumerate(table.rows)
+                   if len(row) >= 5 and re.sub(r"\s", "", row[0]).lower() == "date(utc)"
+                   and [v.lower() for v in row[1:5]] == ["open", "high", "low", "close"]), None)
+    if header is None:
+        raise ValueError("BTC/USD UTC 일봉 열 미확인")
+    points = {}
+    for row in table.rows[header + 1:]:
+        if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", row[0]):
+            break
+        day = date.fromisoformat(row[0])
+        if day <= cutoff:
+            o, h, l, c = (float(col.replace(",", "")) for col in row[1:5])
+            if not all(math.isfinite(v) and v > 0 for v in (o, h, l, c)) or not l <= min(o, c) <= max(o, c) <= h:
+                raise ValueError("BTC/USD 봉 범위 오류")
+            if row[0] in points:
+                raise ValueError("BTC/USD 관측일 중복")
+            points[row[0]] = c
+    days = sorted(points)
+    if days and (date.fromisoformat(days[-1]) - date.fromisoformat(days[0])).days + 1 != len(days):
+        raise ValueError("BTC/USD UTC 일봉 누락")
     return sorted(points.items())
 
 
@@ -237,8 +270,7 @@ def cash_limits(directory, package, accounts=None, quote_book=None, now=None, *,
                             accounts=accounts, quote_book=quote_book)[0]
 
 
-def _portfolio_check(directory, package, now, completed_days, *, accounts=None, quote_book=None,
-                     history=False):
+def _market_windows(package, now, completed_days):
     saved_scan = intel.private_json(package, market_review.FILE, {}) if package and not completed_days else {}
     scanned_at = _observed(saved_scan.get("at"), now)
     windows = {}
@@ -248,6 +280,12 @@ def _portfolio_check(directory, package, now, completed_days, *, accounts=None, 
         if not target and not current[1] and scanned_at and discovery.price_window(market, scanned_at) == current:
             target = saved_scan.get("days", {}).get(market)
         windows[market] = discovery.price_window(market, now, target) if target else current
+    return windows
+
+
+def _portfolio_check(directory, package, now, completed_days, *, accounts=None, quote_book=None,
+                     history=False, windows=None):
+    windows = windows or _market_windows(package, now, completed_days)
     check = dict(checked=now.astimezone(intel.KST).isoformat(timespec="seconds"), cash_floor="미확인",
                  ai_cap="미확인", mode="확인 대기", reasons=[], total_krw=None, cash_krw=None,
                  currency_totals={}, account_totals={}, tier3_pct=None, price_dates={}, balance_dates=[],
@@ -464,45 +502,106 @@ def _portfolio_check(directory, package, now, completed_days, *, accounts=None, 
     return check, exposure
 
 
-def refresh(package, directory=None, *, fetcher=None, now=None, completed_days=None):
-    """Fetch public macro shock benchmarks and rank correlated macro/micro crash risks."""
-    get_bytes = fetcher or _default_get
+def _save_macro_series(package, received):
+    if package is None or not received:
+        return
+
+    def merge(old):
+        for record in received:
+            key = record["source"]
+            prior = old.get(key)
+            if not prior or (record["points"][-1][0], record["checked"]) >= (prior["points"][-1][0], prior["checked"]):
+                old[key] = record
+        return old
+
+    intel.update_json(package, MACRO_SERIES_FILE, {}, merge)
+
+
+def refresh_macro(package, *, fetcher=None, now=None, completed_days=None, force=False):
+    """Return verified public closes for each target session, independently of private valuation."""
     stamp_dt = now or datetime.now(intel.KST)
-    stamp = stamp_dt.astimezone(intel.KST).isoformat(timespec="seconds")
-
-    limits, exp = _portfolio_check(directory, package, stamp_dt, completed_days, history=True)
-    port_series = exp.pop("series", []) if exp else []
-    overnight = market_review.overnight_watch(package, stamp_dt, completed_day=limits["market_days"]["US"])
-    check = {k: limits[k] for k in ("checked", "cash_floor", "ai_cap", "mode", "reasons", "market_days", "price_dates", "balance_dates", "fx_at", "usdt_at")}
-    check.update(us_day=overnight["day"], us_alert=overnight["state"])
-
-    macro_series = {}
-    macro_stats = []
+    get_bytes = fetcher or _default_get
+    cache = intel.private_json(package, MACRO_SERIES_FILE, {})
     previous = {r["symbol"]: r for r in read(package).get("macro_stats", []) if r.get("as_of")}
+    received = []
+    series = {}
+    stats = []
     for sym, title, shock, desc in MACRO_BENCHMARKS:
         url = f"https://query1.finance.yahoo.com/v8/finance/chart/{quote(sym, safe='')}?range=6mo&interval=1d"
-        cutoff = _benchmark_day(sym, stamp_dt, limits["market_days"])
-        try:
-            pts = _yahoo_closes(sym, url, cutoff, stamp_dt, get_bytes)
-        except (OSError, ValueError, KeyError, TypeError, IndexError, OverflowError):
-            pts = []
-        row = dict(symbol=sym, title=title, shock=shock, desc=desc, source=url,
-                   cur=None, pct60=None, rv21=None, as_of=None, checked=None, state="미관측")
-        if len(pts) >= 60:
+        cutoff = _benchmark_day(sym, stamp_dt, completed_days)
+        target = cutoff.isoformat()
+        stored = []
+        for record in cache.values():
+            if record["symbol"] != sym or not _observed(record["checked"], stamp_dt):
+                continue
+            points = [point for point in record["points"] if point[0] <= target]
+            if len(points) >= 60:
+                stored.append(dict(record, points=points))
+        best = max(stored, key=lambda r: (r["points"][-1][0], r["checked"]), default=None)
+        fresh = False
+        fetch_status = "기준일 저장본 재사용"
+        attempts = {}
+        if force or not best or best["points"][-1][0] != target:
+            endpoints = (url, BTC_HISTORY) if sym == "BTC-USD" else (url,)
+            for endpoint in endpoints:
+                try:
+                    pts = (_btc_closes(get_bytes(endpoint), cutoff) if endpoint == BTC_HISTORY
+                           else _yahoo_closes(sym, endpoint, cutoff, stamp_dt, get_bytes))
+                    if len(pts) < 60:
+                        raise ValueError("완료 일봉 60개 미만")
+                    receipt = dict(symbol=sym, source=endpoint, points=pts,
+                                   checked=(now or datetime.now(intel.KST)).isoformat(timespec="seconds"))
+                    received.append(receipt)
+                    if not best or pts[-1][0] >= best["points"][-1][0]:
+                        best, fresh = receipt, True
+                    fetch_status = "수신" if pts[-1][0] == target else "관측일 지연"
+                except HTTPError as exc:
+                    fetch_status = f"HTTP {exc.code}"
+                except OSError:
+                    fetch_status = "연결 실패"
+                except (ValueError, KeyError, TypeError, IndexError, OverflowError, AttributeError):
+                    fetch_status = "원천 형식·일봉 수 미확인"
+                attempts[endpoint] = fetch_status
+                if fetch_status == "수신":
+                    break
+
+        row = dict(symbol=sym, title=title, shock=shock, desc=desc, source=url, target_day=target,
+                   cur=None, pct60=None, rv21=None, as_of=None, checked=None, state="미관측",
+                   current_series=False, fetch_status=fetch_status, attempts=attempts)
+        if best:
+            pts = best["points"]
             cl = [c for _, c in pts]
             cur = cl[-1]
             rets = [cl[i] / cl[i - 1] - 1 for i in range(-21, 0)]
+            current = pts[-1][0] == target
             row.update(cur=round(cur, 2), pct60=round((cur / (sum(cl[-60:]) / 60) - 1) * 100, 1),
                        rv21=round(math.sqrt(sum(r * r for r in rets) / 21 * 252) * 100, 1),
-                       as_of=pts[-1][0], checked=stamp, state="관측일 지연")
-            if pts[-1][0] == cutoff.isoformat():
-                macro_series[sym] = pts
-                row["state"] = "완료 일봉"
-        prior = previous.get(sym, {})
-        if prior and (row["as_of"] is None or prior["as_of"] > row["as_of"]) and prior["as_of"] <= cutoff.isoformat():
-            row.update({k: prior[k] for k in ("cur", "pct60", "rv21", "as_of", "checked")})
+                       as_of=pts[-1][0], checked=best["checked"], source=best["source"], current_series=current,
+                       state=("완료 일봉" if current else "관측일 지연") if fresh else "이전 관측")
+            if current:
+                series[sym] = pts
+        prior = previous.get(sym)
+        if prior and (row["as_of"] or "") < prior["as_of"] <= target and _observed(prior.get("checked"), stamp_dt):
+            row.update({k: prior[k] for k in ("cur", "pct60", "rv21", "as_of", "checked", "source")})
             row["state"] = "이전 관측"
-        macro_stats.append(row)
+        stats.append(row)
+    _save_macro_series(package, received)
+    return stats, series
+
+
+def refresh(package, directory=None, *, fetcher=None, now=None, completed_days=None, macro_snapshot=None):
+    """Fetch public macro shock benchmarks and rank correlated macro/micro crash risks."""
+    stamp_dt = now or datetime.now(intel.KST)
+    stamp = stamp_dt.astimezone(intel.KST).isoformat(timespec="seconds")
+    windows = _market_windows(package, stamp_dt, completed_days)
+    days = {market: window[0] for market, window in windows.items()}
+    macro_stats, macro_series = (macro_snapshot if macro_snapshot is not None else
+                                 refresh_macro(package, fetcher=fetcher, now=now, completed_days=days))
+    limits, exp = _portfolio_check(directory, package, stamp_dt, completed_days, history=True, windows=windows)
+    port_series = exp.pop("series", []) if exp else []
+    overnight = market_review.overnight_watch(package, stamp_dt, completed_day=days["US"])
+    check = {k: limits[k] for k in ("checked", "cash_floor", "ai_cap", "mode", "reasons", "market_days", "price_dates", "balance_dates", "fx_at", "usdt_at")}
+    check.update(us_day=overnight["day"], us_alert=overnight["state"])
 
     # A missing overlap or a constant series has no observable Pearson correlation.
     hm_syms = [m["symbol"] for m in macro_stats]
@@ -660,8 +759,13 @@ def _save(package, doc):
         rows = []
         for row in latest["macro_stats"]:
             prior = previous.get(row["symbol"])
-            if prior and (prior["as_of"], prior["checked"]) > (row.get("as_of") or "", row.get("checked") or ""):
-                row = dict(prior, state="이전 관측")
+            if prior and prior["as_of"] <= row.get("target_day", prior["as_of"]) and (
+                prior["as_of"], prior.get("checked") or ""
+            ) > (row.get("as_of") or "", row.get("checked") or ""):
+                # A concurrent summary preserves its real receipt; only this run's verified
+                # point series is eligible for the correlation matrix.
+                keep = {k: prior[k] for k in ("as_of", "checked", "cur", "pct60", "rv21", "source")}
+                row = dict(row, **keep, state="이전 관측")
             rows.append(row)
         return dict(latest, macro_stats=rows, limit_history=sorted(checks.values(), key=lambda row: row["checked"]))
 

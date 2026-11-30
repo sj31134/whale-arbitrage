@@ -46,7 +46,7 @@ def listing(feed, data, day):
             if (at.utcoffset() is None or at.astimezone(ZONE[market]).date().isoformat() != day
                     or item.get("marketStatus") not in ("CLOSE", "CLOSED", "END")):
                 continue
-            symbol = item["itemCode"] if market == "KR" else item["symbolCode"]
+            symbol = market_prices.listing_symbol(feed, item)
             move = number(item["fluctuationsRatio"])
             rows.append(dict(market=market, kind="종목", symbol=symbol, name=item["stockName"], day=day,
                              change_pct=move, source=market_prices.endpoint(feed), basis=feed+" 시총 첫 페이지"))
@@ -242,9 +242,6 @@ def collect(days, fetcher=feeds.fetch, *, selected=None):
             for symbol,label in items.items():
                 url = f"https://query1.finance.yahoo.com/v8/finance/chart/{symbol}?range=3mo&interval=1d"
                 jobs.append((symbol,url,"moves",lambda b,m=m,s=symbol,n=label,k=kind,u=url: chart(m,s,n,k,b,days[m],u)))
-    for venue,code in (("KOSPI","01"),("KOSDAQ","02")):
-        url = "https://finance.naver.com/sise/programDealTrendDay.naver?bizdate="+days["KR"].replace("-","")+"&sosok="+code
-        jobs.append(("프로그램 "+venue,url,"program",lambda b,v=venue,u=url: program(b,days["KR"],v,u)))
     jobs.append(("Kraken xStocks",TOKEN_URL,"spreads",lambda b: token_book(b,datetime.now(timezone.utc))))
     if selected is not None:
         jobs = [job for job in jobs if job[0] in selected]
@@ -253,6 +250,8 @@ def collect(days, fetcher=feeds.fetch, *, selected=None):
         try:
             rows = parse(fetcher(dict(kind="quotes",url=url)))
             status = "확인" if rows else "해당 기준일·유효 관측 없음"
+            if section == "spreads" and 0 < len(rows) < len(TOKEN_SAMPLE):
+                status = "일부 호가 누락"
         except HTTPError as e:
             rows,status = [],f"HTTP {e.code}"
         except (OSError,URLError):
@@ -263,26 +262,27 @@ def collect(days, fetcher=feeds.fetch, *, selected=None):
     with ThreadPoolExecutor(max_workers=5) as pool:
         result = list(pool.map(run,jobs))
     observations = {k:dict(section=s,status=status,rows=rows) for k,s,status,rows in result}
-    missing = [venue for venue in market_prices.KOREA if "프로그램 "+venue in observations
-               and not observations["프로그램 "+venue]["rows"]]
-    if missing:
+    # The former Naver programDealTrendDay endpoint returns 410. Both venues now
+    # share one dated HTML document; validate each venue independently.
+    programs = [v for v in market_prices.KOREA if selected is None or "프로그램 " + v in selected]
+    if programs:
         try:
             raw = fetcher(dict(kind="quotes", url=PROGRAM_DAILY))
-        except (OSError, ValueError) as exc:
-            for venue in missing:
-                observations["프로그램 "+venue]["status"] += " · 대체 원천 " + type(exc).__name__
-        else:
-            for venue in missing:
-                item = observations["프로그램 "+venue]
+        except HTTPError as exc:
+            raw, error = None, f"HTTP {exc.code}"
+        except (OSError, ValueError):
+            raw, error = None, "프로그램 일별 표 수신 실패"
+        for venue in programs:
+            rows = []
+            if raw is None:
+                status = error
+            else:
                 try:
                     rows = daily_program(raw, venue, days["KR"])
-                except (ValueError, KeyError, IndexError, TypeError):
-                    item["status"] += " · 대체 표 형식 미확인"
-                    continue
-                if rows:
-                    item.update(status="확인", rows=rows)
-                else:
-                    item["status"] += " · 대체 표 해당일 없음"
+                    status = "확인" if rows else "프로그램 일별 표 해당일 없음"
+                except (ValueError, KeyError, IndexError, TypeError, ArithmeticError):
+                    status = "프로그램 일별 표 형식 미확인"
+            observations["프로그램 " + venue] = dict(section="program", status=status, rows=rows)
     return observations
 
 

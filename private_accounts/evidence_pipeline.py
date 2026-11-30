@@ -4,10 +4,10 @@ from datetime import date, datetime, time
 from decimal import Decimal, InvalidOperation
 from hashlib import sha256
 from html import escape
+from http.client import IncompleteRead
 import json
 import re
 from urllib.parse import urlsplit
-from urllib.request import Request, urlopen
 from xml.etree import ElementTree
 
 from agents import intelligence as intel
@@ -144,11 +144,7 @@ def collect(package, fetch=None):
     now = datetime.now(intel.KST).isoformat()
     try:
         if fetch is None:
-            with urlopen(
-                Request(RSS, headers={"User-Agent": "whale-tracking research"}),
-                timeout=8,
-            ) as response:
-                raw = response.read(2_000_001)
+            raw = intel.feeds.fetch({"kind": "rss", "url": RSS})
         else:
             raw = fetch(RSS)
         if len(raw) > 2_000_000 or b"<!ENTITY" in raw.upper():
@@ -157,10 +153,27 @@ def collect(package, fetch=None):
         if channel is None:
             raise ValueError("RSS 채널")
         leads = {}
+        receipts = {}
         for item in channel.findall("item"):
             title = (item.findtext("title") or "").strip()
             url = (item.findtext("link") or "").strip()
             u = urlsplit(url)
+            company = (item.findtext("{http://purl.org/dc/elements/1.1/}creator") or "").strip()
+            category = (item.findtext("category") or "").strip()
+            prefix = f"({category}){company} - "
+            if company and title.startswith(prefix):
+                report = title[len(prefix):].strip()
+                if re.match(r"^(?:\[[^\]]+\]\s*)*(?:분기|반기|사업)보고서\s*\(", report):
+                    receipt = re.fullmatch(r"https?://dart\.fss\.or\.kr/(?:api/link\.jsp|dsaf001/main\.do)\?rcpNo=(\d{14})", url)
+                    if not receipt:
+                        raise ValueError("DART 정기공시 원문 주소")
+                    origin = "https://dart.fss.or.kr/dsaf001/main.do?rcpNo=" + receipt[1]
+                    published = item.findtext("{http://purl.org/dc/elements/1.1/}date") or item.findtext("pubDate")
+                    row = intel.feeds.observation(company + " · " + report, "정기공시", published, origin,
+                        "DART 최근 50건 RSS 중 확인된 정기보고서 · 정정 여부와 내용은 원문 확인", [company], ["equities"])
+                    if len(row["as_of"]) == 10 or datetime.fromisoformat(row["as_of"]) > datetime.now(intel.KST):
+                        raise ValueError("DART 공시시각")
+                    receipts[origin] = row
             if (
                 u.hostname == "dart.fss.or.kr"
                 and u.scheme in ("http", "https")
@@ -172,23 +185,22 @@ def collect(package, fetch=None):
             ):
                 url = u._replace(scheme="https").geturl()
                 leads[url] = dict(title=title[:300], url=url, seen=now)
-    except (OSError, ValueError, ElementTree.ParseError):
-        intel.update_json(
-            package, FILE, {}, lambda old: dict(old, attempt=now, status="원천 미수신")
-        )
-        return "원천 미수신"
+    except (OSError, IncompleteRead, ValueError, ElementTree.ParseError):
+        leads = None
 
     def merge(old):
-        return dict(
-            old,
-            attempt=now,
-            success=now,
-            status="수신",
-            leads={**leads, **old.get("leads", {})},
-        )
+        result = dict(old)
+        if now >= (old.get("attempt") or ""):
+            result.update(attempt=now, status=status)
+        if leads is not None:
+            result["success"] = max(now, old.get("success") or "")
+            result["leads"] = {**leads, **old.get("leads", {})}
+            result["rss_regular"] = {**old.get("rss_regular", {}), **receipts}
+        return result
 
+    status = "수신" if leads is not None else "원천 미수신"
     intel.update_json(package, FILE, {}, merge)
-    return "수신"
+    return status
 
 
 def event_returns(db, symbol, peer, disclosed, sessions, horizon=20):

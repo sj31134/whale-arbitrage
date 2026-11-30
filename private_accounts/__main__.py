@@ -25,6 +25,14 @@ def alias(text):
     return text
 
 
+def run_public_jobs(package, jobs):
+    for name, collect in jobs:
+        try:
+            collect(package)
+        except (ValueError, OSError, sqlite3.Error) as exc:
+            print(f"{name} 갱신 보류 ({type(exc).__name__})", file=sys.stderr)
+
+
 def args_for(argv):
     parser = argparse.ArgumentParser(description="개인 계좌 조회·관리 (로컬 전용)")
     commands = parser.add_subparsers(dest="cmd", required=True)
@@ -52,7 +60,9 @@ def args_for(argv):
     for command in (disc, cont, bracket, radar):
         command.add_argument("--kr-day", help="거래소에서 확인한 한국 완료 거래일")
         command.add_argument("--us-day", help="거래소에서 확인한 미국 완료 거래일")
-    commands.add_parser("price-history", help="공개 일봉 및 로컬 계좌 시점평가를 저장")
+    history = commands.add_parser("price-history", help="공개 일봉 및 로컬 계좌 시점평가를 저장")
+    history.add_argument("--retry-failed", action="store_true", help="최근 실패·부분 수집한 공개 일봉만 재시도")
+    history.add_argument("--limit", type=int, default=24, help="실행당 최대 일봉 작업 수 (기본 24)")
     daily = commands.add_parser("daily-review", help="오늘의 손실 기여·수급 검토를 Mac에 저장")
     daily.add_argument("--public-flows", action="store_true", help="표준 입력의 공개 수급 JSON을 함께 기록")
     daily.add_argument("--refresh", action="store_true", help="주식 담당과 공통 시장의 공개 원천을 먼저 갱신")
@@ -307,10 +317,17 @@ def run(argv, directory, source_root=None):
                           "count": len(rows), "candidates": rows[:15]}, ensure_ascii=False, indent=2))
     elif args.cmd == "price-history":
         from . import hold_replay
-        price_history.snapshots(directory,package)
-        price_history.refresh(package)
-        hold_replay.refresh_prices(package)
-        print("로컬 가격 이력 점검 완료")
+        if args.limit < 1:
+            raise ValueError("일봉 작업 수는 1 이상이어야 합니다")
+        if not args.retry_failed:
+            price_history.snapshots(directory,package)
+        result = price_history.refresh(package, limit=args.limit, retry_failed=args.retry_failed)
+        if not args.retry_failed:
+            hold_replay.refresh_prices(package)
+        print(json.dumps(result, ensure_ascii=False))
+        if result["partial"] or result["failed"] or (
+                result["listing_checked"] and result["listing_status"] != "수집 완료"):
+            raise SystemExit(1)
     elif args.cmd == "daily-review":
         if package is None:
             raise ValueError("로컬 프로젝트 경로가 필요합니다.")
@@ -318,27 +335,18 @@ def run(argv, directory, source_root=None):
                  if args.public_flows else None)
         if args.refresh:
             from . import hold_replay
-            evidence.collect(package)
-            market_review.refresh_overnight(package)
-            intelligence.collect(package)
-            if not dashboard_launcher.recent_stock_feed(package):
-                live_valuation.refresh(package)
-            price_history.refresh(package)
-            hold_replay.refresh_prices(package)
-            evidence.study(package)
+            jobs = [("DART RSS", evidence.collect), ("미국장 표본", market_review.refresh_overnight),
+                    ("정보 원천", intelligence.collect), ("공개 변수", public_variables.refresh)]
+            jobs.append(("공개 시세", live_valuation.refresh_due))
+            jobs.extend((("일봉", price_history.refresh), ("보유 복기 시세", hold_replay.refresh_prices),
+                         ("공시 성과", evidence.study)))
+            run_public_jobs(package, jobs)
         price_history.snapshots(directory, package)
         # The public strategy study has a separate ledger. The account review can
         # still be saved if that optional store is temporarily unavailable.
-        try:
-            strategy_registry.refresh(package)
-        except (OSError, sqlite3.Error, ValueError):
-            pass
+        run_public_jobs(package, [("전략 검증", strategy_registry.refresh)])
         if args.refresh:
-            try:
-                discovery.refresh(package)
-                contrarian.refresh(package)
-            except (OSError, sqlite3.Error, ValueError):
-                pass
+            run_public_jobs(package, [("후보 발굴", discovery.refresh), ("역발상", contrarian.refresh)])
         daily_review.save(directory, package, flows)
         print("로컬 일일 검토 저장 완료")
     elif args.cmd == "research-import":
@@ -390,19 +398,12 @@ def run(argv, directory, source_root=None):
             stopped = threading.Event()
             def refresh_while_open():
                 while not stopped.is_set():
-                    try:
-                        evidence.collect(package)
-                        intelligence.collect(package)
-                    except (ValueError, OSError):
-                        print("정보 캐시 저장 권한을 확인하세요.", file=sys.stderr)
+                    run_public_jobs(package, [("DART RSS", evidence.collect), ("정보 원천", intelligence.collect)])
                     try:
                         market_review.retry_pending(directory,package)
                     except (ValueError, OSError, sqlite3.Error):
                         print("공개 이상 움직임의 재점검이 보류됐습니다.", file=sys.stderr)
-                    try:
-                        discovery.refresh(package)
-                    except (ValueError, OSError, sqlite3.Error):
-                        pass
+                    run_public_jobs(package, [("후보 발굴", discovery.refresh)])
                     if stopped.wait(args.refresh_minutes * 60):
                         break
             def refresh_prices():
@@ -448,6 +449,9 @@ def run(argv, directory, source_root=None):
                     stopped.wait(30)
                 if stopped.is_set():
                     return
+                if stable and args.refresh_minutes:
+                    from . import market_schedule
+                    threading.Thread(target=market_schedule.worker, args=(package, stopped), daemon=True).start()
                 for feed in STREAMS:
                     threading.Thread(target=live_valuation.run_stream, args=(package, feed, stopped), daemon=True).start()
                 threading.Thread(target=refresh_prices, daemon=True).start()

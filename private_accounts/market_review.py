@@ -21,7 +21,36 @@ OVERNIGHT_SAMPLES = {
     "NVDA": ("종목", "https://stockanalysis.com/stocks/nvda/history/"),
 }
 OVERNIGHT_FILE = "overnight_screen.json"
-US_EARLY_CLOSE = {"2026-11-27", "2026-12-24", "2027-11-26", "2028-11-24"}
+# NYSE published 2026–28 schedule: https://www.nyse.com/trade/hours-calendars
+US_EARLY_CLOSE = {"2026-11-27", "2026-12-24", "2027-11-26", "2028-07-03", "2028-11-24"}
+# KRX closes on public holidays and its last business day of the year:
+# https://global.krx.co.kr/contents/GLB/06/0602/0602010201/GLB0602010201T1.jsp
+# KASA's published calendars, with Labor/Constitution Day and substitute holidays:
+# https://www.kasa.go.kr/prog/bbsArticle/BBSMSTR_000000000018/view.do?nttId=B000000003234Li6nD2
+# https://www.kasa.go.kr/prog/bbsArticle/BBSMSTR_000000000010/view.do?nttId=B000000001860Pe2zT3
+SCHEDULED_CLOSURES = {
+    "KR": frozenset("""
+        2026-01-01 2026-02-16 2026-02-17 2026-02-18 2026-03-02 2026-05-01 2026-05-05
+        2026-05-25 2026-06-03 2026-07-17 2026-08-17 2026-09-24 2026-09-25 2026-10-05
+        2026-10-09 2026-12-25 2026-12-31
+        2027-01-01 2027-02-08 2027-02-09 2027-03-01 2027-05-03 2027-05-05 2027-05-13
+        2027-07-19 2027-08-16 2027-09-14 2027-09-15 2027-09-16 2027-10-04 2027-10-11
+        2027-12-27 2027-12-31
+    """.split()),
+    "US": frozenset("""
+        2026-01-01 2026-01-19 2026-02-16 2026-04-03 2026-05-25 2026-06-19 2026-07-03
+        2026-09-07 2026-11-26 2026-12-25
+        2027-01-01 2027-01-18 2027-02-15 2027-03-26 2027-05-31 2027-06-18 2027-07-05
+        2027-09-06 2027-11-25 2027-12-24
+        2028-01-17 2028-02-21 2028-04-14 2028-05-29 2028-06-19 2028-07-04 2028-09-04
+        2028-11-23 2028-12-25
+    """.split()),
+}
+
+
+def is_session_day(market, day):
+    """Known scheduled closures; unlisted years retain the weekday approximation."""
+    return day.weekday() < 5 and day.isoformat() not in SCHEDULED_CLOSURES[market]
 
 
 def date_key(value):
@@ -46,7 +75,7 @@ def run_scan(package, days, *, collector=scan.collect, retry_of=None):
         earliest_close = (15,30) if m == "KR" else (16,0)
         if m == "US" and value in US_EARLY_CLOSE:
             earliest_close = (13,0)
-        if (day > local.date() or day.weekday() >= 5 or
+        if (day > local.date() or not is_session_day(m, day) or
             (day == local.date() and (local.hour,local.minute) < earliest_close)):
             raise ValueError("거래소별 완료 거래일을 확인하세요.")
     observed = collector(days)
@@ -57,18 +86,39 @@ def run_scan(package, days, *, collector=scan.collect, retry_of=None):
         states = dict(old.get("feeds", {}))
         for key, sample in observed.items():
             before = states.get(key, {})
-            if before.get("attempt", "") > stamp:
-                continue
-            states[key] = dict(section=sample["section"], status=sample["status"], attempt=stamp,
-                               success=stamp if sample["rows"] else before.get("success"),
-                               rows=sample["rows"] or before.get("rows", []))
+            state = dict(before, section=sample["section"])
+            if stamp >= before.get("attempt", ""):
+                state.update(status=sample["status"], attempt=stamp)
+            if sample["rows"] and stamp >= (before.get("success") or ""):
+                state.update(rows=sample["rows"], success=stamp)
+            state.setdefault("rows", [])
+            state.setdefault("success", None)
+            states[key] = state
         if old.get("at", "") > stamp:
             return dict(old, feeds=states)
         return dict(days=days, at=stamp, feeds=states)
     intel.update_json(package, FILE, {}, merge)
     # Keep past cutoff observations even after the latest dashboard advances.
     filename = "market_session_" + days["KR"] + "_" + days["US"] + ".json"
-    intel.update_json(package, filename, {}, merge)
+    # One venue can advance while the other's completed session stays the same.
+    latest = intel.private_json(package, FILE, {}).get("feeds", {})
+    def merge_session(old):
+        retained = {}
+        for key, item in latest.items():
+            rows = item.get("rows", [])
+            if not rows or not item.get("success") or item.get("attempt", "") > stamp:
+                continue
+            if item["section"] == "program":
+                same_day = all(row["day"] == days["KR"] for row in rows)
+            elif item["section"] == "moves":
+                same_day = all(row.get("day") == days.get(row.get("market")) and row.get("day") for row in rows)
+            else:
+                same_day = False
+            if same_day:
+                retained[key] = item
+        return merge(dict(old, feeds={**retained, **old.get("feeds", {})}))
+    intel.update_json(package, filename, {}, merge_session)
+    return observed
 
 
 def retry_pending(directory, package):
@@ -124,7 +174,7 @@ def import_cases(package, source, checked, rows):
 
 def overnight_close(now):
     day = now.astimezone(intel.KST).date() - timedelta(days=1)
-    while day.weekday() >= 5:
+    while not is_session_day("US", day):
         day -= timedelta(days=1)
     return datetime.combine(day, time(13 if day.isoformat() in US_EARLY_CLOSE else 16), scan.ZONE["US"])
 
@@ -136,7 +186,7 @@ def overnight_watch(package, now, *, completed_day=None):
     else:
         day = date_key(completed_day)
         close = datetime.combine(day, time(13 if completed_day in US_EARLY_CLOSE else 16), scan.ZONE["US"])
-        if day.weekday() >= 5 or close > now:
+        if not is_session_day("US", day) or close > now:
             raise ValueError("미국 완료 거래일과 마감 시각을 확인하세요.")
     target = close.date().isoformat()
     feeds = intel.private_json(package, FILE, {}).get("feeds", {})

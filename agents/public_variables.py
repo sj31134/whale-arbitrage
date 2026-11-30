@@ -2,6 +2,7 @@
 import json
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
+from http.client import IncompleteRead
 from urllib.error import HTTPError
 
 from . import analyst_feeds as feeds, intelligence as intel
@@ -61,18 +62,22 @@ def parse(key, data, now):
 
 
 def refresh(package, fetcher=feeds.fetch):
-    now = datetime.now(timezone.utc)
-    at = now.isoformat()
+    at = datetime.now(timezone.utc).isoformat(timespec="microseconds")
 
     def run(key):
         try:
             data = fetcher({"kind": "quotes", "url": URLS[key]})
-            rows = parse(key, data, datetime.now(timezone.utc))
+            received = datetime.now(timezone.utc)
+            rows = parse(key, data, received)
             status = "수집 완료" if key != "depth" or {r["asset"] for r in rows} == set(SAMPLE) else "일부 누락"
-            return key, dict(attempt=at, success=at, status=status, rows=rows)
+            return key, dict(attempt=at, success=received.isoformat(timespec="microseconds"), status=status, rows=rows)
         except HTTPError as exc:
             status = f"HTTP {exc.code}"
-        except (OSError, ValueError, KeyError, TypeError, ArithmeticError, IndexError):
+        except (OSError, IncompleteRead) as exc:
+            status = feeds.network_status(exc)
+        except feeds.SourceUnavailable as exc:
+            status = str(exc)
+        except (ValueError, KeyError, TypeError, ArithmeticError, IndexError):
             status = "수집 실패"
         return key, dict(attempt=at, status=status)
 
@@ -81,17 +86,22 @@ def refresh(package, fetcher=feeds.fetch):
 
     def merge(cache):
         for key, result in results.items():
-            old = cache.get(key, {})
-            if at < old.get("attempt", ""):
+            old = cache.setdefault(key, {})
+            if at >= old.get("attempt", ""):
+                old.update(attempt=at, status=result["status"])
+            if "rows" not in result:
+                old.setdefault("rows", [])
                 continue
             rows = {r["asset"]: r for r in old.get("rows", [])}
-            for r in result.get("rows", []):
-                if r["observed"] >= rows.get(r["asset"], {}).get("observed", ""):
-                    rows[r["asset"]] = r
-            cache[key] = {**old, **result, "rows": list(rows.values())}
+            for r in result["rows"]:
+                previous = rows.get(r["asset"], {})
+                if (r["observed"], result["success"]) >= (previous.get("observed", ""), previous.get("checked", "")):
+                    rows[r["asset"]] = dict(r, checked=result["success"])
+            old["rows"] = list(rows.values())
+            old["success"] = max(result["success"], old.get("success") or "")
         return cache
     intel.update_json(package, CACHE, {}, merge)
-
+    return {key: result["status"] for key, result in results.items()}
 
 
 def import_capture(package, key, checked_at, data):

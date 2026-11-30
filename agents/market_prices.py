@@ -72,6 +72,19 @@ def stamp(raw):
     return dt.astimezone(timezone.utc).isoformat(timespec="milliseconds")
 
 
+def listing_symbol(feed, row):
+    if feed in AMERICA:
+        value = row["symbolCode"]
+        if not isinstance(value, str):
+            raise ValueError("미국 거래소 종목코드 누락")
+        # Naver class and unit tickers use a space (e.g. BRK B, LEGO U).
+        symbol = re.sub(r"^([A-Z0-9]+) ([A-Z0-9]{1,4})$", r"\1.\2", value.upper().strip())
+        if not re.fullmatch(r"[A-Z0-9./_\-]{1,32}", symbol):
+            raise ValueError("미국 거래소 종목코드 형식")
+        return symbol
+    return row["itemCode"]
+
+
 def parse(feed, data):
     source = json.loads(data, parse_float=Decimal)
     pages = 1
@@ -122,7 +135,7 @@ def parse(feed, data):
                         continue
                     symbol, currency, venue = "USD/KRW", "KRW", "fx"
                 elif feed in AMERICA:
-                    symbol, currency, venue = row["symbolCode"], "USD", feed
+                    symbol, currency, venue = listing_symbol(feed, row), "USD", feed
                 else:
                     symbol, currency, venue = row["itemCode"], "KRW", "KRX"
                     if feed in ETF_SAMPLE and symbol != feed:

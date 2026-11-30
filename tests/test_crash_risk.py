@@ -133,6 +133,46 @@ def test_missing_stale_and_legacy_sources_never_produce_current_limits(tmp_path)
     assert crash_risk.refresh(pkg, directory.resolve(), fetcher=offline, now=NOW)["updated"] == later["updated"]
 
 
+def test_macro_recovery_reuses_only_verified_target_closes(tmp_path):
+    def offline(url):
+        calls.append(url)
+        raise OSError
+
+    calls = []
+    first, full = crash_risk.refresh_macro(tmp_path, fetcher=_fake_macro_yahoo, now=NOW)
+    assert len(full) == 6 and all(r["state"] == "완료 일봉" and r["current_series"] for r in first)
+    reused, series = crash_risk.refresh_macro(tmp_path, fetcher=offline, now=NOW + timedelta(minutes=1))
+    assert not calls and {k: dict(v) for k,v in series.items()} == {k: dict(v) for k,v in full.items()}
+    assert all(r["state"] == "이전 관측" and r["checked"] == first[0]["checked"] for r in reused)
+    forced, _ = crash_risk.refresh_macro(tmp_path, fetcher=offline, now=NOW + timedelta(minutes=2), force=True)
+    assert len(calls) == 7 and all(r["current_series"] and r["fetch_status"] == "연결 실패" for r in forced)
+    calls.clear()
+    later, series = crash_risk.refresh_macro(tmp_path, fetcher=offline, now=NOW + timedelta(days=1))
+    assert len(calls) == 2 and "/chart/BTC-USD?" in calls[0] and calls[1] == crash_risk.BTC_HISTORY
+    assert len(series) == 5
+    btc = next(r for r in later if r["symbol"] == "BTC-USD")
+    assert not btc["current_series"] and btc["fetch_status"] == "연결 실패" and btc["as_of"] < btc["target_day"]
+
+
+def test_btc_fallback_records_actual_provider_and_excludes_open_utc_day(tmp_path):
+    def get(url):
+        if url == crash_risk.BTC_HISTORY:
+            today = NOW.astimezone(timezone.utc).date()
+            header = "<tr><th>Date<br>(UTC)</th><th>Open</th><th>High</th><th>Low</th><th>Close</th></tr>"
+            body = "".join(f"<tr><td>{today-timedelta(days=i)}</td><td>2</td><td>3</td><td>1</td><td>2</td></tr>"
+                           for i in range(91))
+            return f"<h2>BTCUSD Historical Prices</h2><table>{header}{body}</table>".encode()
+        if "/BTC-USD?" in url:
+            raise OSError
+        return _fake_macro_yahoo(url)
+
+    rows, series = crash_risk.refresh_macro(tmp_path, fetcher=get, now=NOW)
+    btc = next(r for r in rows if r["symbol"] == "BTC-USD")
+    assert btc["current_series"] and btc["source"] == crash_risk.BTC_HISTORY
+    assert btc["attempts"][crash_risk.BTC_HISTORY] == "수신" and "연결 실패" in btc["attempts"].values()
+    assert len(series["BTC-USD"]) == 90 and series["BTC-USD"][-1][0] == btc["target_day"]
+
+
 def test_unrounded_limits_and_unclassified_factor_bounds(tmp_path):
     pkg, directory = tmp_path / "project", tmp_path / "vault"
     pkg.mkdir()
@@ -269,7 +309,8 @@ def test_explicit_snapshot_zero_and_holiday_cutoff_are_preserved(tmp_path):
     _bar(pkg, ("NASDAQ", "NVDA", "USD"), "2026-11-25", 20, review)
     _fx(pkg, review)
     days = {"KR": "2026-11-26", "US": "2026-11-25"}
-    assert crash_risk.cash_limits(vault, pkg, now=review)["cash_floor"] == "미확인"
+    automatic = crash_risk.cash_limits(vault, pkg, now=review)
+    assert automatic["market_days"] == days and automatic["cash_floor"] == "미달"
     checked = crash_risk.cash_limits(vault, pkg, now=review, completed_days=days)
     assert checked["cash_floor"] == "미달" and checked["cash_krw"] == 0
     assert checked["market_days"] == days and checked["mode"] == "마감 확정"

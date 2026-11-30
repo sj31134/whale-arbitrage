@@ -369,5 +369,14 @@ python3 -m private_accounts crash_risk --kr-day "$kr_day" --us-day "$us_day"
 
 Mac에서 `scripts/maintenance/market_update.command KR` 또는 `US`로 실행한다. KST 매일 한국 08:00·11:30·16:00, 미국 05:00·21:00에 같은 명령을 예약한다. 미국 시각은 서머타임에도 KST에 고정된다. Windows 배치는 WSL의 Linux 파일시스템에 복사한 저장소 절대경로를 `WHALE_WSL_ROOT`에 지정한 뒤 `scripts\maintenance\market_update.bat US`처럼 실행한다.
 
-현시점의 공개 시세는 SQLite에, 완료 거래일 후보로 확인된 종목·섹터 표본과 한국 프로그램매매는 기존 시장 화면에 저장한다. 휴일 달력 미확인 시 주중 예상 거래일의 자료 부재는 결측으로 남긴다. 프로그램매매의 네이버 표가 비면 지표담 일별 표의 동일 시장·거래일·백만원 열을 확인한다. 각 원천의 성공은 응답 수신 및 형식 검증을 뜻하며 개별 시세의 최신 체결일은 별도다. `private_accounts/.local/market_batch_{KR,US}_YYYY-MM-DD.json`에 매회 상태를 보존한다. 종료 코드 2는 일부 원천 미확보다.
-공통 위험 화면의 매크로 6종도 매회 재확인한다. 회차 기록에 시장별 마지막 저장 체결시각, 매크로별 완료·과거 관측·결측 상태가 들어간다.
+시장별 배치는 거래소 시세, 환율, 토큰 호가, 완료일 종목·섹터 스캔, 위험지표 6종, 분석 원천 19개, 시장 변수 5개, DART 최근공시 RSS와 순환 일봉을 갱신한다. 시세·일봉은 SQLite에, 공시·시장 스캔·분석 원천은 기존 대시보드 저장소에 기록한다. 개인 계좌 대조는 Mac 안에서 수행한다. 한국 프로그램매매는 지표담 t1633 일별 표에서 거래소·거래일·단위·차익 및 비차익 합계를 검증한다.
+
+`private_accounts/.local/market_batch_{KR,US}_YYYY-MM-DD.json`에는 각 회차 시작·종료 시각, 원천별 수신 상태, 마지막 유효 시세 수신·체결시각이 남는다. 장중 실시간 시총 순위는 전 거래일 순위를 재현할 수 없어 해당 완료일에 확보한 원문을 사용한다. 매크로의 저장본은 목표 거래일까지 필요한 일봉 시계열이 검증된 경우에 사용한다. `screen_available`와 `macro_available`는 목표일 자료를 마지막으로 확보한 시각을 표시한다. 종료 코드 2는 이번 실행에서 원천 또는 단계가 미완료됐다는 뜻이다. 항목별 오류와 마지막 성공은 별도로 보존한다.
+
+일봉은 한 회차에 기본 24개 작업을 가져온다. `python3 -m private_accounts price-history --retry-failed --limit 24`는 과거 실패한 공개 일봉만 다시 시도하고 시장별 재시도 기회를 나눠 준다. 출력에는 이번 성공·일부·실패와 남아 있는 작업 수가 표시된다. 거래장이 확인되지 않은 국내 대체 봉은 참고 이력으로 남긴다.
+
+공개 원천 전용 `DART_API_KEY`, `X_BEARER_TOKEN`, `SEC_USER_AGENT`는 수집 프로세스 환경변수 또는 기존 소유자 전용 `private_accounts/.local/credentials.env`에서 읽는다. SEC에는 운영자가 제공한 연락처 식별값을 사용한다. DART의 공식 최근공시 RSS·공식 페이지 확인분과 OpenDART 정기공시 API는 범위와 성공 시각을 각각 보관한다.
+
+고정 대시보드의 주 수집 프로세스도 같은 다섯 KST 시각에 배치를 실행한다. 기본 Finder 실행기로 최신 대시보드를 시작한 뒤 수집 프로세스가 살아 있는 동안 작동한다. 같은 시장의 예약 CLI와 대시보드는 파일 잠금과 회차 기록을 공유한다. 잠자기에서 깨어나면 시장별로 최근 6시간 이내의 마지막 도래 회차 하나를 점검한다. 일시적인 연결 오류는 대시보드가 15분 뒤 한 번 더 시도할 수 있다.
+
+운영 확인은 `private_accounts/.local/market_slots_{KR,US}_YYYY-MM-DD.json`의 KST 예약시각, 실행 주체(`dashboard` 또는 `cli`), UTC 시작·종료, 종료 코드, 외부 데이터 실수신 여부를 본다. `batch_started`로 같은 시장의 상세 회차 원장과 연결한다. 수동으로 재수집하려면 `scripts/maintenance/market_update.command KR --force`를 사용한다. 정각에서 15분을 넘긴 수동 실행은 이전 예약 회차와 별도로 기록한다.

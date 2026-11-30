@@ -139,6 +139,39 @@ def test_periods_and_missing_sessions():
     assert len(hist.aggregate(rows, "month")) == 14
 
 
+def test_recover_failed_bars_keeps_valid_sessions_and_ignores_active_lease(tmp_path):
+    now = datetime(2026, 11, 23, 18, tzinfo=timezone.utc)
+    last = (now - timedelta(days=1)).isoformat()
+    with live.connection(tmp_path, write=True) as db:
+        hist.install(db)
+        for symbol, status in (("PUBLIC", "HTTP 503"), ("OTHER", "조회 중"), ("OK", "수집 완료")):
+            db.execute("INSERT INTO bar_job VALUES (?,?,?,?,?,?,?,?)",
+                       ("NASDAQ", symbol, "USD", "NASDAQ", (now + timedelta(hours=1)).isoformat(),
+                        last, last, status))
+    values = {"open": [10, 11], "high": [1, 12], "low": [9, 10], "close": [10, 11]}
+    def fetch(request):
+        if request["url"] == daily_bars.PAIRS:
+            raise OSError
+        assert request["url"] == daily_bars.endpoint(("NASDAQ", "PUBLIC", "USD", "NASDAQ"))
+        return json.dumps({"chart": {"result": [{
+            "meta": {"symbol": "PUBLIC", "currency": "USD", "dataGranularity": "1d"},
+            "timestamp": [int((now - timedelta(days=n)).timestamp()) for n in (4, 3)],
+            "indicators": {"quote": [values]}}]}})
+
+    partial = hist.refresh(tmp_path, fetch, now=now, retry_failed=True)
+    assert (partial["attempted"], partial["partial"], partial["failed"]) == (1, 1, 0)
+    with live.connection(tmp_path) as db:
+        assert db.execute("SELECT day FROM price_bar").fetchall()[0][0] == "2026-11-20"
+        assert db.execute("SELECT success FROM bar_job WHERE symbol='PUBLIC'").fetchone()[0] == last
+    values["high"][0] = 12
+    recovered = hist.refresh(tmp_path, fetch, now=now + timedelta(minutes=1), retry_failed=True)
+    assert recovered["completed"] == 1 and recovered["partial"] == 0
+    with live.connection(tmp_path) as db:
+        assert db.execute("SELECT count(*) FROM price_bar").fetchone()[0] == 2
+        assert db.execute("SELECT success FROM bar_job WHERE symbol='PUBLIC'").fetchone()[0] == (
+            now + timedelta(minutes=1)).isoformat()
+
+
 def test_local_marks_and_private_identity(tmp_path):
     pkg, directory = tmp_path / "project", tmp_path / "accounts"
     pkg.mkdir()
@@ -203,7 +236,11 @@ def test_token_and_korean_market_day():
     now = datetime(2026, 11, 23, 7, tzinfo=timezone.utc)
     paired = {
         "error": [],
-        "result": {"TXUSD": {"wsname": "Tx/USD", "altname": "TxUSD"}},
+        "result": {
+            "TXUSD": {"wsname": "Tx/USD", "altname": "TxUSD", "aclass_base": "tokenized_asset"},
+            "CRYPTOXUSD": {"wsname": "CRYPTOX/USD", "altname": "CRYPTOXUSD", "aclass_base": "currency"},
+            "TSPVUSD": {"wsname": "TSPV/USD", "altname": "TSPVUSD", "aclass_base": "tokenized_asset"},
+        },
     }
     assert daily_bars.token_listing(json.dumps(paired)) == {"TX": "TxUSD"}
     ts = int(now.timestamp()) - 86400
@@ -220,6 +257,10 @@ def test_token_and_korean_market_day():
         }
     )
     assert daily_bars.read_bars(("KRAKEN_X", "TX", "USD", "TxUSD"), raw, now) == [
+        ("2026-11-22", "1", "2", "1", "2")
+    ]
+    assert daily_bars.read_bars(("KRAKEN_X", "TX", "USD", "TxUSD"),
+                                raw.replace('"TxUSD"', '"Tx/USD"'), now) == [
         ("2026-11-22", "1", "2", "1", "2")
     ]
     raw = b'<protocol><chartdata symbol="123456"><item data="20261120|1|2|1|2|10"/><item data="20261123|2|3|1|3|10"/></chartdata></protocol>'

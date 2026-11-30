@@ -52,6 +52,17 @@ def test_rss_failure_preserves_last_success_and_never_promotes_title(tmp_path):
     assert before["success"] == after["success"] and before["leads"] == after["leads"]
     assert not after.get("observations")
 
+    def interrupted_after_newer_success(_):
+        from http.client import IncompleteRead
+
+        assert pipeline.collect(p, lambda _: xml) == "수신"
+        raise IncompleteRead(b"<rss>")
+
+    assert pipeline.collect(p, interrupted_after_newer_success) == "원천 미수신"
+    latest = pipeline.read(p)
+    assert latest["attempt"] == latest["success"] and latest["status"] == "수신"
+    assert latest["leads"] == before["leads"]
+
 
 def test_report_disallows_using_later_review(tmp_path):
     p = tmp_path.resolve()

@@ -836,3 +836,6 @@ equities,tests/test_evidence_pipeline.py,,tests
 equities,private_accounts/market_batch.py,,research
 equities,scripts/maintenance/market_update.command,,operations
 equities,scripts/maintenance/market_update.bat,,operations
+equities,tests/test_market_batch.py,,tests
+equities,private_accounts/market_schedule.py,,operations
+equities,tests/test_market_schedule.py,,tests

@@ -19,6 +19,7 @@ CREATE TABLE IF NOT EXISTS quote (
  PRIMARY KEY (venue,symbol,currency));
 CREATE TABLE IF NOT EXISTS source (
  feed TEXT PRIMARY KEY, attempt TEXT, success TEXT, status TEXT, next_page INTEGER);
+CREATE TABLE IF NOT EXISTS quote_page_retry (feed TEXT PRIMARY KEY, page INTEGER NOT NULL);
 """
 UPSERT = """
 INSERT INTO quote VALUES (:venue,:symbol,:currency,:name,:english,:price,:at,:session,:delay,:feed,:page,:seen)
@@ -50,19 +51,24 @@ def connection(package, *, write=False, account_history=False):
 
 
 def refresh(package, fetcher=None, *, selected=None):
+    selected = tuple(market_prices.LABELS if selected is None else selected)
     with connection(package, write=True) as db:
         cursors = {r["feed"]: r["next_page"] for r in db.execute("SELECT * FROM source")}
-    attempt = datetime.now(timezone.utc).isoformat(timespec="milliseconds")
-    options = {"selected": selected} if selected is not None else {}
+        retry_pages = dict(db.execute("SELECT feed,page FROM quote_page_retry"))
+    attempt = datetime.now(timezone.utc).isoformat(timespec="microseconds")
+    options = {"selected": selected}
     if fetcher:
         options["fetcher"] = fetcher
     results = market_prices.collect(cursors, **options)
     now = datetime.now(timezone.utc)
-    observed = now.isoformat(timespec="milliseconds")
+    observed = now.isoformat(timespec="microseconds")
+    states = {}
     with connection(package, write=True) as db:
-        for feed in (market_prices.LABELS if selected is None else selected):
+        for feed in selected:
             samples = [r for r in results if r[0] == feed]
-            issues, next_page, usable = [], cursors.get(feed, 1), False
+            issues, next_page, usable = ([] if samples else ["원천 응답 누락"]), cursors.get(feed, 1), False
+            retry_page = None
+            total_pages = next((r[2] for r in samples if r[2]), None)
             for _, page, pages, rows, status in samples:
                 received = len(rows)
                 rows = [dict(r, feed=feed, page=page, seen=observed) for r in rows
@@ -86,12 +92,26 @@ def refresh(package, fetcher=None, *, selected=None):
                         next_page = 2
                 else:
                     issues.append(status if status != "수집 완료" else "기준시각 오류")
+                if (feed == "etf" or page > 1) and (status != "수집 완료" or not rows or len(rows) != received):
+                    # Repeat the same failed page once. A permanently bad row
+                    # must not prevent the rest of the listing from rotating.
+                    if retry_pages.get(feed) != page:
+                        retry_page = next_page = page
+                    elif total_pages:
+                        next_page = page + 1 if page < total_pages else (1 if feed == "etf" or total_pages == 1 else 2)
             status = ("일부 실패 · " if usable else "") + ", ".join(dict.fromkeys(issues)) if issues else "수집 완료"
-            db.execute("""INSERT INTO source VALUES (?,?,?,?,?) ON CONFLICT(feed) DO UPDATE SET
+            states[feed] = status
+            current = db.execute("""INSERT INTO source VALUES (?,?,?,?,?) ON CONFLICT(feed) DO UPDATE SET
                        attempt=excluded.attempt, success=coalesce(excluded.success,source.success),
                        status=excluded.status,next_page=excluded.next_page WHERE excluded.attempt>=source.attempt""",
                        (feed, attempt, observed if usable else None, status, next_page))
-        return {r["feed"]: r["status"] for r in db.execute("SELECT feed,status FROM source")}
+            if current.rowcount:
+                db.execute("DELETE FROM quote_page_retry WHERE feed=?", (feed,))
+                if retry_page is not None:
+                    db.execute("INSERT INTO quote_page_retry VALUES (?,?)", (feed, retry_page))
+            elif usable:
+                db.execute("UPDATE source SET success=? WHERE feed=? AND coalesce(success,'')<?", (observed, feed, observed))
+    return states
 
 
 def refresh_token_prices(package, fetcher=None):
@@ -128,6 +148,19 @@ def run_stream(package, feed, stopped):
                        status=excluded.status WHERE excluded.attempt>=source.attempt""",
                        (source, at, at if valid else None, status))
     market_prices.stream(feed, stopped, save)
+
+
+def refresh_due(package, *, now=None):
+    """Refresh each missing, failed or expired public feed for an on-demand review."""
+    cutoff = (now or datetime.now(timezone.utc)) - timedelta(minutes=4)
+    with connection(package) as db:
+        fresh = set()
+        if db is not None:
+            for row in db.execute("SELECT feed,success,status FROM source WHERE success IS NOT NULL"):
+                if row["status"] == "수집 완료" and datetime.fromisoformat(row["success"]) >= cutoff:
+                    fresh.add(row["feed"])
+    due = [feed for feed in market_prices.LABELS if feed not in fresh]
+    return refresh(package, selected=due) if due else {}
 
 
 class QuoteBook:

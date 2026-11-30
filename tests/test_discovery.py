@@ -170,3 +170,40 @@ def test_discovery_retains_previous_on_price_failure_and_ignores_undated_basic(t
     assert not discovery.candidate_price(dict(at=sunday.isoformat(), price=3, session="OPEN", feed="KOSPI", page=1),
                                          [], "KR", sunday)
     assert not discovery.candidate_price(None, [dict(day="2026-11-26", close=3, source="https://example.com/bar")], "KR", sunday)
+
+
+def test_latest_price_cache_still_recovers_us_volume_and_reuses_same_close(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    now = datetime(2026, 11, 29, 18, tzinfo=intelligence.KST)
+    monkeypatch.setattr(discovery, "KR_UNIVERSE", {})
+    monkeypatch.setattr(discovery, "US_UNIVERSE", {"PLTR": discovery.US_UNIVERSE["PLTR"]})
+    monkeypatch.setattr(live_valuation, "read", lambda _: SimpleNamespace(
+        fx={"price": "1350"}, index={}, match=lambda *args: None))
+    cached = [{**bar, "volume": 0} for bar in discovery._yahoo_bars("PLTR", _fake_fetcher, now)]
+    monkeypatch.setattr(discovery, "_bars_from_db", lambda *args: cached)
+    requested = []
+
+    def no_volume(url):
+        if "/chart/PLTR?" in url:
+            requested.append(url)
+            raise OSError("fixture outage")
+        return _fake_fetcher(url)
+
+    def available(url):
+        requested.append(url)
+        return _fake_fetcher(url)
+
+    first = discovery.refresh(tmp_path, fetcher=no_volume, now=now)
+    assert first["status"] == "partial" and first["candidates"][0]["flow_note"] == "거래량 원천 미확인"
+    assert len(requested) == 1
+    second = discovery.refresh(tmp_path, fetcher=available, now=now + timedelta(minutes=1))
+    assert sum("/chart/PLTR?" in url for url in requested) == 2
+    assert second["status"] == "complete" and "거래량 비율" in second["candidates"][0]["flow_note"]
+    assert second["us_volume_bars"]["PLTR"][-1]["day"] == "2026-11-27"
+    requested.clear()
+    again = discovery.refresh(tmp_path, fetcher=no_volume, now=now + timedelta(minutes=2))
+    assert not requested and again["status"] == "complete"
+    delayed = discovery.refresh(tmp_path, fetcher=no_volume, now=now + timedelta(days=2))
+    assert len(requested) == 1 and delayed["status"] == "unavailable"
+    assert delayed["us_volume_bars"] == second["us_volume_bars"] and delayed["previous_candidates"]

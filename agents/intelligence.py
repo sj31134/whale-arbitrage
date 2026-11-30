@@ -6,7 +6,6 @@ import hashlib
 import json
 import os
 import socket
-import ssl
 import tempfile
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta, timezone
@@ -122,13 +121,8 @@ def collect(package, selected=None, offline=False, fetcher=feeds.fetch, *, domai
             reason = str(e)
         except HTTPError as e:
             reason = f"HTTP {e.code}"
-        except URLError as e:
-            if isinstance(e.reason, socket.gaierror):
-                reason = "원천 도메인 이름 조회 실패(DNS)"
-            elif isinstance(e.reason, ssl.SSLError):
-                reason = "원천 TLS 연결 실패"
-            else:
-                reason = "원천 네트워크 연결 실패"
+        except (URLError, socket.timeout, TimeoutError, ConnectionError) as e:
+            reason = feeds.network_status(e)
         except (OSError, ValueError, KeyError, IndexError, TypeError, AttributeError, ArithmeticError, ParseError, csv.Error):
             reason = "연결 또는 원천 형식 확인"
         return key, dict(attempt=now, status=reason)
@@ -139,9 +133,14 @@ def collect(package, selected=None, offline=False, fetcher=feeds.fetch, *, domai
 
     def merge(cache):
         for key, row in results.items():
-            old = cache.get(key, {})
+            old = cache.setdefault(key, {})
+            # A later failed attempt can finish while an earlier successful
+            # request is still in flight. Keep their stamps independently.
+            if "items" in row and row["attempt"] >= old.get("success_attempt", old.get("collected", "")):
+                old.update(items=row["items"], collected=row["collected"],
+                           via=row["via"], success_attempt=row["attempt"])
             if row["attempt"] >= old.get("attempt", ""):
-                cache[key] = {**old, **row}
+                old.update(attempt=row["attempt"], status=row["status"])
         return cache
 
     if results:
@@ -157,7 +156,20 @@ def import_capture(package, source, checked_at, raw_rows):
         old = captures.get(source, {})
         if old.get("collected", "") > stamp:
             raise ValueError("이미 더 최근에 확인한 공개 목록이 있습니다.")
-        if old.get("collected") == stamp and old["items"] != items:
+        saved = items
+        if source in ("edgar", "dart_recent"):
+            # Each filing URL identifies an individual receipt. A newly verified
+            # sample only covers those receipts, even when the old sample differs.
+            previous = {r["origin"]: dict(r, checked_at=r.get("checked_at", old["collected"]))
+                        for r in old.get("items", [])}
+            incoming = {r["origin"]: dict(r, checked_at=stamp) for r in items}
+            if old.get("collected") == stamp:
+                same_check = {url: r for url, r in previous.items() if r["checked_at"] == stamp}
+                if incoming != same_check:
+                    raise ValueError("같은 확인시각의 원천 내용이 다릅니다.")
+            previous.update(incoming)
+            saved = list(previous.values())
+        elif old.get("collected") == stamp and old["items"] != items:
             raise ValueError("같은 확인시각의 원천 내용이 다릅니다.")
         if source in feeds.FRED_CAPTURES and old.get("items") and items[0]["as_of"] < old["items"][0]["as_of"]:
             raise ValueError("이전 기준일의 FRED 자료입니다.")
@@ -165,7 +177,7 @@ def import_capture(package, source, checked_at, raw_rows):
             previous = {r["title"]: r["as_of"] for r in old.get("items", [])}
             if any(r["as_of"] < previous.get(r["title"], "") for r in items):
                 raise ValueError("기존 체결보다 오래된 원화마켓 시세가 섞여 있습니다.")
-        captures[source] = dict(items=items, collected=stamp)
+        captures[source] = dict(items=saved, collected=stamp)
         return captures
 
     update_json(package, CAPTURE_FILE, {}, save)
@@ -245,6 +257,22 @@ def board(directory, package, *, include_pnl=False, quote_book=None, live=False)
                     dict(r, stale=old, source_id=s["id"],
                          source=s["label"] + (" · " + hit["via"] if hit.get("via") else ""))
                 )
+        if cid == "fundamentals":
+            from private_accounts import evidence_pipeline
+            rss = evidence_pipeline.read(package)
+            if "rss_regular" in rss:
+                label = "DART 최근공시 RSS에서 확인한 정기보고서"
+                checked = [dict(r, source_id="dart_rss", source=label,
+                                stale=outdated(r["as_of"], cat["stale_days"], today))
+                           for r in rss["rss_regular"].values()]
+                # The API has the issuer code. Retain that row when the RSS
+                # has independently seen the same receipt.
+                api_urls = {r["origin"] for r in rows if r["source_id"] == "dart"}
+                rows.extend(r for r in checked if r["origin"] not in api_urls)
+                status = "수집 완료" if rss.get("status") == "수신" else rss.get("status")
+                sources.append(dict(source_id="dart_rss", label=label, status=status,
+                                    count=len(checked), stale=sum(r["stale"] for r in checked),
+                                    attempt=rss.get("attempt"), collected=rss.get("success"), via="공식 RSS"))
         for source, (category, label) in feeds.CAPTURES.items():
             if category != cid or source not in captures:
                 continue
@@ -255,7 +283,7 @@ def board(directory, package, *, include_pnl=False, quote_book=None, live=False)
                                 count=len(imported), stale=sum(r["stale"] for r in imported),
                                 attempt=capture["collected"], collected=capture["collected"], via="공식 화면 확인"))
             # One price per market, one filing per receipt across automatic and inspected sources.
-            comparable = ({"dart", "dart_recent"} if source == "dart_recent" else
+            comparable = ({"dart", "dart_recent", "dart_rss"} if source == "dart_recent" else
                           {"upbit", "upbit_sample"} if source in {"upbit", "upbit_sample"} else {source})
             merged = {}
             for r in [*rows, *imported]:

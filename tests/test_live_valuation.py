@@ -117,6 +117,46 @@ def test_public_crypto_variables_and_streams(tmp_path):
     assert not market_prices.stream_rows("binance_stream", "[]")
 
 
+def test_delayed_public_variable_response_survives_newer_failure(tmp_path, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    import socket
+    from urllib.error import URLError
+
+    package = tmp_path.resolve()
+    key = "funding_BTC"
+    monkeypatch.setattr(public_variables, "URLS", {key: public_variables.URLS[key]})
+    stamp = int((datetime.now(timezone.utc) - timedelta(seconds=3)).timestamp()) * 1000
+    def response(ms):
+        return json.dumps([dict(symbol="BTCUSDT", fundingRate="0.0002", fundingTime=ms)])
+    def dns(_):
+        raise URLError(socket.gaierror("private diagnostics"))
+    block = threading.Event()
+    release = threading.Event()
+    def delayed(_):
+        block.set()
+        assert release.wait(10)
+        return response(stamp)
+
+    with ThreadPoolExecutor(max_workers=1) as worker:
+        pending = worker.submit(public_variables.refresh, package, delayed)
+        try:
+            assert block.wait(10)
+            assert public_variables.refresh(package, dns)[key] == "원천 도메인 이름 조회 실패(DNS)"
+            failure = intelligence.private_json(package, public_variables.CACHE, {})[key]
+        finally:
+            release.set()
+        assert pending.result()[key] == "수집 완료"
+    state = intelligence.private_json(package, public_variables.CACHE, {})[key]
+    assert (state["attempt"], state["status"]) == (failure["attempt"], failure["status"])
+    row, = state["rows"]
+    assert row["checked"] == state["success"] and state["success"] >= failure["attempt"]
+    assert datetime.fromisoformat(row["observed"]).timestamp() == stamp / 1000
+
+    public_variables.refresh(package, lambda _: response(stamp-1000))
+    later = intelligence.private_json(package, public_variables.CACHE, {})[key]
+    assert later["rows"] == state["rows"] and later["success"] >= state["success"]
+
+
 
 def test_independent_capture_and_provider_schema(tmp_path):
     package, _, _ = inputs(tmp_path)

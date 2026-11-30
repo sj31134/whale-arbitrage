@@ -8,7 +8,6 @@ import json
 import math
 import re
 from urllib.parse import urlsplit
-from urllib.request import Request, urlopen
 from zoneinfo import ZoneInfo
 
 from agents import intelligence as intel
@@ -508,9 +507,7 @@ CONTRARIAN_UNIVERSE = (
 
 
 def _default_get(url):
-    req = Request(url, headers={"User-Agent": "whale-tracking/1.0 local contrarian research"})
-    with urlopen(req, timeout=7) as resp:
-        return resp.read(2_000_000)
+    return intel.feeds.fetch({"kind": "quotes", "url": url})
 
 
 def _clamp(val, lo, hi):

@@ -4,7 +4,7 @@ import argparse
 import json
 import sqlite3
 from contextlib import closing
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from agents import analyst_feeds
@@ -20,6 +20,7 @@ def ingest(package, market_db, base, url, rows, now):
     observations = list(daily_bars.binance_daily(rows, now))
     if not observations:
         raise ValueError("완료 거래일 자료 없음")
+    now = now.astimezone(timezone.utc)
     stamp = now.isoformat()
     with live_valuation.connection(package, write=True) as db:
         price_history.install(db)
@@ -29,9 +30,12 @@ def ingest(package, market_db, base, url, rows, now):
             key = ("BINANCE_B", base, "USDT")
             price_history.persist(db, key, url, [bar for bar, _ in observations], stamp)
             db.execute(
-                """INSERT OR IGNORE INTO bar_job(venue,symbol,currency,feed,due,success,status)
-                VALUES(?,?,?,?,?,?,'수집 완료')""",
-                (*key, pair, stamp, stamp),
+                """INSERT INTO bar_job(venue,symbol,currency,feed,due,attempt,success,status)
+                VALUES(?,?,?,?,?,?,?,'수집 완료') ON CONFLICT(venue,symbol,currency) DO UPDATE SET
+                due=excluded.due,attempt=excluded.attempt,success=excluded.success,status=excluded.status
+                WHERE excluded.attempt>=coalesce(bar_job.attempt,'')
+                  AND excluded.success>=coalesce(bar_job.success,'')""",
+                (*key, pair, (now + timedelta(hours=6)).isoformat(), stamp, stamp),
             )
     if base in ("BTC", "ETH"):
         with closing(

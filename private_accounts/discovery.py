@@ -4,6 +4,7 @@ import ast
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal
+from http.client import IncompleteRead
 import ipaddress
 import json
 import math
@@ -61,9 +62,17 @@ GEO_BENEFICIARIES = {"방산·우주", "방산·AI OS", "조선·방산MRO", "AI
 
 
 def _default_get(url):
+    if urlsplit(url).hostname == "query1.finance.yahoo.com":
+        return feeds.fetch({"kind": "quotes", "url": url})
     req = Request(url, headers={"User-Agent": "whale-tracking/1.0 local public discovery"})
-    with urlopen(req, timeout=7) as resp:
-        return resp.read(2_500_000)
+    try:
+        with urlopen(req, timeout=7) as resp:
+            raw = resp.read(2_500_001)
+    except IncompleteRead as exc:
+        raise OSError("공개 응답 수신 중단") from exc
+    if len(raw) > 2_500_000:
+        raise ValueError("공개 응답 크기 초과")
+    return raw
 
 
 def _num(text):
@@ -89,19 +98,19 @@ def _session_hours(market, day):
 
 
 def price_window(market, now, completed_day=None):
-    """Conservative weekday window. The caller may supply an exchange-confirmed holiday cutoff."""
+    """Use scheduled exchange closures and accept an earlier verified cutoff."""
     zone = intel.KST if market == "KR" else ZoneInfo("America/New_York")
     local = now.astimezone(zone)
     day = local.date()
     opening, closing = _session_hours(market, day.isoformat())
-    intraday = day.isoformat() if day.weekday() < 5 and opening <= local.time() < closing else None
+    intraday = day.isoformat() if market_review.is_session_day(market, day) and opening <= local.time() < closing else None
     if local.time() < closing:
         day -= timedelta(days=1)
-    while day.weekday() >= 5:
+    while not market_review.is_session_day(market, day):
         day -= timedelta(days=1)
     if completed_day is not None:
         target = date.fromisoformat(completed_day)
-        if target > day or target.weekday() >= 5:
+        if target > day or not market_review.is_session_day(market, target):
             raise ValueError("시세 기준일은 완료된 거래일까지 지정하세요.")
         day = target
         intraday = None
@@ -133,9 +142,11 @@ def candidate_price(quote, bars, market, now, *, completed_day=None):
 
 
 def _naver_bars(code, get_bytes, now):
+    today = now.astimezone(intel.KST).date()
+    start = today - timedelta(days=185)
     url = (
         f"https://api.finance.naver.com/siseJson.nhn?symbol={code}"
-        "&requestType=1&startTime=20260601&endTime=20291231&timeframe=day"
+        f"&requestType=1&startTime={start:%Y%m%d}&endTime={today:%Y%m%d}&timeframe=day"
     )
     raw = get_bytes(url).decode("utf-8", errors="replace").strip()
     rows = ast.literal_eval(raw)
@@ -172,8 +183,13 @@ def _yahoo_bars(symbol, get_bytes, now):
         q.get("volume", ()),
     ):
         day = datetime.fromtimestamp(ts, zone).date()
-        if (day < today or (day == today and ended)) and c is not None and c > 0 and v and v > 0:
-            out.append(dict(day=day.isoformat(), open=float(o or c), high=float(h or c), low=float(l or c), close=float(c), volume=float(v), source=url))
+        if day > today or (day == today and not ended):
+            continue
+        if not all(isinstance(x, (int, float)) and math.isfinite(x) and x > 0 for x in (o, h, l, c)):
+            continue
+        if l <= min(o, c) <= max(o, c) <= h:
+            volume = float(v) if isinstance(v, (int, float)) and math.isfinite(v) and v > 0 else 0.0
+            out.append(dict(day=day.isoformat(), open=float(o), high=float(h), low=float(l), close=float(c), volume=volume, source=url))
     return out
 
 
@@ -186,6 +202,10 @@ def _bars_from_db(db, venue, symbol, currency):
         for r in rows[-90:]
         if float(r["closing"]) > 0
     ]
+
+
+def _volume_window(bars):
+    return len(bars) >= 21 and all(r["volume"] > 0 for r in bars[-21:])
 
 
 def _day_change_pct(bars, observed, completed):
@@ -382,6 +402,8 @@ def refresh(package, *, fetcher=None, now=None, completed_days=None):
         for r in aw_doc.get("results", [])[:60]:
             tk = str(r.get("ticker", "")).upper()
             if tk:
+                r = dict(r, mentions=int(r.get("mentions") or 0), upvotes=int(r.get("upvotes") or 0),
+                         mentions_24h_ago=int(r.get("mentions_24h_ago") or 0))
                 apewisdom[tk] = r
                 if len(sns_top) < 6:
                     sns_top.append(dict(symbol=tk, name=r.get("name", tk), mentions=int(r.get("mentions") or 0), upvotes=int(r.get("upvotes") or 0)))
@@ -427,10 +449,16 @@ def refresh(package, *, fetcher=None, now=None, completed_days=None):
         db_bars_kr = {code: _bars_from_db(db if has_bars else None, "KRX", code, "KRW") for code in kr_pool}
         db_bars_us = {sym: _bars_from_db(db if has_bars else None, info[1], sym, "USD") for sym, info in us_pool.items()}
 
-    def bars_for(market, symbol, cached):
+    prior_volume_bars = read(package).get("us_volume_bars", {})
+
+    def bars_for(market, symbol, cached, *, need_volume=False):
         cutoff = windows[market][0]
         bars = [r for r in cached if r["day"] <= cutoff]
-        if len(bars) < 25 or bars[-1]["day"] != cutoff:
+        if need_volume:
+            prior = [r for r in prior_volume_bars.get(symbol, []) if r["day"] <= cutoff]
+            if prior and prior[-1]["day"] == cutoff and _volume_window(prior):
+                return prior
+        if len(bars) < 25 or bars[-1]["day"] != cutoff or (need_volume and not _volume_window(bars)):
             try:
                 loader = _naver_bars if market == "KR" else _yahoo_bars
                 fresh = [r for r in loader(symbol, get_bytes, stamp_dt) if r["day"] <= cutoff]
@@ -457,9 +485,12 @@ def refresh(package, *, fetcher=None, now=None, completed_days=None):
         integ = {}
         try:
             integ = json.loads(get_bytes(f"https://m.stock.naver.com/api/stock/{code}/integration").decode("utf-8", errors="replace"))
-        except Exception:
-            pass
-        infos = {x.get("code"): x.get("value") for x in integ.get("totalInfos", []) if isinstance(x, dict)}
+            if not isinstance(integ, dict) or integ.get("itemCode", code) != code:
+                integ = {}
+        except (OSError, ValueError):
+            integ = {}
+        raw_infos = integ.get("totalInfos")
+        infos = {x.get("code"): x.get("value") for x in raw_infos if isinstance(x, dict)} if isinstance(raw_infos, list) else {}
         if not observed or (windows["KR"][1] and observed["price_session"] == "close"):
             try:
                 url = f"https://m.stock.naver.com/api/stock/{code}/basic"
@@ -475,7 +506,8 @@ def refresh(package, *, fetcher=None, now=None, completed_days=None):
         cur_price = observed["price"]
 
         # Axis 1: Supply/Demand (0..25)
-        trends = integ.get("dealTrendInfos", [])[:5]
+        raw_trends = integ.get("dealTrendInfos")
+        trends = [r for r in raw_trends[:5] if isinstance(r, dict)] if isinstance(raw_trends, list) else []
         f_days = sum((_num(t.get("foreignerPureBuyQuant")) or 0) > 0 for t in trends)
         i_days = sum((_num(t.get("organPureBuyQuant")) or 0) > 0 for t in trends)
         f_net = sum(_num(t.get("foreignerPureBuyQuant")) or 0 for t in trends)
@@ -501,7 +533,7 @@ def refresh(package, *, fetcher=None, now=None, completed_days=None):
         tech = _compute_tech(bars, cur_price, kr_bench_ret20 or 0.0)
 
         # Axis 3: Catalyst / Intrinsic Value / Filings (0..20)
-        cons = integ.get("consensusInfo") or {}
+        cons = integ.get("consensusInfo") if isinstance(integ.get("consensusInfo"), dict) else {}
         target_px = _num(cons.get("priceTargetMean"))
         upside_pct = ((target_px / cur_price - 1) * 100) if (target_px and cur_price) else None
         val_pts = 11.0 if code in KR_UNIVERSE else 7.0
@@ -596,14 +628,15 @@ def refresh(package, *, fetcher=None, now=None, completed_days=None):
     def score_us(item):
         sym, (name, venue, theme, moat, invalidate) = item
         q = qb.match("kis", sym, "USD", (f"stock:US:{sym}",))
-        bars = bars_for("US", sym, db_bars_us.get(sym, []))
+        bars = bars_for("US", sym, db_bars_us.get(sym, []), need_volume=True)
+        if bars and bars[-1]["day"] == windows["US"][0] and _volume_window(bars):
+            volume_bars[sym] = bars[-90:]
         observed = candidate_price(q, bars, "US", stamp_dt, completed_day=cutoffs.get("US"))
         if not observed:
             return None
         cur_price = observed["price"]
 
         # Axis 1: US Volume & Up/Down Institutional Accumulation (0..25)
-        vols = [b.get("volume", 0.0) for b in bars[-21:]]
         up_vol = sum(b.get("volume", 0.0) for a, b in zip(bars[-21:-1], bars[-20:]) if b["close"] >= a["close"])
         dn_vol = sum(b.get("volume", 0.0) for a, b in zip(bars[-21:-1], bars[-20:]) if b["close"] < a["close"])
         ud_ratio = (up_vol / dn_vol) if dn_vol > 0 else 1.15
@@ -614,7 +647,7 @@ def refresh(package, *, fetcher=None, now=None, completed_days=None):
         flow_note = f"20일 상승일/하락일 거래량 비율 {ud_ratio:.2f}배 ({'기관형 매집 우위' if ud_ratio >= 1.05 else '차익 매물 소화 중'})"
 
         # Axis 2: Technicals (0..25)
-        if not any(vols):
+        if not _volume_window(bars):
             flow_note = "거래량 원천 미확인"
         tech = _compute_tech(bars, cur_price, us_bench_ret20 or 0.0)
 
@@ -673,7 +706,7 @@ def refresh(package, *, fetcher=None, now=None, completed_days=None):
             currency="USD",
             theme=theme,
             **observed,
-            inputs_partial=bool(missing_inputs) or not bars or bars[-1]["day"] != windows["US"][0] or not any(vols),
+            inputs_partial=bool(missing_inputs) or not bars or bars[-1]["day"] != windows["US"][0] or not _volume_window(bars),
             change_pct=_day_change_pct(bars, observed, windows["US"][0]),
             target_price=target_px,
             upside_pct=upside_pct,
@@ -694,6 +727,7 @@ def refresh(package, *, fetcher=None, now=None, completed_days=None):
             ],
         )
 
+    volume_bars = {}
     with ThreadPoolExecutor(max_workers=6) as pool:
         kr_items = [r for r in pool.map(score_kr, kr_pool.items()) if r is not None]
         us_items = [r for r in pool.map(score_us, us_pool.items()) if r is not None]
@@ -737,11 +771,17 @@ def refresh(package, *, fetcher=None, now=None, completed_days=None):
             hist.setdefault(day, {})[key] = dict(total=item["total"], streak=streak, name=item["name"], theme=item["theme"])
         for stale_d in sorted(hist)[:-30]:
             del hist[stale_d]
+        # Keep the latest OHLCV sample for each current public candidate on a failed retry or historical replay.
+        saved_bars = {symbol: rows for symbol, rows in old.get("us_volume_bars", {}).items() if symbol in us_pool}
+        for symbol, rows in volume_bars.items():
+            if symbol not in saved_bars or rows[-1]["day"] >= saved_bars[symbol][-1]["day"]:
+                saved_bars[symbol] = rows
         return dict(
             updated=stamp if candidates else old.get("updated"),
             attempt=stamp, status=status, missing_inputs=missing_inputs,
             day=max((r["price_as_of"][:10] for r in candidates), default=None),
             previous_candidates=list(previous.values()),
+            us_volume_bars=saved_bars,
             context=dict(
                 fx_rate=ctx["fx_rate"],
                 un_headline=ctx["un_headline"],
