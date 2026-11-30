@@ -10,7 +10,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from agents import intelligence
 from . import dashboard_launcher, local_sources, market_schedule, store
@@ -56,6 +56,42 @@ def inspect(domain, service=_service):
     return fields
 
 
+def _confirmed_tick(package, info, since=None):
+    if not info:
+        return False
+    receipt = intelligence.private_json(package, RECEIPT, {})
+    if receipt.get("owner") != "launchd" or receipt.get("ppid") != 1 or not receipt.get("pid"):
+        return False
+    try:
+        started = datetime.fromisoformat(receipt["started_utc"])
+        now = datetime.now(timezone.utc)
+        if started > now:
+            return False
+        return started >= (since or now - timedelta(minutes=3)) or str(receipt["pid"]) == info.get("pid")
+    except (KeyError, TypeError, ValueError):
+        return False
+
+
+def _disabled(domain, service):
+    response = service(["print-disabled", domain])
+    if response.returncode:
+        raise RuntimeError(f"launchctl print-disabled 종료 {response.returncode} · 로그인 허용 상태 확인 실패")
+    return bool(re.search(r'^\s*"' + re.escape(LABEL) + r'"\s*=>\s*(?:disabled|true)\b',
+                          response.stdout, re.IGNORECASE | re.MULTILINE))
+
+
+def verify_registration(package, domain, since, *, service=_service, timeout=75):
+    deadline = time.monotonic() + timeout
+    while True:
+        info = inspect(domain, service)
+        if _confirmed_tick(package, info, since):
+            return
+        if not info or time.monotonic() >= deadline:
+            raise RuntimeError("launchd에서 프로젝트를 실행한 기록을 확인하지 못했습니다. "
+                               "Mac의 백그라운드 실행 허용과 프로젝트 폴더 접근 상태를 확인하세요.")
+        time.sleep(1)
+
+
 def _write_plist(path, config):
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     if path.is_symlink():
@@ -82,6 +118,8 @@ def _write_plist(path, config):
 def install(package, directory, *, python, domain, service=_service):
     config = configuration(package, python)
     path = directory / FILE
+    if _disabled(domain, service):
+        raise RuntimeError("Mac 사용자 설정에서 시장 수집 LaunchAgent가 비활성화되어 있습니다.")
     existing = inspect(domain, service)
     if existing:
         loaded = Path(existing.get("path", ""))
@@ -157,7 +195,7 @@ def supervise(package, domain):
             except (OSError, RuntimeError, subprocess.TimeoutExpired) as exc:
                 state["registration_check"] = type(exc).__name__
                 registered = {}
-            if registered:
+            if _confirmed_tick(package, registered):
                 heartbeat("launchd 인계")
                 return 0
             heartbeat("회차 점검")
@@ -172,7 +210,7 @@ def supervise(package, domain):
 
 
 def start(package, domain):
-    if inspect(domain) or worker_running(package):
+    if worker_running(package) or _confirmed_tick(package, inspect(domain)):
         return
     process = subprocess.Popen([sys.executable, "-m", "private_accounts.market_launchd", "supervise"],
                                start_new_session=True, cwd=package.parent, stdin=subprocess.DEVNULL,
@@ -182,7 +220,7 @@ def start(package, domain):
         if worker_running(package) and intelligence.private_json(package, WORKER, {}).get("pid") == process.pid:
             return
         if process.poll() is not None:
-            if worker_running(package) or inspect(domain):
+            if worker_running(package) or _confirmed_tick(package, inspect(domain)):
                 return
             break
         time.sleep(0.1)
@@ -195,7 +233,11 @@ def status(package, domain, *, service=_service):
     persisted = plistlib.loads(installed.read_bytes()) if installed.is_file() and not installed.is_symlink() else {}
     program = persisted.get("ProgramArguments") or []
     login = bool(program) and persisted == configuration(package, program[0]) and os.access(program[0], os.X_OK)
-    print(f"launchd 등록 {'확인' if info else '없음'} · 다음 로그인 자동 시작 {'설정됨' if login else '미설정'}")
+    if login:
+        login = not _disabled(domain, service)
+    confirmed = _confirmed_tick(package, info)
+    print(f"launchd 등록 {'확인' if info else '없음'} · 다음 로그인 자동 시작 {'설정됨' if login else '미설정'}"
+          f" · launchd 실제 호출 {'확인' if confirmed else '미확인'}")
     if info:
         print(f"서비스 {info.get('state', '미확인')} · 실행 횟수 {info.get('runs', '0')}"
               f" · 최근 종료 {info.get('last exit code', '미확인')}")
@@ -238,7 +280,9 @@ def main():
             local_sources.secure_directory(directory)
         else:
             directory = Path.home() / "Library/LaunchAgents"
+        since = datetime.now(timezone.utc)
         install(package, directory, python=sys.executable, domain=domain)
+        verify_registration(package, domain, since)
     return status(package, domain)
 
 

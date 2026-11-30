@@ -517,6 +517,15 @@ def test_stable_dashboard_survives_restart_and_reuses_listener(local, tmp_path, 
             assert launcher.running(key)
             with pytest.raises(ValueError):
                 launcher.running(b"other")
+            feed = Mock(return_value=True)
+            with monkeypatch.context() as patch:
+                patch.setattr(launcher, "public_connection", feed)
+                with pytest.raises(ValueError):
+                    launcher.running(b"other", check_feed=True)
+                feed.assert_not_called()
+                assert launcher.running(key, check_feed=True)
+                feed.return_value = False
+                assert not launcher.running(key, check_feed=True)
             links.append(launcher.entry(key))
             assert links[-1] == url + "/desk/manager"
             with client.open(links[-1], timeout=5) as response:
@@ -531,6 +540,62 @@ def test_stable_dashboard_survives_restart_and_reuses_listener(local, tmp_path, 
             http.server_close()
             worker.join()
     assert links[0] == links[1] and not launcher.running(key)
+
+
+@pytest.mark.parametrize(
+    "launcher_network,display_build,old_display_network,child_state,stopped",
+    [(False, "new", True, None, []),
+     (True, "new", True, None, ["peer"]),
+     (True, "new", False, "ready", ["display", "peer"]),
+     (True, "old", False, "failed", ["display"]),
+     (True, "old", False, "offline", ["display"])],
+)
+def test_launcher_hands_off_only_after_display_receives_public_feed(
+        tmp_path, monkeypatch, launcher_network, display_build, old_display_network, child_state, stopped):
+    from agents import intelligence
+    from private_accounts import dashboard_launcher as launcher
+    package = tmp_path.resolve()
+    display, peer = launcher.DISPLAY_PORT, launcher.PORT + 1
+    intelligence.update_json(package, "dashboard_endpoint.json", {}, lambda _: {"port": display, "collector_port": peer})
+    versions = {display: display_build, peer: "old"}
+    connectivity = {display: old_display_network}
+    stopped_ports = []
+    events = []
+
+    def running(key, *, port, build=None, check_feed=False):
+        ready = port in versions and (build is None or versions[port] == build)
+        if check_feed:
+            events.append(("feed", port, ready and connectivity[port]))
+            return ready and connectivity[port]
+        return ready
+
+    def stop(package, key, port):
+        if port == peer:
+            assert events[-1] == ("feed", display, True)
+        stopped_ports.append("peer" if port == peer else "display")
+        del versions[port]
+
+    def spawn(*args, **kwargs):
+        assert child_state and peer in versions
+        if child_state != "failed":
+            versions[display] = "new"
+            connectivity[display] = child_state == "ready"
+        return SimpleNamespace(poll=lambda: 1 if child_state == "failed" else None)
+
+    monkeypatch.setattr(launcher, "build_id", lambda _: "new")
+    monkeypatch.setattr(launcher, "public_connection", lambda: launcher_network)
+    monkeypatch.setattr(launcher, "can_restore_market_connection", lambda _: False)
+    monkeypatch.setattr(launcher, "running", running)
+    monkeypatch.setattr(launcher, "stop_previous", stop)
+    monkeypatch.setattr(launcher.subprocess, "Popen", spawn)
+    if child_state in ("failed", "offline"):
+        with pytest.raises(ValueError):
+            launcher.ensure_running(package, reconnect=True)
+    else:
+        assert launcher.ensure_running(package, reconnect=True) == launcher.identity(package)
+    assert launcher.preferred_port(package) == display
+    assert launcher.collector_peer(package) == (None if "peer" in stopped else peer)
+    assert stopped_ports == stopped
 
 
 def test_public_launcher_only_opens_the_local_window(local, tmp_path, monkeypatch, listener):

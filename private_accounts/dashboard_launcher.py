@@ -63,17 +63,22 @@ def build_id(package):
     return digest.hexdigest()
 
 
-def running(key, *, build=None, port=None, request_stop=False):
+def running(key, *, build=None, port=None, request_stop=False, check_feed=False):
     nonce = secrets.token_hex(16)
-    conn = http.client.HTTPConnection("127.0.0.1", PORT if port is None else port, timeout=0.8)
+    conn = http.client.HTTPConnection("127.0.0.1", PORT if port is None else port,
+                                      timeout=22 if check_feed else 0.8)
     try:
         headers = {"X-Dashboard-Update": proof(key, "update:" + nonce)} if request_stop else {}
+        if check_feed:
+            headers["X-Dashboard-Check-Feed"] = proof(key, "check-feed:" + nonce)
         conn.request("HEAD", PROBE + nonce, headers=headers)
         response = conn.getresponse()
         signature = response.getheader("X-Dashboard-Proof", "").encode("utf-8")
         if response.status == 204 and hmac.compare_digest(signature, proof(key, "ready:" + nonce).encode()):
             if request_stop:
                 return response.getheader("X-Dashboard-Update") == "accepted"
+            if check_feed and response.getheader("X-Dashboard-Feed") != "received":
+                return False
             return build is None or response.getheader("X-Dashboard-Build") == build
         raise ValueError("고정 포트를 다른 서비스가 사용 중입니다. 개인 대시보드를 열지 않았습니다.")
     except ConnectionRefusedError:
@@ -180,8 +185,22 @@ def ensure_running(package, refresh_minutes=30, *, reconnect=False):
     try:
         fcntl.flock(lock, fcntl.LOCK_EX)
         port = preferred_port(package)
+        peer = collector_peer(package) if reconnect and port == DISPLAY_PORT else None
+        handoff = bool(peer and running(key, port=peer) and not running(key, port=peer, build=expected)
+                       and public_connection())
+
+        def finish_handoff():
+            # The display polls this peer until it exits, then starts its own collectors.
+            stop_previous(package, key, peer)
+            intelligence.update_json(package, "dashboard_endpoint.json", {}, lambda old: {
+                field: value for field, value in old.items() if field != "collector_port"})
+
         if running(key, build=expected, port=port):
-            if not reconnect or not can_restore_market_connection(package):
+            if handoff:
+                if running(key, build=expected, port=port, check_feed=True):
+                    finish_handoff()
+                    return key
+            elif not reconnect or not can_restore_market_connection(package):
                 return key
         # Keep a working native collector alive when the renderer is launched from a network-limited session.
         if port != DISPLAY_PORT and running(key, port=port) and recent_stock_feed(package) and not public_connection():
@@ -222,6 +241,10 @@ def ensure_running(package, refresh_minutes=30, *, reconnect=False):
             time.sleep(0.12)
         if not running(key, build=expected, port=port):
             raise ValueError("새 대시보드 버전을 확인하지 못했습니다.")
+        if handoff:
+            if not running(key, build=expected, port=port, check_feed=True):
+                raise ValueError("새 대시보드의 공개 시세 수신을 확인하지 못해 기존 수집기를 유지했습니다.")
+            finish_handoff()
         return key
     except Exception:
         if previous is not None:

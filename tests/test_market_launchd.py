@@ -14,8 +14,12 @@ class Service:
     def __init__(self):
         self.loaded = None
         self.bootstraps = 0
+        self.disabled = False
 
     def __call__(self, args):
+        if args[0] == "print-disabled":
+            value = f'    "{job.LABEL}" => disabled\n' if self.disabled else ""
+            return CompletedProcess(args, 0, value, "")
         if args[0] == "bootstrap":
             self.bootstraps += 1
             self.loaded = Path(args[-1])
@@ -50,6 +54,33 @@ def test_different_existing_job_is_never_replaced(tmp_path):
     with pytest.raises(ValueError, match="다른 구성"):
         job.install(tmp_path, tmp_path / "install", python="/usr/bin/python3", domain="gui/501", service=service)
     assert service.bootstraps == 0
+
+
+def test_login_disabled_override_aborts_before_install(tmp_path):
+    service = Service()
+    service.disabled = True
+    with pytest.raises(RuntimeError, match="비활성화"):
+        job.install(tmp_path, tmp_path / "install", python="/usr/bin/python3", domain="gui/501", service=service)
+    assert service.bootstraps == 0
+    assert not (tmp_path / "install" / job.FILE).exists()
+
+
+def test_registration_requires_actual_current_launchd_tick(tmp_path):
+    service = Service()
+    service.loaded = tmp_path / job.FILE
+    installed = datetime.now(timezone.utc)
+    yesterday = installed - timedelta(days=1)
+    receipt = {"owner": "launchd", "pid": 512, "ppid": 1, "started_utc": yesterday.isoformat()}
+    intelligence.update_json(tmp_path, job.RECEIPT, {}, lambda _: receipt)
+    with pytest.raises(RuntimeError, match="실행한 기록"):
+        job.verify_registration(tmp_path, "gui/501", installed, service=service, timeout=0)
+    assert job._confirmed_tick(tmp_path, {"pid": "512"}, installed)
+    receipt.update(started_utc=installed.isoformat(), ppid=123)
+    intelligence.update_json(tmp_path, job.RECEIPT, {}, lambda _: receipt)
+    assert not job._confirmed_tick(tmp_path, {"pid": "512"}, installed)
+    receipt.update(ppid=1)
+    intelligence.update_json(tmp_path, job.RECEIPT, {}, lambda _: receipt)
+    job.verify_registration(tmp_path, "gui/501", installed, service=service, timeout=0)
 
 
 def test_launchd_tick_records_failure_and_runs_other_market(tmp_path, monkeypatch):

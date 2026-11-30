@@ -142,9 +142,14 @@ def server(directory, port=8765, package=None, *, identity_key=None):
                 return
             update = hmac.compare_digest(self.headers.get("X-Dashboard-Update", "").encode(),
                                          dashboard_launcher.proof(identity_key, "update:" + nonce).encode())
+            check_feed = hmac.compare_digest(self.headers.get("X-Dashboard-Check-Feed", "").encode(),
+                                             dashboard_launcher.proof(identity_key, "check-feed:" + nonce).encode())
+            received = check_feed and not update and dashboard_launcher.public_connection()
             self.send_response(204)
             if update:
                 self.send_header("X-Dashboard-Update", "accepted")
+            if received:
+                self.send_header("X-Dashboard-Feed", "received")
             self.send_header("X-Dashboard-Build", build)
             self.send_header("X-Dashboard-Proof", dashboard_launcher.proof(identity_key, "ready:" + nonce))
             self.send_header("Cache-Control", "no-store")
