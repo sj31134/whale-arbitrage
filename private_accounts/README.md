@@ -91,13 +91,16 @@ Finder 실행 파일은 같은 프로젝트의 이전 서버를 식별해 교체
 기본값은 꺼짐이다. 서버는 언제나 `127.0.0.1`에서만 듣는다. 같은 Mac에서 도는 Tailscale Serve가 내 사설망(tailnet) 안의 기기에서 온 요청만 넘겨주고, 대시보드는 그 요청의 로그인 이름이 설정 파일에 있을 때만 받는다. 토큰 주소는 그대로 필요하다. 인터넷에 공개되지 않으며 `tailscale funnel`(공개)은 쓰지 않는다.
 
 1. Mac과 볼 기기에 Tailscale을 설치하고 같은 계정으로 로그인한다.
-2. Mac에서 `tailscale serve --bg 8765`를 실행한다. 출력된 `https://<기기>.<tailnet>.ts.net`이 접속 주소다. (App Store판은 `/Applications/Tailscale.app/Contents/MacOS/Tailscale serve --bg 8765`)
+
+   `<포트>`는 대시보드가 듣는 포트다(보통 18765~18767). `python3 -m private_accounts remote-access`가 지금 포트와 연결 명령을 알려 준다. 포트가 바뀌면 연결 명령을 다시 실행한다.
+
+2. Mac에서 `tailscale serve --bg <포트>`를 실행한다. 출력된 `https://<기기>.<tailnet>.ts.net`이 접속 주소다. (App Store판은 `/Applications/Tailscale.app/Contents/MacOS/Tailscale serve --bg <포트>`)
 3. `private_accounts/.local/remote_access.json`을 만들고 권한을 600으로 둔다.
 
    ```json
    {"host": "<기기>.<tailnet>.ts.net", "identities": ["<내 Tailscale 로그인>"]}
    ```
-4. 대시보드를 다시 연다. 다른 기기에서는 Mac 북마크 주소의 `http://127.0.0.1:8765`만 `https://<기기>.<tailnet>.ts.net`으로 바꿔 연다. 토큰이 든 주소는 직접 옮기고 채팅·메모 공유·Git에 적지 않는다.
+4. 대시보드를 다시 연다. 다른 기기에서는 Mac 북마크 주소의 `http://127.0.0.1:<포트>`만 `https://<기기>.<tailnet>.ts.net`으로 바꿔 연다. 토큰이 든 주소는 직접 옮기고 채팅·메모 공유·Git에 적지 않는다.
 5. 끄려면 `tailscale serve reset`을 실행하고 설정 파일을 지운다.
 
 설정이 읽혔는지는 `python3 -m private_accounts remote-access`로 확인한다. 설정 파일의 권한이 600이 아니거나 형식이 틀리면 대시보드는 그대로 뜨고 원격 접속만 꺼진다. GitHub로 가입한 Tailscale 계정의 로그인 이름은 `이름@github` 꼴이며 `.com`을 붙이지 않는다.
@@ -118,14 +121,14 @@ Tailscale을 설치할 수 없는 기기에서도 열어야 할 때만 쓴다. �
 
 1. Cloudflare 계정에 도메인을 연결하고 Zero Trust 팀 이름을 정한다.
 2. **Access 애플리케이션을 먼저 만든다.** 쓸 호스트 이름에 Self-hosted 애플리케이션을 만들고, 정책은 내 이메일 한 개만 허용한다. Bypass·Everyone 정책은 두지 않는다. 애플리케이션의 AUD 태그를 복사한다.
-3. Mac에 `cloudflared`를 설치하고 터널을 만들어 그 호스트 이름을 `http://127.0.0.1:8765`로 연결한다. Host 헤더를 바꾸는 옵션(`httpHostHeader`)은 설정하지 않는다.
+3. Mac에 `cloudflared`를 설치하고 터널을 만들어 그 호스트 이름을 `http://127.0.0.1:<포트>`로 연결한다. Host 헤더를 바꾸는 옵션(`httpHostHeader`)은 설정하지 않는다.
 4. `private_accounts/.local/remote_access.json`을 만들고 권한을 600으로 둔다.
 
    ```json
    {"mode": "cloudflare_access", "host": "<공개 호스트 이름>", "team": "<팀 이름>.cloudflareaccess.com",
     "audience": "<AUD 태그>", "identities": ["<내 로그인 이메일>"]}
    ```
-5. 대시보드를 다시 연다. 다른 기기에서는 Mac 북마크 주소의 `http://127.0.0.1:8765`만 `https://<공개 호스트 이름>`으로 바꿔 연다.
+5. 대시보드를 다시 연다. 다른 기기에서는 Mac 북마크 주소의 `http://127.0.0.1:<포트>`만 `https://<공개 호스트 이름>`으로 바꿔 연다.
 6. 끄려면 터널을 멈추고 설정 파일을 지운다.
 
 - 설정 파일은 한 번에 한 방식만 담는다. 항목이 빠지거나 모르는 항목이 있으면 원격 접속 전체가 꺼진다.

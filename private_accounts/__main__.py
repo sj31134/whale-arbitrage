@@ -139,6 +139,12 @@ def run(argv, directory, source_root=None):
     elif args.cmd == "remote-access":
         from . import view as _view
         print("다른 기기 접속", _view.remote_settings(package)[1])
+        try:
+            from . import dashboard_launcher as _launcher
+            port = _launcher.preferred_port(package)
+            print(f"대시보드 포트 {port} · Tailscale 연결 명령: tailscale serve --bg {port}")
+        except Exception:
+            print("대시보드 포트를 확인하지 못했습니다. Mac 북마크 주소의 127.0.0.1 뒤 숫자를 쓰세요.")
         print("설정을 바꾼 뒤에는 대시보드를 다시 열어야 반영됩니다.")
     elif args.cmd == "alerts":
         # 함수 안에서 모듈 수준 이름을 가리지 않도록 별칭으로 가져온다.

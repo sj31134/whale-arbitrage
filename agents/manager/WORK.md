@@ -490,3 +490,7 @@ Codex 세션은 10:08 KST 브리핑 완료 뒤 중단됐고 21:02 KST에 Claude 
 ### 2026-12-01 · 원격 접속 설정 파일 오류 처리 (Claude)
 
 설정 파일의 권한이 600이 아니거나 JSON이 깨져 있으면 `view.server()`가 예외로 멈춰 대시보드 자체가 뜨지 않던 문제를 고쳤다. 이제 원격 접속만 꺼지고 대시보드는 뜬다. `python3 -m private_accounts remote-access`가 켜짐·꺼짐과 이유를 한 줄로 알려 준다(`view.remote_settings()`). 시험 1개 추가, 전체 331개 중 329개 통과.
+
+### 2026-12-01 · 원격 접속 안내의 포트 정정 (Claude)
+
+원격 접속 안내에 포트를 8765로 적었으나 실행기가 쓰는 포트는 18765~18767이다(`dashboard_launcher.PORT`, 현재 값은 `.local/dashboard_endpoint.json`의 `port`). 사용자가 8765로 연결해 접속이 되지 않았다. README의 숫자를 `<포트>`로 바꾸고 `remote-access` 명령이 지금 포트와 연결 명령을 출력하게 했다.
