@@ -12,11 +12,12 @@ from zoneinfo import ZoneInfo
 
 from agents import intelligence as intel
 from agents.equities import daily_bars
-from . import contrarian_value, discovery, live_valuation, price_history, reports
+from . import contrarian_value, discovery, live_valuation, market_review, price_history, reports
 
 VALUATION_MODEL = contrarian_value.MODEL
 
 FILE = "contrarian_radar.json"
+WEEKLY_FILE = "contrarian_weekly.json"
 PLAYBOOK_FILE = "contrarian_playbooks.json"
 
 EX_TENBAGGER_CEILING = 3.6
@@ -411,7 +412,7 @@ CONTRARIAN_UNIVERSE = (
      "TSMC·삼성·하이닉스 선단 공정 필수 초고순도 과산화수소·프리커서 과점 + 이차전지 기저 바닥 통과 (Piotroski 3/3)",
      "비주력 이차전지 소재 우려에 가려 52주 고점 대비 -43% 하락 (5년 저점 대비 2.1배)",
      "선단 파운드리향 핵심 소재 공급 점유율 축소 공시"),
-    ("145020", "KR", "KRX", "KRW", "휴젤", "calm_compounder", "net_cash", 31, 2, 6,
+    ("145020", "KR", "KOSDAQ", "KRW", "휴젤", "calm_compounder", "net_cash", 31, 2, 6,
      "미국 FDA 허가 이후 현지 파트너(CSO) 개편·기존 재고 정산(3Q26 영업익 181억 -61.8% 일시 감속) 마무리 및 향후 2~3분기 북미 재주문 반등 확인",
      "3M 1차 점검: 월별 톡신 북미향 통관 회복 및 4Q 영업익 정상화 확인(미확인 시 조기 철수) / 6M 본 Time-Stop: 연속 정체 시 교체",
      "국내 유일 미국·유럽·중국 3대 톡신 허가 완료 + 무차입 순현금 구조이나 3Q26 미국 파트너 개편 일시 감속 통과 중 (Piotroski 2/3 · 4Q 반전 필수)",
@@ -547,11 +548,25 @@ def validate_contrarian_invariants(record_or_cand, *, is_playbook=False):
             raise ValueError("CoT 불변식 위반: 기성 급등주(5년 저점 대비 >3.6배)가 통과 목록에 포함되었습니다.")
 
 
-def _yahoo_series(spec, interval, get_bytes, now, completed_day):
+def _week_start(market, completed_day):
+    day = date.fromisoformat(completed_day)
+    monday = day - timedelta(days=day.weekday())
+    if any(market_review.is_session_day(market, monday + timedelta(days=k)) for k in range(day.weekday() + 1, 5)):
+        monday -= timedelta(days=7)
+    return monday
+
+
+def _chart_url(spec, interval):
     sym, market, venue, currency = spec[:4]
     job = ("KRX" if market == "KR" else venue, sym, currency, venue)
     base = daily_bars.endpoint(job).split("?")[0]
-    url = base + ("?range=1y&interval=1d" if interval == "1d" else "?range=5y&interval=1wk")
+    return base + ("?range=1y&interval=1d" if interval == "1d" else "?range=5y&interval=1wk")
+
+
+def _yahoo_series(spec, interval, get_bytes, now, completed_day):
+    sym, market, venue, currency = spec[:4]
+    job = ("KRX" if market == "KR" else venue, sym, currency, venue)
+    url = _chart_url(spec, interval)
     raw = get_bytes(url)
     if interval == "1d":
         return [dict(day=day, close=float(close), source=url)
@@ -559,21 +574,24 @@ def _yahoo_series(spec, interval, get_bytes, now, completed_day):
 
     result = json.loads(raw)["chart"]["result"][0]
     meta = result["meta"]
-    if (meta["symbol"].upper() != base.rsplit("/", 1)[-1].upper()
+    if (meta["symbol"].upper() != urlsplit(url).path.rsplit("/", 1)[-1].upper()
             or meta["currency"] != currency or meta["dataGranularity"] != "1wk"):
         raise ValueError("주봉 종목·통화·주기 불일치")
     zone = ZoneInfo("Asia/Seoul" if market == "KR" else "America/New_York")
-    local_day = min(now.astimezone(zone).date(), date.fromisoformat(completed_day) + timedelta(days=1))
-    monday = local_day - timedelta(days=local_day.weekday())
-    closes = []
+    last_week = _week_start(market, completed_day)
+    closes = {}
     prices = result["indicators"]["quote"][0]["close"]
     if len(result["timestamp"]) != len(prices):
         raise ValueError("주봉 시각과 가격 개수 불일치")
     for stamp, close in zip(result["timestamp"], prices):
         day = datetime.fromtimestamp(stamp, zone).date()
-        if day < monday and close is not None and math.isfinite(close) and close > 0:
-            closes.append(float(close))
-    return closes
+        week = day - timedelta(days=day.weekday())
+        if week <= last_week and day <= date.fromisoformat(completed_day) and close is not None and math.isfinite(close) and close > 0:
+            closes[week] = float(close)
+    if len(closes) < 2 or max(closes) != last_week or (last_week - min(closes)).days < 5 * 365 - 14:
+        raise ValueError("5년 주봉의 시작·완료 주간 미확인")
+    return dict(source=url, first=min(closes).isoformat(), last=last_week.isoformat(), weeks=len(closes),
+                low=min(closes.values()), high=max(closes.values()), checked=now.isoformat())
 
 
 def _score_candidate(spec, db_bars, cur_price, five_yr_closes=None, *, valuation=None):
@@ -771,6 +789,9 @@ def refresh(package, *, fetcher=None, now=None, completed_days=None):
                               for r in rows[-260:] if float(r["closing"]) > 0]
 
     ledger = reports.read(package) if package is not None else {}
+    weekly = intel.private_json(package, WEEKLY_FILE, {})
+    received = {}
+    missing = {"완료 종가·일봉": 0, "5년 완료 주봉": 0, "점수 산출용 일봉": 0}
     candidates = []
     for spec in CONTRARIAN_UNIVERSE:
         sym, market, venue, ccy = spec[:4]
@@ -787,21 +808,27 @@ def refresh(package, *, fetcher=None, now=None, completed_days=None):
                 pass
         price = discovery.candidate_price(quote, bars, market, stamp_dt, completed_day=explicit_day)
         if not price or not bars or bars[-1]["day"] != completed:
+            missing["완료 종가·일봉"] += 1
             continue
-        try:
-            five_year = _yahoo_series(spec, "1wk", get_bytes, stamp_dt, completed)
-        except (OSError, ValueError, KeyError, TypeError, IndexError, OverflowError):
-            continue
-        if not five_year:
-            continue
+        url = _chart_url(spec, "1wk")
+        bounds = weekly.get(url, {})
+        if bounds.get("last") != _week_start(market, completed).isoformat() or datetime.fromisoformat(bounds["checked"]) > stamp_dt:
+            try:
+                bounds = _yahoo_series(spec, "1wk", get_bytes, stamp_dt, completed)
+                received[url] = bounds
+            except (OSError, ValueError, KeyError, TypeError, IndexError, OverflowError):
+                missing["5년 완료 주봉"] += 1
+                continue
         # Keep historical close selections point-in-time even when refreshed days later.
         cutoff = valuation_cutoff(market, price["price_as_of"], stamp_dt)
         model = contrarian_value.valuation(ledger, market, sym, ccy, cutoff)
-        scored = _score_candidate(spec, [r["close"] for r in bars], price["price"], five_yr_closes=five_year,
+        scored = _score_candidate(spec, [r["close"] for r in bars], price["price"], five_yr_closes=[bounds["low"], bounds["high"]],
                                   valuation=model)
         if scored is not None:
-            scored.update(price)
+            scored.update(price, weekly_evidence=bounds)
             candidates.append(scored)
+        else:
+            missing["점수 산출용 일봉"] += 1
 
     candidates.sort(key=lambda r: (not r["trap_shield_ok"], -r.get("piotroski_3", 2), r["catalyst_months"], -(r["total"] or 0), -(r["asymmetry"] or 0), r["symbol"]))
     status = "complete" if len(candidates) == len(CONTRARIAN_UNIVERSE) else ("partial" if candidates else "unavailable")
@@ -814,9 +841,18 @@ def refresh(package, *, fetcher=None, now=None, completed_days=None):
         for row in candidates:
             previous.pop((row["market"], row["symbol"]), None)
         return dict(attempt=stamp, updated=stamp if candidates else old.get("updated"), status=status,
+                    missing_inputs={k:v for k,v in missing.items() if v}, expected=len(CONTRARIAN_UNIVERSE),
                     count=len(candidates), candidates=candidates, previous_candidates=list(previous.values()))
 
     if package is not None:
+        if received:
+            def merge_weekly(old):
+                for key, row in received.items():
+                    prior = old.get(key, {})
+                    if (row["last"], row["checked"]) >= (prior.get("last", ""), prior.get("checked", "")):
+                        old[key] = row
+                return old
+            intel.update_json(package, WEEKLY_FILE, {}, merge_weekly)
         intel.update_json(package, FILE, {}, merge)
         return read(package, now=stamp_dt)
     return merge({})

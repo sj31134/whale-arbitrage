@@ -1,8 +1,10 @@
 """Authenticated Knockout Tournament Arena & Executive Champion Summary View."""
 
+from datetime import datetime
 from html import escape
 
-from . import chat_page, tournament
+from agents import intelligence as intel
+from . import chat_page, discovery, tournament
 
 e = escape
 
@@ -18,8 +20,10 @@ def _card(title, badge, headline, body, links=""):
 
 def _board(package):
     board = tournament.read(package)
-    if "tracks" not in board.get("stocks", {}):
-        return tournament.run_tournament(package, persist=False)
+    now = datetime.now(intel.KST)
+    target = {market: discovery.price_window(market, now)[0] for market in ("KR", "US")}
+    if "tracks" not in board.get("stocks", {}) or board.get("days") != target:
+        return tournament.run_tournament(package, now=now, completed_days=target, persist=False)
     return board
 
 
@@ -53,7 +57,7 @@ def champion_banner(package, base, board=None):
     st, sg, pt = board["stocks"], board["strategies"], board["patterns"]
     strategy = sg["champion"]
     return (
-        '<section id="tournament-champions" style="background:#f4fbf8;border:2px solid #0b5d46;border-radius:12px;padding:1rem;margin:1rem 0">'
+        '<section id="tournament-champions" data-watch style="background:#f4fbf8;border:2px solid #0b5d46;border-radius:12px;padding:1rem;margin:1rem 0">'
         '<div class="spread"><div><h2 style="margin:0">트랙별 종목 선발</h2>'
         f'<small>목표 마감일 {e(_days(board["days"]))} · 점검 시각 {e(board["updated"])}</small></div>'
         f'<a class="desk-link" href="{e(base)}/tournament">대진표와 선발 이력 ↗</a></div>'

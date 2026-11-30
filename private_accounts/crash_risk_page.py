@@ -63,6 +63,16 @@ def _current_ranking(doc, limits):
             and all(limits.get(key) == saved.get(key) for key in evidence))
 
 
+def _public_alerts(doc, limits):
+    day = limits["market_days"]["US"]
+    triggers = crash_risk.market_triggers(doc.get("macro_stats", ()), day)
+    if not triggers:
+        return ""
+    labels = {"red": "경보", "amber": "주의", "green": "기준 이내"}
+    items = " · ".join(f'{e(t["name"])} {e(t["val"])} ({labels[t["state"]]})' for t in triggers)
+    return f'<p><b>시장 경보 지표</b> · 미국 {e(day)} 종가 · {items}</p>'
+
+
 def alert_strip(directory, package, base, limits=None):
     """Compact Top-3 Crash-Risk strip embedded cleanly inside ★ 종합 상황판."""
     doc = crash_risk.read(package)
@@ -70,7 +80,7 @@ def alert_strip(directory, package, base, limits=None):
         limits = crash_risk.cash_limits(directory, package)
     if not _current_ranking(doc, limits):
         return ('<section id="risk-alert-strip" data-watch><h2>폭락 리스크 점검</h2>'
-                + _limits_summary(limits)
+                + _public_alerts(doc, limits) + _limits_summary(limits)
                 + f'<p>현재 자료 기준 복합충격 순위 산정 대기 · <a href="{e(base)}/risks">한도·근거 확인</a></p></section>')
     top3 = doc["risks"][:3]
     cards = []
@@ -116,7 +126,7 @@ def render(directory, package, base, csrf, query, css):
     evidence = _limits_panel(doc, live_limits) + _macro_panel(doc) + evidence_pipeline.factor_panel(package,directory)
     if not _current_ranking(doc, live_limits):
         return (header + '<style>' + css + '</style><main>' + chat_page.navigation(base, "risks")
-                + toolbar + done_banner + evidence
+                + toolbar + done_banner + _public_alerts(doc, live_limits) + evidence
                 + '<p>포트폴리오 평가 또는 매크로 완료 일봉을 확인할 때까지 복합충격 순위 산정을 보류합니다.</p></main></html>').encode()
     exp = doc["exposures"]
     trig_pills = []

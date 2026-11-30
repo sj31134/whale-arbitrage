@@ -6,6 +6,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 import socket
+from http.client import IncompleteRead
 from urllib.error import HTTPError, URLError
 from zoneinfo import ZoneInfo
 
@@ -169,6 +170,60 @@ def capture_closes(db):
     )
 
 
+def refresh_etn(package, fetcher, now, *, retry=False):
+    """One whole KRX ETN market day per call, most recent completed session first."""
+    stamp = now.isoformat()
+    today = now.astimezone(intelligence.KST).date()
+    with live_valuation.connection(package, write=True) as db:
+        symbols = {r[0] for r in db.execute("""SELECT symbol FROM quote WHERE venue='KRX' AND currency='KRW'
+                                               AND upper(name) LIKE '%ETN%'""")}
+        if not symbols:
+            return {"status": "공개 ETN 대상 없음", "checked": False}
+        prev = db.execute("SELECT attempt,status FROM bar_source WHERE name='krx_etn'").fetchone()
+        if prev and prev["status"] not in ("수집 완료", "공표 자료 대기", "일부 일봉 오류"):
+            age = now - datetime.fromisoformat(prev["attempt"])
+            if age < timedelta(minutes=10) and prev["status"] == "조회 중" or (
+                    not retry and age < timedelta(hours=1)):
+                return {"status": prev["status"], "checked": False}
+        days = sorted((s for s in known_sessions(db, "KRX")
+                       if (today - timedelta(days=366)).isoformat() <= s < today.isoformat()), reverse=True)
+        if not days:
+            return {"status": "확인된 KRX 완료 거래일 대기", "checked": False}
+        covered = {r[0] for r in db.execute("""SELECT substr(name,9) FROM bar_source WHERE name LIKE 'krx:etn:%'
+                                               AND (status='수집 완료' OR attempt>?)""",
+                                            ((now - timedelta(hours=6)).isoformat(),))}
+        target = next((s for s in days if s not in covered), None)
+        if not target:
+            return {"status": prev["status"] if prev else "공표 자료 대기", "checked": False}
+        db.execute("""INSERT INTO bar_source VALUES('krx_etn',?,NULL,'조회 중') ON CONFLICT(name)
+                      DO UPDATE SET attempt=excluded.attempt,status=excluded.status""", (stamp,))
+    bars, rejected, day_response = {}, 0, False
+    try:
+        raw = fetcher(dict(kind="krx_etn", url=daily_bars.KRX_ETN + "?basDd=" + target.replace("-", "")))
+        bars, rejected = daily_bars.etn_market_bars(raw, date.fromisoformat(target), symbols)
+        day_response = True
+        status = "일부 일봉 오류" if rejected else "수집 완료" if bars else "공표 자료 대기"
+    except (analyst_feeds.SourceUnavailable, daily_bars.BarSourceError) as err:
+        status = str(err)
+    except HTTPError as err:
+        status = f"HTTP {err.code}"
+    except (OSError, IncompleteRead) as err:
+        status = analyst_feeds.network_status(err)
+    except (KeyError, TypeError, ValueError):
+        status = "KRX ETN 응답 형식 확인 필요"
+    with live_valuation.connection(package, write=True) as db:
+        for symbol, bar in bars.items():
+            persist(db, ("KRX", symbol, "KRW"), daily_bars.KRX_ETN, [bar], stamp)
+        if day_response:
+            db.execute("""INSERT INTO bar_source VALUES(?,?,?,?) ON CONFLICT(name) DO UPDATE SET
+                          attempt=excluded.attempt,success=coalesce(excluded.success,bar_source.success),
+                          status=excluded.status WHERE excluded.attempt>=bar_source.attempt""",
+                       ("krx:etn:" + target, stamp, stamp if bars else None, status))
+        db.execute("""UPDATE bar_source SET status=?,success=coalesce(?,success)
+                      WHERE name='krx_etn' AND attempt=?""", (status, stamp if bars else None, stamp))
+    return {"status": status, "checked": True, "day": target, "bars": len(bars), "rejected": rejected}
+
+
 def refresh(package, fetcher=analyst_feeds.fetch, *, limit=24, now=None, retry_failed=False):
     if limit < 1:
         raise ValueError("일봉 작업 수는 1 이상이어야 합니다")
@@ -246,6 +301,14 @@ def refresh(package, fetcher=analyst_feeds.fetch, *, limit=24, now=None, retry_f
                 (kr_day,),
             )
         }
+        # Benchmark sessions were observed by the regular-market collector. A stale
+        # alternate archive must not close a live retry just because it has prices.
+        prior_sessions = {}
+        for venues, zone in ((("KRX",), intelligence.KST), (daily_bars.US, ZoneInfo("America/New_York"))):
+            if any(j[0] in venues for j in jobs):
+                today = now.astimezone(zone).date().isoformat()
+                days = known_sessions(db, venues[0])
+                prior_sessions.update(dict.fromkeys(venues, max((d for d in days if d < today), default="")))
 
     def collect_regular(job):
         try:
@@ -261,24 +324,17 @@ def refresh(package, fetcher=analyst_feeds.fetch, *, limit=24, now=None, retry_f
             trade = research_quotes.regular_trade(job, raw, now)
             status = "수집 완료" if bars else "완료 거래일 자료 없음"
             if rejected:
-                status = f"OHLC 형식·범위 오류 {len(rejected)}일"
+                status = f"OHLC 형식·범위 오류 {len(rejected)}일 ({min(rejected)}~{max(rejected)})"
+                if bars:
+                    status += f" · 유효 완료봉 {len(bars)}개, 최근 {bars[-1][0]}"
             return url, bars, status, activity, trade
         except daily_bars.BarSourceError as err:
             return "", [], str(err), [], None
         except HTTPError as err:
             return "", [], f"HTTP {err.code}", [], None
-        except URLError as err:
-            return (
-                "",
-                [],
-                "DNS 실패"
-                if isinstance(err.reason, socket.gaierror)
-                else "원천 연결 실패",
-                [],
-                None,
-            )
+        except (OSError, IncompleteRead) as err:
+            return "", [], analyst_feeds.network_status(err), [], None
         except (
-            OSError,
             ValueError,
             TypeError,
             KeyError,
@@ -290,7 +346,24 @@ def refresh(package, fetcher=analyst_feeds.fetch, *, limit=24, now=None, retry_f
 
     def collect(job):
         primary = collect_regular(job)
-        if job[0] != "KRX" or primary[1]:
+        if primary[1] or job[0] not in ("KRX", *daily_bars.US):
+            return primary
+        if primary[2].startswith(("HTTP 404", "Yahoo", "완료 거래일 자료 없음", "OHLC 형식")):
+            try:
+                url = daily_bars.listed_history_url(job)
+                bars, rejected = daily_bars.listed_history(job, fetcher(dict(kind="quotes", url=url)), now)
+                if bars:
+                    target = prior_sessions[job[0]]
+                    if rejected:
+                        state = f"대체 원천 OHLC 오류 {len(rejected)}일 · 최근 {bars[-1][0]}"
+                    elif target and bars[-1][0] >= target:
+                        state = "수집 완료"
+                    else:
+                        state = f"대체 이력 저장 · 최근 {bars[-1][0]} · 비교 기준일 {target or '미확인'}"
+                    return url, bars, state, [], primary[4]
+            except (OSError, IncompleteRead, ValueError, KeyError, IndexError, TypeError):
+                pass
+        if job[0] != "KRX":
             return primary
         try:
             url = daily_bars.naver_endpoint(job[1])
@@ -315,7 +388,15 @@ def refresh(package, fetcher=analyst_feeds.fetch, *, limit=24, now=None, retry_f
                     persist(db, job[:3], source, bars, stamp)
                 regular_ok = bool(bars) and status == "수집 완료"
                 counts["completed" if regular_ok else "partial" if bars else "failed"] += 1
-                retry = now + timedelta(hours=6 if regular_ok else 2)
+                # Re-reading the same immutable history or an unavailable symbol every
+                # two hours consumes the queue while the exchange is closed.
+                if status.startswith(("HTTP 404", "Yahoo 가격 이력 미제공", "Yahoo 시세통화 확인 불가")):
+                    hours = 24
+                elif bars or status.startswith(("Yahoo 당일 미완료", "완료 거래일 자료 없음", "OHLC 형식")):
+                    hours = 6
+                else:
+                    hours = 2
+                retry = now + timedelta(hours=hours)
                 db.execute(
                     """UPDATE bar_job SET due=?,success=coalesce(?,success),status=?
                            WHERE (venue,symbol,currency)=(?,?,?) AND attempt=?""",
@@ -333,6 +414,7 @@ def refresh(package, fetcher=analyst_feeds.fetch, *, limit=24, now=None, retry_f
                       count(*) FILTER (WHERE status IS NULL) FROM bar_job WHERE status IS NOT ?""",
             (UNLISTED_TOKEN,),
         ).fetchone()
+    counts["etn"] = refresh_etn(package, fetcher, now, retry=retry_failed)
     return counts
 
 
@@ -518,6 +600,7 @@ def aggregate(rows, mode):
 
 def kr_public_symbols():
     from agents import market_anomalies, market_prices
+    from . import discovery
 
     return {
         s.removesuffix(".KS")
@@ -525,6 +608,7 @@ def kr_public_symbols():
             *market_anomalies.STOCKS["KR"],
             *market_anomalies.SECTORS["KR"],
             *market_prices.ETF_SAMPLE,
+            *discovery.KR_UNIVERSE,
         )
     }
 

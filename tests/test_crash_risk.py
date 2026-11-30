@@ -14,6 +14,16 @@ from private_accounts import crash_risk, crash_risk_page, live_valuation, price_
 NOW = datetime(2026, 11, 29, 11, 30, tzinfo=intel.KST)
 
 
+def test_public_warnings_remain_visible_with_incomplete_account_inputs():
+    day = "2026-11-27"
+    limits = {"market_days": {"US": day}, "cash_floor": "미확인"}
+    rows = [dict(symbol="^TNX", cur=4.94, current_series=True, as_of=day, target_day=day),
+            dict(symbol="^VIX", cur=31, current_series=False, as_of="2026-11-25", target_day=day)]
+    html = crash_risk_page._public_alerts({"macro_stats": rows}, limits)
+    assert day in html and "4.94% (주의)" in html and "공포지수" not in html
+    assert crash_risk_page._public_alerts({"macro_stats": rows}, {"market_days": {"US": "2026-11-30"}}) == ""
+
+
 def _fake_macro_yahoo(url):
     sym = unquote(urlsplit(url).path.split("/")[-1])
     day = crash_risk._benchmark_day(sym, NOW)

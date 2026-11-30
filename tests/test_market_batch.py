@@ -26,6 +26,8 @@ def test_scheduled_entry_point_records_each_stage_and_retry(tmp_path, monkeypatc
     session = "market_session_2025-05-20_2025-05-20.json"
     retained = dict(rows=[dict(day=days[market])], success=stamp, section="moves", status="확인")
     intelligence.update_json(tmp_path, session, {}, lambda _: dict(feeds={venue: retained}))
+    with batch.live_valuation.connection(tmp_path, write=True) as db:
+        db.execute("INSERT INTO source VALUES ('binance',?,?,?,1)", (stamp, stamp, "수집 완료"))
     requests = []
 
     def scan(days, *, selected):
@@ -35,24 +37,34 @@ def test_scheduled_entry_point_records_each_stage_and_retry(tmp_path, monkeypatc
     monkeypatch.setattr(batch.market_anomalies, "collect", scan)
     monkeypatch.setattr(batch.crash_risk, "refresh_macro", lambda *a, **kw:
                         ([dict(symbol="M", state="완료 일봉", checked=stamp)], {}))
-    monkeypatch.setattr(batch.crash_risk, "refresh", lambda *a, **kw: {})
-    monkeypatch.setattr(batch.public_variables, "refresh", lambda _: {"depth": "수집 완료"})
-    monkeypatch.setattr(batch.intelligence, "collect", lambda _: {"fundamentals": "수집 완료"})
+    analysis_calls = []
+    def analyze(package, source_market, completed_days, started, macro):
+        analysis_calls.append((source_market, completed_days, macro[0][0]["symbol"]))
+        return dict(days=completed_days, status="complete", stages={"risk": {"status": "complete"}})
+    monkeypatch.setattr(batch.market_analysis, "run", analyze)
+    monkeypatch.setattr(batch.public_variables, "refresh", lambda _, **kw: {"depth": "수집 완료"})
+    monkeypatch.setattr(batch.intelligence, "collect", lambda _, **kw: {"fundamentals": "수집 완료"})
     monkeypatch.setattr(batch.evidence_pipeline, "collect", lambda _: "수신")
     monkeypatch.setattr(batch.price_history, "refresh", lambda _, **kw: dict(
-        attempted=2, completed=2, failed=0, partial=0, listing_checked=True, listing_status="수집 완료"))
+        attempted=2, completed=2, failed=0, partial=0, listing_checked=True, listing_status="수집 완료",
+        etn=dict(status="수집 완료", checked=True, day=days["KR"])))
 
     result = batch.refresh(tmp_path, market)
     assert calls[1] == ("fx",)
+    assert "binance" not in calls[0] and result["quote_reused"] == {"binance": stamp}
+    assert result["quotes"]["binance"] == batch.RECENT_QUOTE
     assert venue not in requests[0] and requests[1] == {"Kraken xStocks"}
     assert result["screen_available"][venue] == stamp
     assert result["screens"][venue] == "완료일 저장본"
     assert result["macro_available"] == {"M": stamp}
+    assert analysis_calls == [(market, days, "M")]
     assert batch.report(result) == 0
-    def unavailable(_):
+    etn_missing = dict(result, history=dict(result["history"], etn={"status": "KRX API 키 필요", "checked": False}))
+    assert batch.report(etn_missing) == 2
+    def unavailable(_, **kw):
         raise OSError("private detail must stay out of the batch record")
     monkeypatch.setattr(batch.intelligence, "collect", unavailable)
-    monkeypatch.setattr(batch.public_variables, "refresh", lambda _: {"depth": "HTTP 429"})
+    monkeypatch.setattr(batch.public_variables, "refresh", lambda _, **kw: {"depth": "HTTP 429"})
     result = batch.refresh(tmp_path, market)
     assert batch.report(result) == 2
     assert result["errors"] == {"analysts": "OSError"} and result["filings"] == "수신"
@@ -110,3 +122,37 @@ def test_local_quote_result_survives_concurrent_failure(tmp_path):
     with live.connection(tmp_path) as db:
         status, success = db.execute("SELECT status,success FROM source").fetchone()
         assert status == "DNS 실패" and success
+
+
+def test_only_current_complete_provider_receipts_can_be_reused(tmp_path, monkeypatch):
+    from datetime import timedelta
+    now = datetime.now(intelligence.KST)
+    stamp = now.isoformat()
+    expired = (now - timedelta(minutes=31)).isoformat()
+    sources = [{"id": key, "url": "https://example.test"} for key in ("ok", "old", "failed", "empty", "ancient")]
+    sources.append({"id": "local"})
+    monkeypatch.setattr(intelligence, "catalog", lambda: [{"id": "macro", "stale_days": 7, "sources": sources}])
+    common = dict(attempt=stamp, collected=stamp, success_attempt=stamp, via="공개 API", status="수집 완료",
+                  items=[dict(origin="https://example.test", as_of=now.date().isoformat())])
+    cache = {"macro/" + s["id"]: dict(common) for s in sources}
+    cache["macro/old"].update(attempt=expired, success_attempt=expired, collected=expired)
+    cache["macro/failed"]["status"] = "HTTP 403"
+    cache["macro/empty"]["items"] = []
+    cache["macro/ancient"]["items"] = [dict(origin="https://example.test", as_of="2024-05-01")]
+    intelligence.update_json(tmp_path, intelligence.CACHE, {}, lambda _: cache)
+    assert batch._existing_analysts(tmp_path, now) == {"macro/ok": stamp}
+    cache["macro/ok"].pop("success_attempt")
+    intelligence.update_json(tmp_path, intelligence.CACHE, {}, lambda _: cache)
+    assert batch._existing_analysts(tmp_path, now) == {"macro/ok": stamp}
+    url = batch.public_variables.URLS["depth"]
+    depth = dict(status="수집 완료", attempt=stamp, success=stamp, rows=[
+        dict(origin=url, asset=s, observed=stamp, checked=stamp) for s in ("BTC", "ETH")])
+    intelligence.update_json(tmp_path, batch.public_variables.CACHE, {}, lambda _: {"depth": depth})
+    assert batch._existing_variables(tmp_path, now) == {"depth": stamp}
+    for item in depth["rows"]:
+        item.pop("checked")
+    intelligence.update_json(tmp_path, batch.public_variables.CACHE, {}, lambda _: {"depth": depth})
+    assert batch._existing_variables(tmp_path, now) == {"depth": stamp}
+    depth["rows"][0]["observed"] = expired
+    intelligence.update_json(tmp_path, batch.public_variables.CACHE, {}, lambda _: {"depth": depth})
+    assert not batch._existing_variables(tmp_path, now)

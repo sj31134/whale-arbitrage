@@ -207,3 +207,34 @@ def test_latest_price_cache_still_recovers_us_volume_and_reuses_same_close(tmp_p
     delayed = discovery.refresh(tmp_path, fetcher=no_volume, now=now + timedelta(days=2))
     assert len(requested) == 1 and delayed["status"] == "unavailable"
     assert delayed["us_volume_bars"] == second["us_volume_bars"] and delayed["previous_candidates"]
+
+
+def test_close_snapshot_preserves_live_and_public_observation_times(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    now = datetime(2026, 11, 30, 10, tzinfo=intelligence.KST)
+    days = {"KR": "2026-11-27", "US": "2026-11-27"}
+    monkeypatch.setattr(discovery, "KR_UNIVERSE", {})
+    monkeypatch.setattr(discovery, "US_UNIVERSE", {"PLTR": discovery.US_UNIVERSE["PLTR"]})
+    monkeypatch.setattr(live_valuation, "read", lambda _: SimpleNamespace(
+        fx={"price": "1350"}, index={}, match=lambda *args: None))
+    bars = discovery._yahoo_bars("PLTR", _fake_fetcher, now)
+    monkeypatch.setattr(discovery, "_bars_from_db", lambda *args: bars)
+    live = discovery.refresh(tmp_path, fetcher=_fake_fetcher, now=now)
+
+    def fail(url):
+        raise OSError("public source outage")
+
+    closed = discovery.refresh(tmp_path, fetcher=fail, now=now + timedelta(minutes=1), completed_days=days)
+    assert live["status"] == closed["status"] == "complete"
+    assert closed["public_source_times"] == live["public_source_times"]
+    assert discovery.read(tmp_path) == live
+    intelligence.update_json(tmp_path, discovery.FILE, {}, lambda _: {"status": "partial", "candidates": []})
+    assert discovery.read(tmp_path) == live
+    expired = discovery.refresh(tmp_path, fetcher=fail, now=now + timedelta(hours=2), completed_days=days)
+    assert expired["updated"] == closed["updated"] and expired["last_attempt_status"] == "partial"
+    assert expired["public_source_times"] == live["public_source_times"]
+
+
+def test_flat_series_has_neutral_rsi():
+    assert discovery._compute_tech([{"close": 100}] * 25, 100, 0)["rsi"] == 50.0

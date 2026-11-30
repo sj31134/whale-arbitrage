@@ -150,15 +150,27 @@ def run_stream(package, feed, stopped):
     market_prices.stream(feed, stopped, save)
 
 
+def recent_successes(package, *, now=None):
+    """Return receipts for successful polls inside the existing on-demand freshness window."""
+    now = now or datetime.now(timezone.utc)
+    cutoff = now - timedelta(minutes=4)
+    fresh = {}
+    with connection(package) as db:
+        if db is not None:
+            for row in db.execute("SELECT feed,attempt,success FROM source WHERE status='수집 완료' AND success IS NOT NULL"):
+                try:
+                    attempt = datetime.fromisoformat(row["attempt"])
+                    received = datetime.fromisoformat(row["success"])
+                    if cutoff <= received <= now and attempt <= received:
+                        fresh[row["feed"]] = row["success"]
+                except (TypeError, ValueError):
+                    continue
+    return fresh
+
+
 def refresh_due(package, *, now=None):
     """Refresh each missing, failed or expired public feed for an on-demand review."""
-    cutoff = (now or datetime.now(timezone.utc)) - timedelta(minutes=4)
-    with connection(package) as db:
-        fresh = set()
-        if db is not None:
-            for row in db.execute("SELECT feed,success,status FROM source WHERE success IS NOT NULL"):
-                if row["status"] == "수집 완료" and datetime.fromisoformat(row["success"]) >= cutoff:
-                    fresh.add(row["feed"])
+    fresh = recent_successes(package, now=now)
     due = [feed for feed in market_prices.LABELS if feed not in fresh]
     return refresh(package, selected=due) if due else {}
 

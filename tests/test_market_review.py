@@ -12,6 +12,35 @@ DAYS = {"KR": DAY, "US": DAY}
 SOURCE = "https://www.nasdaq.com/market-activity"
 
 
+def test_batch_panel_distinguishes_manual_result_from_missing_schedule(tmp_path):
+    now = datetime(2026, 11, 30, 10, 30, tzinfo=intel.KST)
+    day = now.date().isoformat()
+    receipt = {"finished": now.isoformat(), "target_day": "2026-11-27",
+               "quotes": {"KOSPI": "DNS 실패"}, "screens": {"KOSPI": "완료일 저장본"},
+               "screen_available": {"KOSPI": now.isoformat()},
+               "analysis": {"stages": {"tournament": {"status": "partial", "finished": now.isoformat()}}}}
+    intel.update_json(tmp_path, f"market_batch_KR_{day}.json", {}, lambda _: {"manual": receipt})
+    slot = now.replace(hour=5, minute=0)
+    intel.update_json(tmp_path, f"market_slots_US_{day}.json", {}, lambda _: {
+        slot.isoformat(): [{"state": "finished", "exit_code": 2}]})
+    html = market_panel.batch_status(tmp_path, now=now)
+    for expected in ("11.30 08:00 실행 기록 없음", "11.30 11:30 KST", "11.30 05:00 일부 미완료",
+                     "시세 전체 수신 0/1", "해당일 스캔 보유 1/1", "트랙 선발 · 일부 자료"):
+        assert expected in html
+
+
+def test_batch_decision_expires_at_next_close_and_distinguishes_missing_funds(tmp_path):
+    now = datetime(2026, 11, 30, 10, 30, tzinfo=intel.KST)
+    state = {"finished": now.isoformat(), "days": {"KR": "2026-11-27", "US": "2026-11-27"},
+             "stages": {"risk": {"cash_floor": "미확인", "ai_cap": "미확인"},
+                        "tournament": {"tracks": {"core": "complete", "contrarian": "no_qualifier"}}}}
+    intel.update_json(tmp_path, "market_analysis_state.json", {}, lambda _: state)
+    html = market_panel.decision_status(tmp_path, now=now)
+    assert all(s in html for s in ("금액 산정을 보류", "코어 후보 선발", "적격 후보 없음"))
+    html = market_panel.decision_status(tmp_path, now=now.replace(hour=16))
+    assert "재계산 대기" in html and "코어 후보 선발" not in html
+
+
 def case(**changes):
     base = dict(market="US", day=DAY, symbol="DEMO", kind="종목", evidence="관련 보도", source=SOURCE,
                 name="공개 테스트", issue="공시 대기", flow="확인 대기", trend="주간 확인 대기",

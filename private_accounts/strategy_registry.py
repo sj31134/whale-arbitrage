@@ -9,17 +9,23 @@ import re
 import sqlite3
 import zlib
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
+from decimal import Decimal
+from html import unescape
 from statistics import median
+from urllib.error import HTTPError
 from urllib.parse import urlsplit
 
-from agents import intelligence
-from . import local_sources, quant
+from agents import analyst_feeds, intelligence
+from agents.equities import daily_bars
+from . import live_valuation, local_sources, price_history, quant
 from .strategy_catalog import CATALOG, EVENTS
 
 SAMPLE = 32
 WINDOW = 63
+PRICE_PROOFS = "strategy_price_proofs.json"
 PRICE_IDS = tuple(k for k, entry in CATALOG.items() if entry["kind"] == "price")
 EVENT_HOSTS = {
     "berkshire": {"www.sec.gov"},
@@ -77,6 +83,7 @@ def database(package):
             CREATE INDEX IF NOT EXISTS strategy_history ON experiment(strategy,version,created);
             CREATE TABLE IF NOT EXISTS cohort(
               rule TEXT PRIMARY KEY, panel TEXT NOT NULL, registered TEXT NOT NULL, members TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS verified_extension(id TEXT PRIMARY KEY, evidence TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS refresh_status(
               id INTEGER PRIMARY KEY CHECK(id=1), attempted TEXT, status TEXT);
             CREATE TABLE IF NOT EXISTS disclosure(
@@ -255,6 +262,181 @@ def panel_name(package):
     return stamp if re.fullmatch(r"[0-9]{8}T[0-9]{6}", stamp) else None
 
 
+def _job(item):
+    venue, symbol, currency = item["key"]
+    feed = ("KOSDAQ" if ".KQ?" in item["source"] else "KOSPI") if venue == "KRX" else venue
+    return venue, symbol, currency, feed
+
+
+def _split_status(raw, job):
+    # Visible provider text distinguishes an explicit empty split record from an absent table.
+    html = raw.decode() if isinstance(raw, bytes) else raw
+    visible = re.sub(r"<(script|style)\b[^>]*>.*?</\1\s*>", " ", html, flags=re.S | re.I)
+    text = " ".join(unescape(re.sub(r"<[^>]+>", " ", visible)).split())
+    venue, symbol, _, feed = job
+    board = "KOSDAQ" if feed == "KOSDAQ" else "NYSEAMERICAN" if venue == "AMEX" else venue
+    if not re.search(r"\b" + re.escape(board) + r":\s*" + re.escape(symbol) + r"\b", text, re.I):
+        raise ValueError("분할 종목 식별 불일치")
+    pattern = r"([A-Z][a-z]{2} \d{1,2}, \d{4})"
+    updated = re.search(r"Last updated:\s*" + pattern, text)
+    last = re.search(r"Last Split Date\s*" + pattern, text)
+    no_record = "This stock does not have any record of stock splits." in text
+    if not updated or not (last or no_record) or "Stock Splits" not in text:
+        raise ValueError("분할 기준일 미확인")
+    as_day = lambda match: datetime.strptime(match[1], "%b %d, %Y").date().isoformat()
+    return dict(source_updated=as_day(updated), last_split=as_day(last) if last else None, no_record=no_record)
+
+
+def refresh_price_proofs(package, days, now, fetcher):
+    """Refresh only publicly selected members of the frozen classification panel."""
+    if not (package / ".local" / live_valuation.FILE).is_file() or not panel_name(package):
+        return
+    with database(package) as db:
+        cohort = db.execute("SELECT members FROM cohort WHERE rule='public-stock-sample-v1'").fetchone()
+    if not cohort:
+        return
+    _, meta, groups = read_panel(package, frozen=json.loads(cohort[0]), run=panel_name(package))
+    cache = intelligence.private_json(package, PRICE_PROOFS, {})
+    jobs = []
+    for market, items in groups.items():
+        target_day = days[market]
+        if target_day <= meta["days"][market]:
+            continue
+        for item in items:
+            if "source" not in item:
+                continue
+            name = "/".join(item["key"])
+            old = cache.get(name, {})
+            if (old.get("target") == target_day and old.get("status") == "수신"
+                    or old.get("attempt_day") == target_day and old.get("attempt")
+                    and now - datetime.fromisoformat(old["attempt"]) < timedelta(hours=3)):
+                continue
+            jobs.append((name, _job(item), target_day))
+    if not jobs:
+        return
+    def get(entry):
+        name, job, end = entry
+        url = daily_bars.listed_history_url(job)
+        try:
+            bars, _ = daily_bars.listed_history(job, fetcher(dict(kind="quotes", url=url)), now)
+            stats = _split_status(fetcher(dict(kind="quotes", url=url.replace("/history/", "/statistics/"))), job)
+            if stats["source_updated"] < end or not any(r[0] == end for r in bars):
+                raise ValueError("완료일 검증 대기")
+            return name, dict(target=end, url=url, bars=[list(r) for r in bars if r[0] <= end],
+                              checked=now.isoformat(), status="수신", **stats)
+        except HTTPError as exc:
+            return name, dict(status=f"HTTP {exc.code}")
+        except OSError as exc:
+            return name, dict(status=analyst_feeds.network_status(exc))
+        except (ValueError, ArithmeticError, IndexError) as exc:
+            return name, dict(status=type(exc).__name__)
+    first, result = get(jobs[0])
+    results = {first: result}
+    if "DNS" in result["status"]:
+        results.update({name: dict(status="공통 원천 DNS로 대기") for name, _, _ in jobs[1:]})
+    else:
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            results.update(pool.map(get, jobs[1:]))
+    def merge(old):
+        for name, _, end in jobs:
+            result = results[name]
+            prior = old.get(name, {})
+            attempt = now.isoformat()
+            if result.get("target") and (result["target"], attempt) >= (prior.get("target", ""), prior.get("checked", "")):
+                prices = {r[0]: r for r in prior.get("bars", [])}
+                prices.update({r[0]: r for r in result["bars"]})
+                result["bars"] = [prices[d] for d in sorted(prices)]
+                prior.update(result)
+            if attempt >= prior.get("attempt", ""):
+                prior.update(attempt=attempt, attempt_day=end, status=result["status"])
+            old[name] = prior
+        return old
+    intelligence.update_json(package, PRICE_PROOFS, {}, merge)
+
+
+def _extend_panel(package, meta, groups, days, registry_db):
+    from .hold_replay import _close
+    from .market_review import is_session_day
+    now = datetime.now(timezone.utc)
+    proofs = intelligence.private_json(package, PRICE_PROOFS, {})
+    if not proofs:
+        return
+    with live_valuation.connection(package) as db:
+        if db is None:
+            return
+        for market, sample in groups.items():
+            base, end = meta["days"][market], days[market]
+            if end <= base or not sample:
+                continue
+            sessions = sorted(d for d in price_history.known_sessions(db, sample[0]["key"][0]) if base < d <= end)
+            start, stop = date.fromisoformat(base), date.fromisoformat(end)
+            dates = (start + timedelta(days=n) for n in range(1, (stop - start).days + 1))
+            expected = [d.isoformat() for d in dates if is_session_day(market, d)]
+            if not sessions or sessions != expected or sessions[-1] != end:
+                continue
+            updated, held = {}, {}
+            for item in sample:
+                if "bars" not in item:
+                    continue
+                key = item["key"]
+                proof = proofs.get("/".join(key), {})
+                reason = "연장 구간 독립 종가·분할 정보 대기"
+                if (proof.get("url") != daily_bars.listed_history_url(_job(item)) or proof.get("target", "") < end
+                        or not end <= (proof.get("source_updated") or "") <= now.astimezone(intelligence.KST).date().isoformat()
+                        or not proof.get("checked") or not _close(key[0], end) <= datetime.fromisoformat(instant(proof["checked"])) <= now
+                        or not (proof.get("last_split") or proof.get("no_record"))):
+                    held[key] = reason
+                    continue
+                if (proof.get("last_split") or "") > base:
+                    held[key] = "연장 구간 기업행동 보류"
+                    continue
+                reference = {r[0]: Decimal(str(r[4])) for r in proof["bars"]}
+                raw = [dict(r) for r in db.execute(
+                    "SELECT day,opening,closing,revisions,seen FROM price_bar WHERE "
+                    "(venue,symbol,currency,source)=(?,?,?,?) AND day BETWEEN ? AND ? ORDER BY day",
+                    (*key, item["source"], base, end))]
+                if ([r["day"] for r in raw] != [base, *sessions]
+                        or Decimal(raw[0]["closing"]) != item["bars"][-1]["decimal"]
+                        or any(not _close(key[0], r["day"]) <= datetime.fromisoformat(instant(r["seen"])) <= now for r in raw)):
+                    held[key] = "동일 원천 기준 종가·연속 일봉 미확인"
+                    continue
+                tail = raw[1:]
+                if any(r["day"] not in reference or abs(Decimal(r["closing"]) - reference[r["day"]]) >
+                       (Decimal(0) if market == "KR" else Decimal(".005") if reference[r["day"]] >= 1 else Decimal(".00005"))
+                       for r in tail):
+                    held[key] = "연장 구간 독립 종가 불일치·미확인"
+                    continue
+                bars, issues = quant.prepare(raw, [base, *sessions], key[0])
+                if issues or any(r["open"] is None for r in bars[1:]):
+                    held[key] = "연장 구간 일봉 품질 보류"
+                    continue
+                # Freeze all incremental inputs so an older experiment survives cache revisions.
+                receipt = dict(base=base, source=proof["url"], checked=proof["checked"],
+                               split_source=proof["url"].replace("/history/", "/statistics/"),
+                               split_updated=proof["source_updated"], last_split=proof["last_split"],
+                               bars=[{k: v for k, v in r.items() if k != "seen"} for r in tail],
+                               independent_closes=[str(reference[d]) for d in sessions])
+                receipt_id = digest([key, item["digest"], receipt])
+                receipt["primary_seen"] = [r["seen"] for r in tail]
+                registry_db.execute("INSERT OR IGNORE INTO verified_extension VALUES(?,?)", (receipt_id, packed(receipt)))
+                receipt = json.loads(registry_db.execute("SELECT evidence FROM verified_extension WHERE id=?",
+                                                         (receipt_id,)).fetchone()[0])
+                updated[key] = (bars[1:], receipt)
+            if updated:
+                for item in sample:
+                    if item["key"] in updated:
+                        bars, receipt = updated[item["key"]]
+                        item["bars"].extend(bars)
+                        item["extension"] = receipt
+                    elif item["key"] in held:
+                        item.pop("bars")
+                        item["reason"] = held[item["key"]]
+                meta.setdefault("base_days", dict(meta["days"]))
+                meta["days"][market] = end
+                meta["cutoff"] = max(instant(meta["cutoff"]), *(instant(t) for _, r in updated.values()
+                                     for t in (r["checked"], *r["primary_seen"])))
+
+
 def read_panel(package, requested=None, frozen=None, *, run=None):
     stamp = panel_name(package) if run is None else run
     if stamp and not re.fullmatch(r"[0-9]{8}T[0-9]{6}", stamp):
@@ -344,7 +526,7 @@ def hold_reason(item, key):
     return ""
 
 
-def calculate(package):
+def calculate(package, *, days=None):
     now = datetime.now(timezone.utc).isoformat(timespec="microseconds")
     with database(package) as db:
         cohort = db.execute(
@@ -352,6 +534,8 @@ def calculate(package):
         ).fetchone()
         frozen = json.loads(cohort["members"]) if cohort else None
         stamp, meta, groups = read_panel(package, frozen=frozen)
+        if days:
+            _extend_panel(package, meta, groups, days, db)
         if cohort is None:
             members = {
                 market: [r["key"] for r in rows] for market, rows in groups.items()
@@ -434,6 +618,9 @@ def calculate(package):
                     m: vars(quant.costs(v)) for m, v in (("KR", "KRX"), ("US", "NYSE"))
                 },
             )
+            if "base_days" in meta:
+                out["base_days"] = meta["base_days"]
+                out["window_basis"] = "고정 표본·규칙의 63거래일 이동창. 이전 미사용 구간과 겹치는 후속 검증"
             rid = digest([key, out])
             created += db.execute(
                 "INSERT OR IGNORE INTO experiment VALUES(?,?,?,?,?,?)",
@@ -467,9 +654,13 @@ def current_state(db, key):
     ).fetchone()[0]
 
 
-def refresh(package):
+def refresh(package, *, completed_days=None, now=None, fetcher=analyst_feeds.fetch):
     try:
-        return calculate(package)
+        from . import discovery
+        now = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+        days = completed_days or {m: discovery.price_window(m, now)[0] for m in ("KR", "US")}
+        refresh_price_proofs(package, days, now, fetcher)
+        return calculate(package, days=days)
     except (
         ValueError,
         OSError,

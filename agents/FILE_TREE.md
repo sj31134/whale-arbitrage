@@ -514,7 +514,7 @@
 </details>
 
 <details>
-<summary>주식 (96개)</summary>
+<summary>주식 (101개)</summary>
 
 - `agents/`
   - `equities/`
@@ -595,7 +595,9 @@
   - [equity_screen.py](<../private_accounts/equity_screen.py>)
   - [evidence_pipeline.py](<../private_accounts/evidence_pipeline.py>)
   - [hold_replay.py](<../private_accounts/hold_replay.py>)
+  - [market_analysis.py](<../private_accounts/market_analysis.py>)
   - [market_batch.py](<../private_accounts/market_batch.py>)
+  - [market_launchd.py](<../private_accounts/market_launchd.py>)
   - [market_schedule.py](<../private_accounts/market_schedule.py>)
   - [quant.py](<../private_accounts/quant.py>)
   - [quant_page.py](<../private_accounts/quant_page.py>)
@@ -609,6 +611,7 @@
   - [visuals.py](<../private_accounts/visuals.py>)
 - `scripts/`
   - `maintenance/`
+    - [install_market_schedule.command](<../scripts/maintenance/install_market_schedule.command>)
     - [market_update.bat](<../scripts/maintenance/market_update.bat>)
     - [market_update.command](<../scripts/maintenance/market_update.command>)
 - `tests/`
@@ -618,7 +621,9 @@
   - [test_discovery.py](<../tests/test_discovery.py>)
   - [test_evidence_pipeline.py](<../tests/test_evidence_pipeline.py>)
   - [test_hold_replay.py](<../tests/test_hold_replay.py>)
+  - [test_market_analysis.py](<../tests/test_market_analysis.py>)
   - [test_market_batch.py](<../tests/test_market_batch.py>)
+  - [test_market_launchd.py](<../tests/test_market_launchd.py>)
   - [test_market_schedule.py](<../tests/test_market_schedule.py>)
   - [test_quant.py](<../tests/test_quant.py>)
   - [test_strategy_registry.py](<../tests/test_strategy_registry.py>)

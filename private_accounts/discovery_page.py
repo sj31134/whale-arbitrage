@@ -301,6 +301,9 @@ def render(directory, package, base, csrf, query, css):
         state = {"complete": "현재 후보 시세 확인", "partial": "일부 후보·분석 자료 미확인",
                  "unavailable": "이번 수집에서 기준일 시세 미확인"}.get(doc.get("status"), "기존 결과의 시세 기준일 미확인")
         out.append(f'<p role="status">{e(state)} · 최근 시도 {e(doc.get("attempt") or doc.get("updated") or "미확인")}</p>')
+        checked = list((doc.get("public_source_times") or {}).values())
+        if checked:
+            out.append(f'<p>순위·수급·SNS 공개 자료 관측 {e(min(checked))} ~ {e(max(checked))}</p>')
     if done == "sns":
         out.append('<p role="status" class="badge-pass">X·SNS 관측을 저장하고 대장주 감성 점수에 반영했습니다.</p>')
 

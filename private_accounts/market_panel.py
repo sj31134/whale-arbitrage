@@ -1,6 +1,6 @@
 """Render the daily public market brief and the local-only matching ledger."""
 import hashlib
-from datetime import datetime
+from datetime import datetime, timedelta
 from html import escape
 from urllib.parse import urlsplit
 
@@ -17,6 +17,92 @@ def e(value):
 
 def when(stamp):
     return datetime.fromisoformat(stamp).astimezone(intel.KST).strftime("%m.%d %H:%M KST") if stamp else "기록 없음"
+
+
+def decision_status(package, *, now=None):
+    from . import discovery, market_analysis
+    local = (now or datetime.now(intel.KST)).astimezone(intel.KST)
+    state = intel.private_json(package, market_analysis.FILE, {})
+    days = {market: discovery.price_window(market, local)[0] for market in ("KR", "US")}
+    finished = state.get("finished")
+    title = '<section id="batch-decision" data-watch><h2>오늘 배치의 투자 판단</h2>'
+    if not finished or datetime.fromisoformat(finished).astimezone(intel.KST).date() != local.date() or state.get("days") != days:
+        return title + f'<p>최근 실행 {e(when(finished))} · 현재 거래일 기준 재계산 대기</p></section>'
+    stages = state["stages"]
+    tracks = stages.get("tournament", {}).get("tracks", {})
+    labels = {"complete": "후보 선발", "partial": "일부 근거 대기", "unavailable": "자료 대기",
+              "no_qualifier": "검증 완료 · 적격 후보 없음"}
+    selection = " · ".join(f'{label} {labels.get(tracks.get(key), "결과 대기")}'
+                           for key, label in (("core", "코어"), ("contrarian", "역발상")))
+    risk = stages.get("risk", {})
+    cash, cap = risk.get("cash_floor", "미확인"), risk.get("ai_cap", "미확인")
+    if cash == "미달":
+        action = "현금이 운용 하한보다 적습니다. 신규 편입 전에 현금 확보 필요액을 확인하세요."
+    elif cash != "충족":
+        action = "현금 하한을 확인할 수 없어 신규·추가매수에 쓸 금액 산정을 보류합니다."
+    elif cap == "초과":
+        action = "AI·반도체 노출이 한도를 넘었습니다. 같은 위험을 늘리는 편입은 재검토하세요."
+    elif cap != "충족":
+        action = "AI·반도체 노출 한도를 확인할 수 없어 해당 분야 추가 편입의 적정 비중을 보류합니다."
+    elif "complete" in tracks.values():
+        action = "선발 후보의 현재 호가와 기존 보유 중복을 확인한 후 편입 여부를 검토하세요."
+    else:
+        action = "두 트랙에서 신규 편입 후보를 확정하지 못했습니다."
+    return (title + f'<p><b>{e(action)}</b></p><p>{e(selection)}</p><small>계산 {e(when(finished))} · '
+            f'한국 종가 {e(days["KR"])} · 미국 종가 {e(days["US"])}</small></section>')
+
+
+def batch_status(package, *, now=None):
+    """Show the last scheduled slot separately from the most recent completed batch."""
+    from .market_schedule import SLOTS
+    local = (now or datetime.now(intel.KST)).astimezone(intel.KST)
+    labels = {"discovery": "후보 발굴", "contrarian": "역발상", "tournament": "트랙 선발",
+              "risk": "하방 위험", "daily_review": "일일 검토", "strategies": "전략 검증",
+              "hold_replay": "보유 복기", "crosscheck": "시장·계좌 대조", "event_study": "공시 성과",
+              "snapshots": "계좌 평가", "overnight": "미국장 표본"}
+    states = {"complete": "완료", "partial": "일부 자료", "error": "오류", "blocked": "선행 자료 대기",
+              "unavailable": "자료 대기"}
+    out = ['<section id="market-batches" data-watch><h2>자동 수집·분석</h2>']
+    for market, times in SLOTS.items():
+        slots = [datetime.combine(local.date() + timedelta(days=offset), at, intel.KST)
+                 for offset in (-1, 0, 1) for at in times]
+        due = max(slot for slot in slots if slot <= local)
+        upcoming = min(slot for slot in slots if slot > local)
+        log = intel.private_json(package, f"market_slots_{market}_{due.date()}.json", {})
+        attempts = log.get(due.isoformat(), [])
+        last = attempts[-1] if attempts else {}
+        slot_state = "실행 기록 없음"
+        if last.get("state") == "running":
+            slot_state = "시작 기록 있음 · 종료 미확인"
+        elif last.get("state") == "finished":
+            slot_state = "완료" if last.get("exit_code") == 0 else "일부 미완료"
+        files = sorted((package / ".local").glob(f"market_batch_{market}_????-??-??.json")) if package else []
+        receipt = {}
+        for path in reversed(files):
+            records = intel.private_json(package, path.name, {})
+            if records:
+                receipt = max(records.values(), key=lambda r: r.get("finished", ""))
+                break
+        title = f'{MARKET[market]} · 예약 {due:%m.%d %H:%M} {slot_state} · 다음 {upcoming:%m.%d %H:%M} KST'
+        out.append(f'<details><summary>{e(title)}</summary>')
+        if receipt:
+            quotes, screens = receipt.get("quotes", {}), receipt.get("screens", {})
+            received = sum(status == "수집 완료" for status in quotes.values())
+            out.append(f'<p>최근 배치 종료 {e(when(receipt.get("finished")))} · 완료 거래일 {e(receipt.get("target_day", "미확인"))}'
+                       f' · 시세 전체 수신 {received}/{len(quotes)} · 최근 수신본 재사용 {len(receipt.get("quote_reused", {}))}'
+                       f' · 해당일 스캔 보유 {len(receipt.get("screen_available", {}))}/{len(screens)}</p>')
+            stages = receipt.get("analysis", {}).get("stages", {})
+            for name, row in stages.items():
+                status = states.get(row.get("status"), row.get("status") or "상태 미확인")
+                source_days = " · ".join(f'{key} {val}' for key, val in row.get("source_days", {}).items())
+                out.append(f'<div><small>{e(labels.get(name, name))} · {e(status)} · {e(when(row.get("finished")))}'
+                           + (f' · 원천 거래일 {e(source_days)}' if source_days else '') + '</small></div>')
+            if not stages:
+                out.append('<p>이 배치에는 후속 분석 실행 기록이 없습니다.</p>')
+        else:
+            out.append('<p>완료된 배치 기록을 기다리고 있습니다.</p>')
+        out.append('</details>')
+    return "".join(out) + "</section>"
 
 
 def link(url):

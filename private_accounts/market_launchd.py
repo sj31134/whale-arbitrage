@@ -1,0 +1,251 @@
+"""Install and inspect the user's independent macOS public market collection job."""
+import argparse
+import fcntl
+import os
+from pathlib import Path
+import plistlib
+import re
+import stat
+import subprocess
+import sys
+import tempfile
+import time
+from datetime import datetime, timezone
+
+from agents import intelligence
+from . import dashboard_launcher, local_sources, market_schedule, store
+
+LABEL = "com.whaletracking.market-collection"
+FILE = LABEL + ".plist"
+RECEIPT = "market_launchd_tick.json"
+DETACHED_RECEIPT = "market_standalone_tick.json"
+WORKER = "market_standalone_worker.json"
+
+
+def configuration(package, python):
+    times = sorted(t for slots in market_schedule.SLOTS.values() for t in slots)
+    return {
+        "Label": LABEL,
+        "ProgramArguments": [str(python), "-m", "private_accounts.market_launchd", "tick"],
+        "WorkingDirectory": str(package.parent),
+        "RunAtLoad": True,
+        # The minute check uses KST even when the Mac's timezone changes. Calendar
+        # triggers also wake/coalesce missed due checks on a normally KST Mac.
+        "StartInterval": 60,
+        "StartCalendarInterval": [{"Hour": t.hour, "Minute": t.minute} for t in times],
+        "ProcessType": "Background",
+        "Umask": 0o077,
+    }
+
+
+def _service(args):
+    return subprocess.run(["/bin/launchctl", *args], capture_output=True, text=True, timeout=15)
+
+
+def inspect(domain, service=_service):
+    p = service(["print", f"{domain}/{LABEL}"])
+    if p.returncode:
+        if "Could not find service" in p.stderr or p.returncode == 113:
+            return {}
+        raise RuntimeError(f"launchctl print 종료 {p.returncode} · 사용자 launchd 도메인을 확인하세요.")
+    fields = {}
+    for key in ("path", "working directory", "state", "runs", "pid", "last exit code"):
+        match = re.search(r"^\s*" + re.escape(key) + " = (.+)$", p.stdout, re.MULTILINE)
+        if match:
+            fields[key] = match.group(1).strip()
+    return fields
+
+
+def _write_plist(path, config):
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if path.is_symlink():
+        raise ValueError("설치 위치에 심볼릭 링크가 있습니다.")
+    if path.exists():
+        st = path.stat()
+        if not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid() or st.st_mode & 0o022:
+            raise ValueError("기존 LaunchAgent 파일의 소유자와 쓰기 권한을 확인하세요.")
+        previous = plistlib.loads(path.read_bytes())
+        if previous == config:
+            return
+        if previous.get("Label") != LABEL or previous.get("WorkingDirectory") != config["WorkingDirectory"]:
+            raise ValueError("같은 이름의 다른 LaunchAgent가 이미 존재합니다.")
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as f:
+        try:
+            plistlib.dump(config, f)
+            f.flush()
+            os.fsync(f.fileno())
+            os.replace(f.name, path)
+        finally:
+            Path(f.name).unlink(missing_ok=True)
+
+
+def install(package, directory, *, python, domain, service=_service):
+    config = configuration(package, python)
+    path = directory / FILE
+    existing = inspect(domain, service)
+    if existing:
+        loaded = Path(existing.get("path", ""))
+        if (loaded not in (path, package / ".local" / FILE, Path.home() / "Library/LaunchAgents" / FILE)
+                or not loaded.is_file() or plistlib.loads(loaded.read_bytes()) != config):
+            raise ValueError("같은 이름의 다른 구성으로 등록되어 있습니다. 실행 중인 작업을 확인하세요.")
+    _write_plist(path, config)
+    if not existing:
+        result = service(["bootstrap", domain, str(path)])
+        if result.returncode:
+            # A second installer might have registered the same file first.
+            existing = inspect(domain, service)
+            if existing.get("path") != str(path):
+                reason = result.stderr.strip().splitlines()
+                raise RuntimeError(f"launchctl bootstrap 종료 {result.returncode} · "
+                                   + (reason[0] if reason else "서비스 등록 실패"))
+    active = inspect(domain, service)
+    if not active:
+        raise RuntimeError("LaunchAgent 등록을 확인할 수 없습니다.")
+    return active
+
+
+def tick(package, owner):
+    started = datetime.now(timezone.utc).isoformat()
+    name = RECEIPT if owner == "launchd" else DETACHED_RECEIPT
+    receipt = {"owner": owner, "pid": os.getpid(), "ppid": os.getppid(), "started_utc": started,
+               "build": dashboard_launcher.build_id(package), "market_exit_codes": {}}
+    intelligence.update_json(package, name, {}, lambda _: receipt)
+    for market in market_schedule.SLOTS:
+        try:
+            code = market_schedule.run_once(package, market, owner)
+        except (OSError, ValueError) as exc:
+            code = 2
+            receipt.setdefault("errors", {})[market] = type(exc).__name__
+        receipt["market_exit_codes"][market] = code
+    receipt["finished_utc"] = datetime.now(timezone.utc).isoformat()
+    intelligence.update_json(package, name, {}, lambda _: receipt)
+    return max(receipt["market_exit_codes"].values(), default=0)
+
+
+def worker_lock(package):
+    folder = package / ".local"
+    local_sources.secure_directory(folder)
+    fd = os.open(folder / "market_standalone_worker.lock", os.O_NOFOLLOW | os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        os.close(fd)
+        return None
+    return fd
+
+
+def worker_running(package):
+    fd = worker_lock(package)
+    if fd is None:
+        return True
+    os.close(fd)
+    return False
+
+
+def supervise(package, domain):
+    lock = worker_lock(package)
+    if lock is None:
+        return 0
+    state = {"pid": os.getpid(), "started_utc": datetime.now(timezone.utc).isoformat()}
+    def heartbeat(phase):
+        state.update(phase=phase, ppid=os.getppid(), heartbeat_utc=datetime.now(timezone.utc).isoformat())
+        intelligence.update_json(package, WORKER, {}, lambda _: state)
+    try:
+        while True:
+            try:
+                registered = inspect(domain)
+            except (OSError, RuntimeError, subprocess.TimeoutExpired) as exc:
+                state["registration_check"] = type(exc).__name__
+                registered = {}
+            if registered:
+                heartbeat("launchd 인계")
+                return 0
+            heartbeat("회차 점검")
+            # Each tick imports the current checkout, independently of the dashboard and AI session.
+            result = subprocess.run([sys.executable, "-m", "private_accounts.market_launchd", "standalone-tick"],
+                                    cwd=package.parent, check=False)
+            state["last_exit"] = result.returncode
+            heartbeat("다음 회차 대기")
+            time.sleep(60)
+    finally:
+        os.close(lock)
+
+
+def start(package, domain):
+    if inspect(domain) or worker_running(package):
+        return
+    process = subprocess.Popen([sys.executable, "-m", "private_accounts.market_launchd", "supervise"],
+                               start_new_session=True, cwd=package.parent, stdin=subprocess.DEVNULL,
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    deadline = time.monotonic() + 8
+    while time.monotonic() < deadline:
+        if worker_running(package) and intelligence.private_json(package, WORKER, {}).get("pid") == process.pid:
+            return
+        if process.poll() is not None:
+            if worker_running(package) or inspect(domain):
+                return
+            break
+        time.sleep(0.1)
+    raise RuntimeError("독립 수집 프로세스의 잠금과 시작 기록을 확인하지 못했습니다.")
+
+
+def status(package, domain, *, service=_service):
+    info = inspect(domain, service)
+    installed = Path.home() / "Library/LaunchAgents" / FILE
+    persisted = plistlib.loads(installed.read_bytes()) if installed.is_file() and not installed.is_symlink() else {}
+    program = persisted.get("ProgramArguments") or []
+    login = bool(program) and persisted == configuration(package, program[0]) and os.access(program[0], os.X_OK)
+    print(f"launchd 등록 {'확인' if info else '없음'} · 다음 로그인 자동 시작 {'설정됨' if login else '미설정'}")
+    if info:
+        print(f"서비스 {info.get('state', '미확인')} · 실행 횟수 {info.get('runs', '0')}"
+              f" · 최근 종료 {info.get('last exit code', '미확인')}")
+    active = worker_running(package)
+    if active:
+        w = intelligence.private_json(package, WORKER, {})
+        print(f"독립 수집 프로세스 PID {w.get('pid')} · 부모 PID {w.get('ppid')} · {w.get('phase')}"
+              f" · 갱신 {w.get('heartbeat_utc')}")
+    for name in (RECEIPT, DETACHED_RECEIPT):
+        receipt = intelligence.private_json(package, name, {})
+        if receipt:
+            print(f"{receipt['owner']} 최근 회차 점검 {receipt['started_utc']} · 종료 {receipt.get('finished_utc', '진행 중')}"
+                  f" · PID {receipt['pid']} · 부모 PID {receipt['ppid']} · 빌드 {receipt['build'][:12]}")
+            for market, code in receipt["market_exit_codes"].items():
+                print(f"{market} 회차 상태 코드 {code}")
+    return 0 if info or active else 1
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("action", choices=("install", "install-session", "status", "tick", "start", "supervise", "standalone-tick"))
+    action = parser.parse_args().action
+    if sys.platform != "darwin":
+        parser.error("macOS에서 실행하세요.")
+    package = store.ROOT / "private_accounts"
+    domain = f"gui/{os.getuid()}"
+    if action == "tick":
+        if os.getppid() != 1:
+            parser.error("tick은 등록된 launchd 서비스에서 실행합니다.")
+        return tick(package, "launchd")
+    if action == "standalone-tick":
+        return tick(package, "standalone")
+    if action == "supervise":
+        return supervise(package, domain)
+    if action == "start":
+        start(package, domain)
+    if action.startswith("install"):
+        if action == "install-session":
+            directory = package / ".local"
+            local_sources.secure_directory(directory)
+        else:
+            directory = Path.home() / "Library/LaunchAgents"
+        install(package, directory, python=sys.executable, domain=domain)
+    return status(package, domain)
+
+
+if __name__ == "__main__":
+    os.umask(0o077)
+    try:
+        raise SystemExit(main())
+    except (ValueError, OSError, RuntimeError, subprocess.TimeoutExpired, plistlib.InvalidFileException) as exc:
+        print(f"시장 수집 LaunchAgent · {exc}", file=sys.stderr)
+        raise SystemExit(1)

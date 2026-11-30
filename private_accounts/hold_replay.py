@@ -11,7 +11,7 @@ from zoneinfo import ZoneInfo
 from agents import intelligence, market_prices
 from agents.equities import daily_bars
 from agents.equities import cash_review
-from . import (chat_page, daily_review, live_valuation, market_review, price_history,
+from . import (chat_page, daily_review, discovery, live_valuation, market_review, price_history,
                quant, reports, research_book, strategy_registry)
 
 
@@ -73,7 +73,27 @@ def _close(venue, day):
     return datetime.combine(session, time(hour), ZoneInfo("America/New_York"))
 
 
-def _corroboration(db, key, now):
+def _public_closes(package):
+    """Read independent observations gathered from public candidate and strategy populations."""
+    records = {}
+    for name, data in intelligence.private_json(package, strategy_registry.PRICE_PROOFS, {}).items():
+        rows = data.get("bars") or []
+        if rows and data.get("checked") and data.get("url"):
+            records.setdefault(name, []).append((data["url"], data["checked"], [(r[0], r[4]) for r in rows]))
+    disc = discovery.read(package)
+    for symbol, bars in disc.get("us_volume_bars", {}).items():
+        checked = disc.get("us_volume_checked", {}).get(symbol)
+        if not checked or not bars:
+            continue
+        for venue in daily_bars.US:
+            url = f"https://chartexchange.com/symbol/{venue.lower()}-{symbol.lower()}/historical/"
+            if bars[-1].get("source") == url:
+                values = [(r["day"], r["close"]) for r in bars if r.get("source") == url]
+                records.setdefault("/".join((venue, symbol, "USD")), []).append((url, checked, values))
+    return records
+
+
+def _corroboration(db, key, now, public=None):
     # The separate listing crawl supplies a stamped regular close. Reject after-hours.
     allowed = {*market_prices.KOREA, "etf", key[1]} if key[0] == "KRX" else {key[0]}
     proof = {}
@@ -90,12 +110,12 @@ def _corroboration(db, key, now):
         proof.setdefault(day, []).append(dict(close=row["closing"], at=row["source_at"], seen=row["seen"],
                                               feed=feed, provider="Naver 거래소 목록"))
     venue, symbol, _ = key
-    if venue == "KRX":
-        url = "https://stockanalysis.com/quote/krx/" + symbol + "/history/"
-    else:
-        url = "https://stockanalysis.com/stocks/" + symbol.lower() + "/history/"
-    urls = (url,) if venue == "KRX" else (url, "https://stockanalysis.com/etf/" + symbol.lower() + "/history/")
-    for url in urls:
+    urls = ([f"https://stockanalysis.com/quote/{board}/{symbol}/history/" for board in ("krx", "kosdaq")]
+            if venue == "KRX" else [f"https://stockanalysis.com/{kind}/{symbol.lower()}/history/" for kind in ("stocks", "etf")])
+    providers = {url: "Stock Analysis 거래소별 일별 시세" for url in urls}
+    if venue in daily_bars.US:
+        providers[f"https://chartexchange.com/symbol/{venue.lower()}-{symbol.lower()}/historical/"] = "ChartExchange 거래소별 일별 시세"
+    for url, provider in providers.items():
         for row in db.execute(
             "SELECT day,closing,seen FROM price_bar WHERE (venue,symbol,currency,source)=(?,?,?,?)",
             (*key, url),
@@ -103,16 +123,23 @@ def _corroboration(db, key, now):
             day, seen = row["day"], _instant(row["seen"])
             if seen and _close(venue, day) <= seen <= now:
                 proof.setdefault(day, []).append(dict(close=row["closing"], at=None, seen=row["seen"], feed=url,
-                                                      provider="Stock Analysis 거래소별 일별 시세"))
+                                                      provider=provider))
+    for url, stamp, values in (public or {}).get("/".join(key), []):
+        seen = _instant(stamp)
+        if url not in providers or not seen or seen > now:
+            continue
+        for day, value in values:
+            if _close(venue, day) <= seen:
+                proof.setdefault(day, []).append(dict(close=str(value), at=None, seen=stamp, feed=url, provider=providers[url]))
     return proof
 
 
-def _capture_series(db, key, sessions, now):
+def _capture_series(db, key, sessions, now, public=None):
     # Use one provider and one exchange/currency throughout. Preserve its reviewed inputs in full.
     market = key[0]
     sources = {daily_bars.endpoint((*key, feed)) for feed in
                (market_prices.KOREA if market == "KRX" else [market])}
-    proofs = _corroboration(db, key, now)
+    proofs = _corroboration(db, key, now, public)
     best = None
     for source in sorted(sources):
         rows = [dict(r) for r in db.execute(
@@ -148,6 +175,7 @@ PRICE_INDEX = "hold_replay_index.json"
 def refresh_prices(package):
     """Freeze independently corroborated inputs from two existing public feeds. No requests."""
     keys = {k for idea in research_book.entries(package) if (k := instrument(idea))}
+    public = _public_closes(package)
     now = datetime.now(intelligence.KST)
     updates = {}
     with live_valuation.connection(package) as db:
@@ -156,7 +184,7 @@ def refresh_prices(package):
             return 0
         calendars = {market: price_history.known_sessions(db, market) for market in ("KRX", "NYSE")}
         for key in sorted(keys):
-            source = _capture_series(db, key, calendars["KRX" if key[0] == "KRX" else "NYSE"], now)
+            source = _capture_series(db, key, calendars["KRX" if key[0] == "KRX" else "NYSE"], now, public)
             name = "/".join(key)
             if not source:
                 updates[name] = dict(available=False, captured=now.isoformat())

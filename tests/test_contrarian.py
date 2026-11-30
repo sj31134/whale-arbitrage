@@ -20,7 +20,7 @@ def _fake_yahoo_uncrowded(url):
     korean = symbol.endswith((".KS", ".KQ"))
     zone = ZoneInfo("Asia/Seoul" if korean else "America/New_York")
     weekly = "range=5y" in url
-    last = datetime(2026, 11, 16 if weekly else 27, 9, 30, tzinfo=zone)
+    last = datetime(2026, 11, 23 if weekly else 27, 9, 30, tzinfo=zone)
     days = []
     while len(days) < len(closes):
         if last.weekday() < 5:

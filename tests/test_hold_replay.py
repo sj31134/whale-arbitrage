@@ -119,3 +119,24 @@ def test_freeze_verified_price_inputs_selectable_from_normal_page(tmp_path, monk
     assert replay.audit(pkg, idea, requested="bad")["reason"]
     intelligence.update_json(pkg, f"hold_replay_{digest}.json", {}, lambda x: dict(x, day=days[1]))
     assert "reason" in replay.audit(pkg, idea, requested=digest)
+
+
+def test_exchange_specific_and_public_corroboration_keep_original_receive_time(tmp_path):
+    pkg = tmp_path / "private_accounts"
+    (pkg / ".local").mkdir(parents=True, mode=0o700)
+    stamp = "2026-11-27T17:00:00+09:00"
+    now = datetime.fromisoformat("2026-11-29T09:00:00+09:00")
+    key = ("KRX", "000000", "KRW")
+    us = ("NASDAQ", "TEST", "USD")
+    day = "2026-11-27"
+    with live_valuation.connection(pkg, write=True) as db:
+        price_history.install(db)
+        url = "https://stockanalysis.com/quote/kosdaq/000000/history/"
+        price_history.persist(db, key, url, [(day, "8", "10", "6", "9")], stamp)
+        assert replay._corroboration(db, key, now)[day][0]["feed"] == url
+        seen = "2026-11-28T08:00:00+09:00"
+        url = "https://chartexchange.com/symbol/nasdaq-test/historical/"
+        public = {"/".join(us): [(url, seen, [(day, 9)]), (url, "2026-11-30T00:00:00+09:00", [(day, 400)]),
+                                 (url.replace("nasdaq-test", "nyse-test"), seen, [(day, 99)])]}
+        result = replay._corroboration(db, us, now, public)[day]
+        assert len(result) == 1 and result[0]["close"] == "9" and result[0]["seen"] == seen

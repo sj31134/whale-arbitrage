@@ -2,6 +2,7 @@
 
 import json
 import re
+from html import unescape
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
 from urllib.parse import quote, urlencode
@@ -10,6 +11,7 @@ from zoneinfo import ZoneInfo
 US = ("NASDAQ", "NYSE", "AMEX")
 VENUES = ("KRX", *US, "KRAKEN_X", "BINANCE_B")
 PAIRS = "https://api.kraken.com/0/public/AssetPairs?aclass_base=tokenized_asset"
+KRX_ETN = "https://data-dbg.krx.co.kr/svc/apis/etp/etn_bydd_trd"
 
 
 class BarSourceError(ValueError):
@@ -99,6 +101,29 @@ def candle(day, values):
     return (day.isoformat(), o, h, l, c)
 
 
+def etn_market_bars(raw, day, symbols):
+    items = json.loads(raw).get("OutBlock_1")
+    if not isinstance(items, list):
+        raise BarSourceError("KRX ETN 매매정보 응답 확인 필요")
+    bars, rejected, seen = {}, 0, set()
+    for item in items:
+        if item["BAS_DD"] != day.strftime("%Y%m%d"):
+            raise BarSourceError("KRX ETN 응답 거래일 불일치")
+        code = str(item["ISU_CD"]).removeprefix("Q")
+        if code not in symbols:
+            continue
+        if code in seen:
+            raise BarSourceError("KRX ETN 종목 중복")
+        seen.add(code)
+        try:
+            if int(str(item["ACC_TRDVOL"]).replace(",", "")) > 0:
+                bars[code] = candle(day, [str(item[k]).replace(",", "") for k in
+                                          ("TDD_OPNPRC", "TDD_HGPRC", "TDD_LWPRC", "TDD_CLSPRC")])
+        except (ValueError, KeyError):
+            rejected += 1
+    return bars, rejected
+
+
 def endpoint(job):
     venue, symbol, currency, feed = job
     if not re.fullmatch(r"[A-Za-z0-9.\-]{1,32}", symbol) or venue not in VENUES:
@@ -146,15 +171,18 @@ def read_bars(job, raw, now, *, rejected=None):
             if datetime.fromtimestamp(r[0], timezone.utc).date() < today
             and int(r[7]) > 0
         ]
-    result = doc["chart"]["result"][0]
+    chart = doc["chart"]
+    if chart.get("error") or not chart.get("result"):
+        raise BarSourceError("Yahoo 가격 이력 미제공")
+    result = chart["result"][0]
     meta = result["meta"]
     expected = endpoint(job).split("/chart/")[1].split("?")[0]
-    if (
-        meta["symbol"].upper() != expected.upper()
-        or meta["currency"] != currency
-        or meta.get("dataGranularity") != "1d"
-    ):
+    if meta.get("symbol", "").upper() != expected.upper() or meta.get("dataGranularity") != "1d":
         raise BarSourceError("Yahoo 종목·통화·주기 불일치")
+    if not result.get("timestamp"):
+        raise BarSourceError("Yahoo 가격 이력 미제공")
+    if meta.get("currency") != currency:
+        raise BarSourceError("Yahoo 시세통화 확인 불가")
     tz = ZoneInfo("Asia/Seoul" if venue == "KRX" else "America/New_York")
     today = now.astimezone(tz).date()
     closing = meta.get("currentTradingPeriod", {}).get("regular", {}).get("end")
@@ -177,8 +205,13 @@ def read_bars(job, raw, now, *, rejected=None):
                 if rejected is None:
                     raise
                 rejected.append(day)
-        elif any(x is not None for x in values) and rejected is not None:
+        elif rejected is not None and (any(x is not None for x in values)
+                                       or (q.get("volume") and q["volume"][i])):
             rejected.append(day)
+    if not bars and not rejected and all(
+        datetime.fromtimestamp(ts, tz).date() == today for ts in result["timestamp"]
+    ) and not ended:
+        raise BarSourceError("Yahoo 당일 미완료 봉만 제공")
     return bars
 
 
@@ -188,6 +221,55 @@ def naver_endpoint(symbol):
     return "https://fchart.stock.naver.com/sise.nhn?" + urlencode(
         dict(symbol=symbol, timeframe="day", count=530, requestType=0)
     )
+
+
+def listed_history_url(job):
+    venue, symbol, currency, feed = job
+    if venue == "KRX" and currency == "KRW" and re.fullmatch(r"[0-9A-Z]{6}", symbol):
+        board = "kosdaq" if feed == "KOSDAQ" else "krx"
+        return f"https://stockanalysis.com/quote/{board}/{symbol}/history/"
+    if venue in US and currency == "USD" and re.fullmatch(r"[A-Z0-9.-]{1,16}", symbol):
+        return f"https://stockanalysis.com/stocks/{symbol.lower()}/history/"
+    raise ValueError("대체 거래소 이력 식별 불가")
+
+
+def listed_history(job, raw, now):
+    """Read only a visible, exchange-labelled unadjusted OHLC table."""
+    from agents.market_anomalies import Table
+
+    html = raw.decode("utf-8") if isinstance(raw, bytes) else raw
+    # Avoid matching symbols or currencies in links, scripts or related-asset metadata.
+    visible = re.sub(r"<(script|style)\b[^>]*>.*?</\1\s*>", " ", html, flags=re.S | re.I)
+    label = " ".join(unescape(re.sub(r"<[^>]+>", " ", visible)).split())
+    venue, symbol, currency, feed = job
+    market = {"KRX": "KOSDAQ" if feed == "KOSDAQ" else "KRX", "AMEX": "NYSEAMERICAN"}.get(venue, venue)
+    marker = rf"\b{market}:\s*{re.escape(symbol)}\b"
+    currency_marker = rf"Currency is\s+{currency}\b" if venue == "KRX" else rf"\b(?:Real-Time|Delayed) Price\s*·\s*{currency}\b"
+    if not re.search(marker + r".{0,180}?" + currency_marker, label, re.I):
+        raise BarSourceError("대체 원천 거래소·종목·통화 불일치")
+    table = Table()
+    table.feed(visible)
+    today = now.astimezone(ZoneInfo("Asia/Seoul" if venue == "KRX" else "America/New_York")).date()
+    volume_index, bars, rejected = None, [], []
+    for row in table.rows:
+        if volume_index is None:
+            if row[:5] == ["Date", "Open", "High", "Low", "Close"] and "Volume" in row:
+                volume_index = row.index("Volume")
+            continue
+        if not row or not re.fullmatch(r"[A-Z][a-z]{2} [0-9]{1,2}, [0-9]{4}", row[0]):
+            break
+        day = datetime.strptime(row[0], "%b %d, %Y").date()
+        if day >= today:
+            continue
+        try:
+            if int(row[volume_index].replace(",", "")) > 0:
+                bars.append(candle(day, [v.replace(",", "") for v in row[1:5]]))
+        except (IndexError, ValueError):
+            rejected.append(day)
+    bars.sort()
+    if len({bar[0] for bar in bars}) != len(bars):
+        raise BarSourceError("대체 원천 거래일 중복")
+    return bars, rejected
 
 
 def naver_bars(raw, symbol, now, confirmed_close=None):

@@ -14,14 +14,14 @@ CLI_GRACE = timedelta(minutes=15)
 RETRY_DELAY = timedelta(minutes=15)
 
 
-def latest_slot(market, now):
+def latest_slot(market, now, *, catch_up=CATCH_UP):
     """Only the latest elapsed slot within the catch-up window is eligible."""
     local = now.astimezone(intelligence.KST)
     for day in (local.date(), local.date() - timedelta(days=1)):
         for at in reversed(SLOTS[market]):
             slot = datetime.combine(day, at, intelligence.KST)
             if slot <= local:
-                return slot if local - slot <= CATCH_UP else None
+                return slot if local - slot <= catch_up else None
     return None
 
 
@@ -50,7 +50,8 @@ def _eligible(attempts, owner, now, manual):
     if last.get("exit_code") == 0 or (last["state"] == "finished" and not last.get("retryable")):
         return False
     # A CLI without network cannot consume the native worker's opportunity.
-    own = [r for r in attempts if r["owner"] == owner]
+    same_worker = {"dashboard", "launchd"} if owner in ("dashboard", "launchd") else {owner}
+    own = [r for r in attempts if r["owner"] in same_worker]
     if not own:
         return True
     if owner == "cli" or len(own) >= 2:
@@ -63,8 +64,10 @@ def run_once(package, market, owner, *, force=False, clock=lambda: datetime.now(
     """Run once, or return the last exit code when this trigger was already handled."""
     from . import market_batch
     stamp = clock()
-    slot = latest_slot(market, stamp)
-    if owner == "dashboard" and slot is None:
+    # On login or wake, recover the latest elapsed slot per market using current
+    # observations. Older intraday prices cannot be acquired retroactively.
+    slot = latest_slot(market, stamp, catch_up=timedelta(days=1) if owner in ("launchd", "standalone") else CATCH_UP)
+    if owner != "cli" and slot is None:
         return 0
     manual = owner == "cli" and (force or slot is None or stamp - slot > CLI_GRACE)
     if slot and owner == "cli" and stamp - slot > CLI_GRACE:

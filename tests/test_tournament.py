@@ -62,6 +62,7 @@ def test_two_different_track_leaders_and_regime_switch(tmp_path):
     assert "30분" in board["patterns"]["champion"]["rule"]
     assert "최대낙폭" in stocks["reason"]
     text = tournament_page.champion_banner(tmp_path, "/test")
+    assert 'id="tournament-champions" data-watch' in text
     assert all(word in text for word in ["후보 AAA", "후보 CCC", DAY, "실적 공시", "종가 원문", "사전 가정", "통합 1위는 보류"])
     assert tournament.run_tournament(tmp_path, now=NOW)["battle_id"] == board["battle_id"]
     assert len(tournament.history(tmp_path)) == 1
@@ -92,6 +93,7 @@ def test_tracks_hold_independently_and_keep_prior_dated_result(tmp_path):
         intel.update_json(tmp_path, name, {}, lambda doc: dict(doc, candidates=[], status="unavailable"))
     empty = tournament.run_tournament(tmp_path, now=NOW)
     assert empty["stocks"]["status"] == "unavailable" and empty["battle_id"] is None
+    assert 'id="tournament-champions" data-watch' in tournament_page.champion_banner(tmp_path, "/test", empty)
     assert empty["last_track_results"]["core"]["days"] == DAYS
     assert len(tournament.history(tmp_path)) == before
 
@@ -162,3 +164,17 @@ def test_unverified_candidates_and_legacy_history(tmp_path):
     assert board["strategies"]["champion"] is None
     rendered = tournament_page.render(pkg, "/test", "xsrf", {}, "").decode()
     assert "이전 단일 선발 기록" in rendered and "legacy" in rendered
+
+
+def test_missing_valuation_and_verified_rejections_have_separate_status():
+    enough = dict(close_candidate("AAA", "US", 75), gov_tier="G1", piotroski_3=3)
+    rejected = dict(close_candidate("BBB", "US", 60), gov_tier="G1", piotroski_3=2)
+    empty = dict(status="unavailable", candidates=[])
+    regime = dict(phase1=None)
+    result = tournament._stock_tournament(dict(status="complete", candidates=[enough, rejected]),
+                                           empty, regime, DAYS, NOW, {})
+    track = result["tracks"]["contrarian"]
+    assert (track["status"], track["missing_valuation"], track["criteria_failed"]) == ("partial", 1, 1)
+    result = tournament._stock_tournament(dict(status="complete", candidates=[rejected]),
+                                          empty, regime, DAYS, NOW, {})
+    assert result["tracks"]["contrarian"]["status"] == "no_qualifier"

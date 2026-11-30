@@ -589,6 +589,21 @@ def refresh_macro(package, *, fetcher=None, now=None, completed_days=None, force
     return stats, series
 
 
+def market_triggers(rows, us_day):
+    """Use dated public benchmark closes even when account cash coverage is incomplete."""
+    rules = {"^TNX": ("미 10년물 금리", "4.85%↑ 주의 · 5.00%↑ 경보", 4.85, 5.0, ".2f", "%"),
+             "^VIX": ("공포지수 (VIX)", "23↑ 주의 · 30↑ 경보", 23, 30, ".1f", "")}
+    found = {row["symbol"]: row for row in rows if row.get("current_series")
+             and row.get("as_of") == us_day and row.get("target_day") == us_day and row.get("cur") is not None}
+    result = []
+    for symbol, (name, rule, warn, alert, precision, unit) in rules.items():
+        if symbol in found:
+            value = found[symbol]["cur"]
+            state = "red" if value >= alert else "amber" if value >= warn else "green"
+            result.append(dict(name=name, rule=rule, val=format(value, precision) + unit, state=state))
+    return result
+
+
 def refresh(package, directory=None, *, fetcher=None, now=None, completed_days=None, macro_snapshot=None):
     """Fetch public macro shock benchmarks and rank correlated macro/micro crash risks."""
     stamp_dt = now or datetime.now(intel.KST)
@@ -725,9 +740,7 @@ def refresh(package, directory=None, *, fetcher=None, now=None, completed_days=N
     composite_score = round(min(98.0, top3_avg * 0.85 + alert_cnt * 4.0), 1)
     worst_combo_dd = round(max(-45.0, sum(r["stress_loss_pct"] for r in risks[:3]) * 0.55), 1)
 
-    triggers = [
-        dict(name="미 10년물 금리", val=f"{tnx_cur:.2f}%", rule="5.00%↑ 경보", state=("red" if tnx_cur >= 5.0 else ("amber" if tnx_cur >= 4.85 else "green"))),
-        dict(name="공포지수 (VIX)", val=f"{vix_cur:.1f}", rule="25↑ 경계 · 30↑ 위기", state=("red" if vix_cur >= 30 else ("amber" if vix_cur >= 23 else "green"))),
+    triggers = market_triggers(macro_stats, days["US"]) + [
         dict(name="AI·반도체 편중", val=exp["ai_cap"], rule="IPS 한도 ≤45%", state={"초과":"red", "미확인":"amber", "충족":"green"}[exp["ai_cap"]]),
         dict(name="실현금 버퍼", val=exp["cash_floor"], rule="현금 하한 35%", state={"미달": "red", "미확인": "amber", "충족": "green"}[exp["cash_floor"]]),
     ]

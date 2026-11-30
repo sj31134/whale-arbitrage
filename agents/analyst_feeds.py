@@ -116,6 +116,13 @@ def fetch(source):
     host = credential_hosts.get(source["kind"])
     if host and (urlsplit(endpoint).scheme, urlsplit(endpoint).netloc) != ("https", host):
         raise SourceUnavailable("공식 조회 주소 확인")
+    if source["kind"] == "krx_etn":
+        if not re.fullmatch(r"https://data-dbg\.krx\.co\.kr/svc/apis/etp/etn_bydd_trd\?basDd=[0-9]{8}", endpoint):
+            raise SourceUnavailable("KRX 공식 ETN 조회 주소 확인")
+        key = _source_setting("KRX_AUTH_KEY") or _source_setting("KRX_API_KEY")
+        if not key:
+            raise SourceUnavailable("KRX ETN 조회 키 필요")
+        headers["AUTH_KEY"] = key
     if source["kind"] == "x":
         token = _source_setting("X_BEARER_TOKEN")
         if not token:

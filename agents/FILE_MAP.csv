@@ -839,3 +839,8 @@ equities,scripts/maintenance/market_update.bat,,operations
 equities,tests/test_market_batch.py,,tests
 equities,private_accounts/market_schedule.py,,operations
 equities,tests/test_market_schedule.py,,tests
+equities,private_accounts/market_analysis.py,,research
+equities,tests/test_market_analysis.py,,tests
+equities,private_accounts/market_launchd.py,,operations
+equities,scripts/maintenance/install_market_schedule.command,,operations
+equities,tests/test_market_launchd.py,,tests

@@ -256,3 +256,63 @@ def test_authenticated_dashboard_state(package, listener):
         server.shutdown()
         server.server_close()
         t.join()
+
+
+def test_split_certificate_requires_correct_security_and_explicit_record():
+    body = (b"<p>NYSE: DEMO</p><h2>Stock Splits</h2><p>This stock does not have any record "
+            b"of stock splits.</p><p>Last Split Date n/a</p><p>Last updated: Nov 29, 2026</p>")
+    job = ("NYSE", "DEMO", "USD", "NYSE")
+    assert reg._split_status(body, job) == dict(last_split=None, no_record=True, source_updated="2026-11-29")
+    with pytest.raises(ValueError, match="식별"):
+        reg._split_status(body, ("NYSE", "OTHER", "USD", "NYSE"))
+    with pytest.raises(ValueError, match="기준일"):
+        reg._split_status(body.replace(b"This stock does not have any record of stock splits.", b"Unavailable"), job)
+
+
+def test_frozen_extension_needs_independent_close_and_split_coverage(package):
+    from private_accounts import live_valuation, price_history
+    from agents.equities import daily_bars
+    key = make_panel(package)
+    baseline = reg.calculate(package)
+    _, old_meta, groups = reg.read_panel(package, frozen={"US": [key], "KR": []})
+    day = old_meta["days"]["US"]
+    end = (date.fromisoformat(day) + timedelta(days=1)).isoformat()
+    target = {"US": end, "KR": day}
+    stamp = "2025-01-01T20:00:00+00:00"
+    item = groups["US"][0]
+    close = str(item["bars"][-1]["decimal"])
+    bars = [(day, close, close, close, close), (end, "14", "14", "14", "14")]
+    with live_valuation.connection(package, write=True) as db:
+        price_history.install(db)
+        price_history.persist(db, key, item["source"], bars, stamp)
+        bench = ("AMEX", "SPY", "USD")
+        price_history.persist(db, bench, daily_bars.endpoint((*bench, "AMEX")), bars, stamp)
+    # Prices alone and corporate-action coverage older than the date cannot advance the frozen experiment.
+    assert reg.calculate(package, days=target) == baseline
+    proof = dict(url=daily_bars.listed_history_url(reg._job(item)), target=end, checked=stamp,
+                 bars=bars, source_updated=day, no_record=True, last_split=None)
+    def save():
+        intelligence.update_json(package, reg.PRICE_PROOFS, {}, lambda _: {"/".join(key): proof})
+    save()
+    assert reg.calculate(package, days=target) == baseline
+    proof.update(source_updated=end, last_split=end, no_record=False)
+    save()
+    assert reg.calculate(package, days=target) == baseline
+    proof.update(no_record=True, last_split=None, bars=[bars[0], (end, "14", "15", "14", "15")])
+    save()
+    assert reg.calculate(package, days=target) == baseline
+    proof.update(bars=bars)
+    save()
+    fresh = reg.calculate(package, days=target)
+    assert len(fresh) == 4 and all(fresh[k] != baseline[k] for k in fresh)
+    with reg.database(package) as db:
+        result = reg.summary(db, "trend-252")[0]["result"]
+        assert result["days"] == target and result["base_days"] == old_meta["days"]
+        row = result["markets"]["US"]["rows"][0]
+        assert row["last"] == end and row["extension"]["independent_closes"] == ["14"]
+        assert db.execute("SELECT count(*) FROM experiment").fetchone()[0] == 8
+        assert db.execute("SELECT count(*) FROM verified_extension").fetchone()[0] == 1
+    # A new retrieval timestamp for unchanged source values cannot create a new backtest.
+    with live_valuation.connection(package, write=True) as db:
+        db.execute("UPDATE price_bar SET seen='2025-01-02T20:00:00+00:00'")
+    assert reg.calculate(package, days=target) == fresh

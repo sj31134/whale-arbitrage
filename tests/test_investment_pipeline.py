@@ -79,7 +79,8 @@ def public_fixture(s):
 def test_ten_analysts_five_agents_and_private_joins(local):
     directory, package = local
     states = intel.collect(package, fetcher=public_fixture)
-    assert set(states.values()) == {"수집 완료"}
+    assert all(states[c["id"] + "/" + s["id"]] == "수집 완료"
+               for c in intel.catalog() for s in c["sources"] if "url" in s)
     b = intel.board(directory, package)
     assert len(b["categories"]) == 10 and all(c["observations"] for c in b["categories"].values())
     with_property = next(p for p in b["positions"] if p["symbol"] == "PROPERTY")
@@ -98,6 +99,23 @@ def test_ten_analysts_five_agents_and_private_joins(local):
     b = intel.board(directory, package)
     assert ("USD", "100") in monitor.totals(b["accounts"])
     assert (package / ".local" / intel.CACHE).stat().st_mode & 0o777 == 0o600
+
+
+def test_rereading_old_local_source_preserves_records_and_flags_age(local, monkeypatch):
+    directory, package = local
+    rows = [feeds.observation("기존 자료", "지표", "2000-01-01", "registry", "원문 확인")]
+    monkeypatch.setattr(feeds, "local_feed", lambda *_: rows)
+    key = "fundamentals/registry"
+    assert intel.collect(package, "fundamentals", offline=True)[key] == intel.LOCAL_STALE
+    hit = intel.private_json(package, intel.CACHE, {})[key]
+    assert hit["items"] == rows and hit["collected"]
+    intel.update_json(package, intel.CACHE, {}, lambda d: {**d, key: dict(hit, status="수집 완료")})
+    runs = intel.board(directory, package)["categories"]["fundamentals"]["runs"]
+    assert next(r for r in runs if r["source_id"] == "registry")["status"] == intel.LOCAL_STALE
+    rows.append(feeds.observation("당일 자료", "지표", datetime.now(intel.KST).date(),
+                                  "registry", "당일 확인"))
+    assert intel.collect(package, "fundamentals", offline=True)[key] == "수집 완료"
+    assert len(intel.private_json(package, intel.CACHE, {})[key]["items"]) == 2
 
 
 def test_market_checkpoint_cutoff_and_desk_scope(local):

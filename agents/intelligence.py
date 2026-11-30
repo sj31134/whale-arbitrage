@@ -34,6 +34,7 @@ CACHE = "analyst_observations.json"
 CAPTURE_FILE = "public_source_captures.json"
 NOTES = "investment_notes.json"
 MARKET_CHECKS = "market_checkpoints.json"
+LOCAL_STALE = "로컬 자료 읽음 · 관측 기준일 경과"
 
 
 SOURCE_ROLES = {
@@ -86,34 +87,40 @@ def update_json(package, name, default, update):
         os.close(lock)
 
 
-def collect(package, selected=None, offline=False, fetcher=feeds.fetch, *, domains=None):
+def collect(package, selected=None, offline=False, fetcher=feeds.fetch, *, domains=None, exclude_sources=()):
     definitions = catalog()
     if selected and selected not in {c["id"] for c in definitions}:
         raise ValueError("알 수 없는 정보 범주입니다.")
     if domains is not None and (not domains or not set(domains) <= set(DOMAINS)):
         raise ValueError("담당 분야를 확인하세요.")
-    now = datetime.now(timezone.utc).isoformat(timespec="microseconds")
+    started = datetime.now(timezone.utc)
+    now = started.isoformat(timespec="microseconds")
+    today = started.astimezone(KST).date()
     jobs = [
-        (c["id"], s)
+        (c["id"], c["stale_days"], s)
         for c in definitions
         if not selected or c["id"] == selected
         for s in c["sources"]
         if s["kind"] != "portfolio" and (not offline or "url" not in s)
+        and (c["id"] + "/" + s["id"]) not in exclude_sources
         and (domains is None or set(domains).intersection(c["agents"], SOURCE_ROLES.get(s["id"], DOMAINS)))
     ]
 
     def run(job):
-        cat, s = job
+        cat, stale_days, s = job
         key = cat + "/" + s["id"]
         try:
             items = feeds.read_public(s, fetcher(s), now) if "url" in s else feeds.local_feed(s, ROOT)
             if not items:
                 raise feeds.SourceUnavailable("관측값 없음")
             unique = {(r["title"], r["as_of"], r["origin"]): r for r in items}
+            status = "수집 완료"
+            if "url" not in s and all(outdated(r["as_of"], stale_days, today) for r in unique.values()):
+                status = LOCAL_STALE
             return key, dict(
                 attempt=now,
                 collected=datetime.now(timezone.utc).isoformat(timespec="microseconds"),
-                status="수집 완료",
+                status=status,
                 via="공개 API" if "url" in s else "로컬 연구 자료",
                 items=list(unique.values()),
             )
@@ -240,11 +247,14 @@ def board(directory, package, *, include_pnl=False, quote_book=None, live=False)
             hit = cache.get(cid + "/" + s["id"], {})
             observations = hit.get("items", [])
             stale = [outdated(r["as_of"], cat["stale_days"], today) for r in observations]
+            status = hit.get("status", "미수집")
+            if "url" not in s and status == "수집 완료" and stale and all(stale):
+                status = LOCAL_STALE
             sources.append(
                 dict(
                     source_id=s["id"],
                     label=s["label"],
-                    status=hit.get("status", "미수집"),
+                    status=status,
                     attempt=hit.get("attempt"),
                     collected=hit.get("collected"),
                     via=hit.get("via"),

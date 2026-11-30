@@ -61,7 +61,7 @@ def parse(key, data, now):
     return result
 
 
-def refresh(package, fetcher=feeds.fetch):
+def refresh(package, fetcher=feeds.fetch, *, selected=None):
     at = datetime.now(timezone.utc).isoformat(timespec="microseconds")
 
     def run(key):
@@ -82,7 +82,7 @@ def refresh(package, fetcher=feeds.fetch):
         return key, dict(attempt=at, status=status)
 
     with ThreadPoolExecutor(max_workers=3) as pool:
-        results = dict(pool.map(run, URLS))
+        results = dict(pool.map(run, URLS if selected is None else selected))
 
     def merge(cache):
         for key, result in results.items():
@@ -100,7 +100,8 @@ def refresh(package, fetcher=feeds.fetch):
             old["rows"] = list(rows.values())
             old["success"] = max(result["success"], old.get("success") or "")
         return cache
-    intel.update_json(package, CACHE, {}, merge)
+    if results:
+        intel.update_json(package, CACHE, {}, merge)
     return {key: result["status"] for key, result in results.items()}
 
 

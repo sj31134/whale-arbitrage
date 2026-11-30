@@ -60,6 +60,8 @@ def _has_session_close(row, days, now):
     try:
         if not contrarian_value.public_document(row.get("price_source")):
             return False
+        if market == "KR" and row["price_source"].startswith(("https://api.finance.naver.com/siseJson", "https://fchart.stock.naver.com/")):
+            return False
         stamp = row["price_as_of"]
         if len(stamp) == 10:
             day = date.fromisoformat(stamp)
@@ -133,9 +135,17 @@ def _stock_tournament(radar, disc, regime, days, now, ledger):
     core_cands, core_track = _source_track(disc, days, now)
     eliminated = []
     survivors = []
+    missing_value = 0
+    rejected = 0
     for c in contrarian_cands:
-        if not _verified_value(c, ledger, now):
-            reason = "독립 가치평가의 공시·산정 근거 미확인"
+        if c.get("ex_tenbagger") or c.get("overheated"):
+            reason = "관측 가격의 과열·고점 배수 기준 미달"
+        elif c.get("piotroski_3") in (1, 2) or c.get("gov_tier") == "G2":
+            reason = "Piotroski 3개 항목 또는 거버넌스 등급 기준 미달"
+        elif not _verified_value(c, ledger, now):
+            missing_value += 1
+            eliminated.append(dict(symbol=c["symbol"], name=c["name"], league="역발상", reason="독립 가치평가의 공시·산정 근거 미확인"))
+            continue
         elif c["margin_pct"] < 25.0:
             reason = "독립 가치평가의 안전마진 25% 미달"
         elif not c.get("trap_shield_ok"):
@@ -147,8 +157,11 @@ def _stock_tournament(radar, disc, regime, days, now, ledger):
         else:
             survivors.append(c)
             continue
+        rejected += 1
         eliminated.append(dict(symbol=c["symbol"], name=c["name"], league="역발상", reason=reason))
 
+    contrarian_track.update(missing_valuation=missing_value, criteria_failed=rejected,
+                            missing_inputs=radar.get("missing_inputs", {}))
     def contrarian_rank(c):
         return float(c["total"]) + {"G0": 6.0, "G1": 2.0}[c["gov_tier"]]
 
@@ -170,8 +183,13 @@ def _stock_tournament(radar, disc, regime, days, now, ledger):
                     runner["name"] + " (" + runner["symbol"] + ")", candidate["symbol"],
                     contrarian_rank(candidate), contrarian_rank(runner), contrarian_track["reason"]))
         else:
-            reason = "독립 가치평가 또는 역발상 선발 요건을 확인한 후보가 없습니다."
-            contrarian_track.update(status="no_qualifier", reason=reason)
+            if missing_value:
+                contrarian_track.update(status="partial", reason=f"독립 가치평가 근거 대기 {missing_value}건 · 확인된 기준 미달 {rejected}건")
+            else:
+                contrarian_track.update(status="no_qualifier", reason=f"검증한 후보 {rejected}건 모두 선발 기준 미달")
+    if contrarian_track.get("missing_inputs"):
+        counts = " · ".join(f"{k} 미확인 {v}건" for k,v in contrarian_track["missing_inputs"].items())
+        contrarian_track["reason"] = (contrarian_track["reason"] + " " + counts).strip()
 
     if core_track["status"] == "complete" and any(
             c.get("inputs_partial") or not isinstance(c.get("total"), (int, float))
@@ -335,6 +353,9 @@ def run_tournament(package=None, *, now=None, completed_days=None, persist=True)
     days = {m: discovery.price_window(m, now, completed_days[m] if completed_days else None)[0]
             for m in ("KR", "US")}
     disc = discovery.read(package) or {}
+    close = intel.private_json(package, discovery.CLOSE_FILE, {})
+    if close.get("target_days") == days:
+        disc = close
     regime = _live_regime_phase(disc, days)
     radar = contrarian.read(package, now=now) or {}
     ledger = reports.read(package) if package is not None else {}

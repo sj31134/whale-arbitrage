@@ -325,8 +325,9 @@ def run(argv, directory, source_root=None):
         if not args.retry_failed:
             hold_replay.refresh_prices(package)
         print(json.dumps(result, ensure_ascii=False))
-        if result["partial"] or result["failed"] or (
-                result["listing_checked"] and result["listing_status"] != "수집 완료"):
+        if (result["partial"] or result["failed"] or
+                (result["listing_checked"] and result["listing_status"] != "수집 완료") or
+                (result["etn"]["checked"] and result["etn"]["status"] != "수집 완료")):
             raise SystemExit(1)
     elif args.cmd == "daily-review":
         if package is None:

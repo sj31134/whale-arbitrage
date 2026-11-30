@@ -195,6 +195,7 @@ def server(directory, port=8765, package=None, *, identity_key=None):
                     if room == research_chat.MANAGER:
                         panels = chat_page.manager_sections(directory, package, route, query.get("screen","all"),
                                                             research_update=self.headers.get("X-Research-Sections") == "1",
+                                                            include_reports=True, show_all=query.get("all") == "1",
                                                             position=query.get("position"),frame=query.get("frame","day"))
                     else:
                         panels = live_panel.panel(directory, package)

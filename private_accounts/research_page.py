@@ -1,15 +1,17 @@
 """Local manager queue, feed provenance and prospective investment review."""
 from decimal import Decimal
 import secrets
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
+from math import isfinite
+from zoneinfo import ZoneInfo
 import re
 from html import escape
 from urllib.parse import urlencode
 
-from agents import intelligence as intel
+from agents import intelligence as intel, market_prices
 from agents.equities.daily_bars import BSTOCKS
 from agents.portfolio import CASH_NAMES, normalize, portfolio_accounts
-from . import evidence_pipeline as evidence, chat_page, crash_risk, live_panel, live_valuation, price_history, reports, research_book as book, store, visuals
+from . import evidence_pipeline as evidence, chat_page, crash_risk, discovery, market_review, live_panel, live_valuation, price_history, reports, research_book as book, store, visuals
 
 e = escape
 
@@ -79,7 +81,6 @@ def _is_tax_sheltered(alias):
 
 def _holding_prefill_href(base, h):
     ccy = h["ccy"]
-    px = float(Decimal(h["price"]))
     fmt = (lambda v: str(round(v))) if ccy == "KRW" else (lambda v: f"{v:.2f}")
     inst = h.get("inst")
     code = inst[1] if inst else h["symbol"]
@@ -95,38 +96,111 @@ def _holding_prefill_href(base, h):
     params = dict(
         asset=f"{h['symbol']} ({code})" if code != h["symbol"] else h["symbol"],
         currency=ccy,
-        entry=fmt(px),
-        bear=fmt(px * 0.90),
-        base=fmt(px * 1.26),
-        bull=fmt(px * 1.48),
         price_source=src_url,
     )
+    if h.get("quote") and h["quote"]["ccy"] == ccy:
+        px = float(h["quote"]["price"])
+        params.update(entry=fmt(px), bear=fmt(px * 0.90), base=fmt(px * 1.26), bull=fmt(px * 1.48),
+                      price_source=h["quote"]["source"])
     return e(base + "/research?" + urlencode(params) + "#create")
 
 
-def _tech_snapshot(db, key, cur_price=None):
-    if db is None or not key:
+def _market_clock(venue, now, windows):
+    market = "KR" if venue == "KRX" else "US" if venue in market_prices.AMERICA else None
+    if market:
+        day, active = windows[market]
+        zone = intel.KST if market == "KR" else ZoneInfo("America/New_York")
+        close = datetime.combine(date.fromisoformat(day), discovery._session_hours(market, day)[1], zone)
+        return market, day, active, close
+    close = now.astimezone(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
+    return None, (close.date() - timedelta(days=1)).isoformat(), None, close
+
+
+def _cockpit_price(db, key, qb, now, windows):
+    if not key:
         return None
-    rows, _ = price_history.series(db, key)
-    if len(rows) < 20:
+    venue, symbol, ccy = key
+    market, day, active, end = _market_clock(venue, now, windows)
+    quote_venue = "binance" if venue == "BINANCE_B" else venue
+    raw = next((r for r in qb.index.get(normalize(symbol), ())
+                if (r["venue"], r["symbol"], r["currency"]) == (quote_venue, symbol, ccy)), None)
+    if market:
+        candidates = [raw] if raw else []
+        if not active and db and db.execute("SELECT 1 FROM sqlite_master WHERE name='session_close'").fetchone():
+            close = db.execute("""SELECT closing AS price,source_at AS at,feed,seen
+                    FROM session_close WHERE (venue,symbol,currency,day)=(?,?,?,?)""", (*key, day)).fetchone()
+            if close:
+                candidates.append(dict(close, session="CLOSE", page=1))
+        for candidate in candidates:
+            if not crash_risk._equity_trade(candidate, key, market, now, day, active):
+                continue
+            at = datetime.fromisoformat(candidate["at"])
+            delay = crash_risk._number(candidate.get("delay") or 0)
+            if not active or (delay is not None and 0 <= delay <= 30 and
+                              now - at <= timedelta(minutes=4 + float(delay))):
+                return dict(price=Decimal(candidate["price"]), ccy=ccy, at=candidate["at"],
+                            source=market_prices.origin(candidate["feed"], candidate.get("page", 1)),
+                            basis="정규장 체결" if active else "완료 종가")
+        if active:
+            return None
+    else:
+        allowed = {"upbit": ("upbit", "upbit_stream", "upbit_sample"), "binance": ("binance", "binance_stream"),
+                   "KRAKEN_X": ("kraken_x",), "BINANCE_B": ("binance", "binance_stream",)}
+        if venue not in allowed:
+            return None
+        if raw and raw.get("feed") in allowed[venue]:
+            at, seen = (crash_risk._observed(raw.get(k), now) for k in ("at", "seen"))
+            price = crash_risk._number(raw.get("price"))
+            if at and seen and now - timedelta(minutes=4) <= at <= seen and price and price > 0:
+                return dict(price=price, ccy=ccy, at=raw["at"],
+                            source=market_prices.origin(raw["feed"], raw.get("page", 1)), basis="거래소 시세")
+        # A continuously traded token needs a current quote for today's decision.
         return None
-    closes = [float(r["closing"]) for r in rows]
-    cur = float(cur_price) if cur_price is not None else closes[-1]
-    if cur <= 0:
+    if db:
+        for bar in db.execute(f"""SELECT closing,source,seen FROM price_bar WHERE
+                (venue,symbol,currency,day)=(?,?,?,?) AND {price_history.VENUE_BARS} ORDER BY seen DESC""",
+                (*key, day)):
+            seen = crash_risk._observed(bar["seen"], now)
+            price = crash_risk._number(bar["closing"])
+            if seen and end <= seen and bar["source"].startswith("https://") and price and price > 0:
+                return dict(price=price, ccy=ccy, at=day, source=bar["source"], basis="완료 종가")
+    return None
+
+
+def _tech_snapshot(db, key, now, windows):
+    if db is None or not key or key[0] not in ("KRX", *market_prices.AMERICA, "BINANCE_B", "KRAKEN_X", "upbit", "binance"):
         return None
-    series = closes + ([cur] if cur_price is not None and abs(cur - closes[-1]) > 1e-9 else [])
+    rows, source = price_history.series(db, key)
+    market, day, _, end = _market_clock(key[0], now, windows)
+    rows = [r for r in rows if r["day"] <= day and crash_risk._observed(r["seen"], now)]
+    if (not source or not source.startswith("https://") or not rows or rows[-1]["day"] != day
+            or crash_risk._observed(rows[-1]["seen"], now) < end):
+        return None
+    series = []
+    expected = date.fromisoformat(day)
+    for row in reversed(rows[-60:]):
+        if row["day"] != expected.isoformat():
+            break
+        price = crash_risk._number(row["closing"])
+        if not price or price <= 0 or not isfinite(float(price)):
+            break
+        series.append(float(price))
+        expected -= timedelta(days=1)
+        while market and not market_review.is_session_day(market, expected):
+            expected -= timedelta(days=1)
+    series.reverse()
+    if len(series) < 20:
+        return None
+    cur = series[-1]
     ma20 = sum(series[-20:]) / 20
     ma60 = sum(series[-60:]) / 60 if len(series) >= 60 else None
-    high60 = max(series[-60:]) if len(series) >= 60 else max(series)
-    diffs = [b - a for a, b in zip(series[-15:], series[-14:])] if len(series) >= 15 else []
-    rsi = None
-    if len(diffs) == 14:
-        up = sum(d for d in diffs if d > 0) / 14
-        dn = sum(-d for d in diffs if d < 0) / 14
-        rsi = 100.0 if dn == 0 else 100.0 - (100.0 / (1.0 + up / dn))
+    diffs = [b - a for a, b in zip(series[-15:], series[-14:])]
+    up = sum(d for d in diffs if d > 0)
+    dn = sum(-d for d in diffs if d < 0)
+    rsi = 100.0 * up / (up + dn) if up + dn else 50.0
     pct20 = (cur / ma20 - 1) * 100
     pct60 = (cur / ma60 - 1) * 100 if ma60 else None
-    dd60 = (cur / high60 - 1) * 100
+    dd60 = (cur / max(series) - 1) * 100 if len(series) == 60 else None
     if ma60 and cur >= ma20 and cur >= ma60:
         label = "상승 추세 안착 (20·60일선 위)"
     elif cur >= ma20:
@@ -137,31 +211,45 @@ def _tech_snapshot(db, key, cur_price=None):
         label = f"바닥 반등 시도 (RSI {rsi:.0f} · 20일선 {pct20:+.1f}%)"
     else:
         label = f"추세선 아래 (20일선 {pct20:+.1f}%)"
-    return dict(cur=cur, ma20=ma20, ma60=ma60, pct20=pct20, pct60=pct60, dd60=dd60, rsi=rsi, label=label)
+    return dict(day=day, source=source, ccy=key[2], cur=cur, ma20=ma20, ma60=ma60,
+                pct20=pct20, pct60=pct60, dd60=dd60, rsi=rsi, label=label)
 
 
-def action_cockpit(directory, package, base, quote_book=None, accounts=None, *, limits=None):
+def _us_session(now):
+    zone = ZoneInfo("America/New_York")
+    day = now.astimezone(zone).date()
+    while True:
+        opening, closing = discovery._session_hours("US", day.isoformat())
+        end = datetime.combine(day, closing, zone)
+        if market_review.is_session_day("US", day) and now < end:
+            return datetime.combine(day, opening, zone).astimezone(intel.KST), end.astimezone(intel.KST)
+        day += timedelta(days=1)
+
+
+def action_cockpit(directory, package, base, quote_book=None, accounts=None, *, limits=None, now=None):
     """Plain-Korean loss post-mortem, market/technical verdict, and per-holding action table."""
     if package is None and directory is None and accounts is None:
         return ""
+    now = now or datetime.now(intel.KST)
+    windows = {m: discovery.price_window(m, now) for m in ("US", "KR")}
     qb = quote_book if quote_book is not None else live_valuation.read(package)
     accs = accounts if accounts is not None else portfolio_accounts(directory, package, include_pnl=True, quote_book=qb)
     if not any(a.get("marks") for a in accs):
         return '<div id="action-cockpit" data-watch></div>'
 
     if limits is None:
-        limits = crash_risk.cash_limits(directory, package, accs, qb)
+        limits = crash_risk.cash_limits(directory, package, accs, qb, now=now)
+    us_open, us_close = _us_session(now)
     cash_ready = limits["cash_floor"] in ("충족", "미달")
     currency_totals = limits["currency_totals"]
 
-    # Map registered active hypotheses by normalized name and 6-digit KRX/US symbol
+    # Match a registered name or explicit instrument identifier before repricing.
     idea_map = {}
     for row in book.entries(package):
         if row["result"]:
             continue
         a = row["a"]
-        m = book.metrics(a)
-        info = dict(a=a, m=m)
+        info = dict(a=a, due=row["due"])
         idea_map[normalize(a["asset"]).replace(" ", "")] = info
         base_tok = normalize(a["asset"].split("·")[0].split("(")[0]).replace(" ", "")
         if base_tok:
@@ -170,9 +258,6 @@ def action_cockpit(directory, package, base, quote_book=None, accounts=None, *, 
             idea_map[ex_hit] = info
         for par_hit in re.findall(r"\(([0-9A-Z]{1,10})\)", a["asset"].upper()):
             idea_map[par_hit] = info
-        for code_hit in re.findall(r"\b([0-9A-Z]{2,8})\b", a["asset"].upper()):
-            if code_hit not in {"CLASS", "RWA", "TOKEN", "ETF", "ADR", "INC", "CORP", "USD", "KRW", "NASDAQ", "NYSE", "AMEX", "BINANCE", "KRX"}:
-                idea_map.setdefault(code_hit, info)
         url_code = re.search(r"(?:code=|/stock/|symbol=|/krx/)(\d{6})", a["price_source"])
         if url_code:
             idea_map[url_code.group(1)] = info
@@ -181,10 +266,9 @@ def action_cockpit(directory, package, base, quote_book=None, accounts=None, *, 
     holdings = []
     with live_valuation.connection(package) as db:
         has_bars = bool(db and db.execute("SELECT 1 FROM sqlite_master WHERE name='price_bar'").fetchone())
-        kr_bench = _tech_snapshot(db if has_bars else None, ("KRX", "069500", "KRW"),
-                                  (qb.match("kis", "069500", "KRW", ("stock:KR:069500",)) or {}).get("price"))
-        us_bench = _tech_snapshot(db if has_bars else None, ("AMEX", "SPY", "USD"),
-                                  (qb.match("kis", "SPY", "USD", ("stock:US:SPY",)) or {}).get("price"))
+        bars = db if has_bars else None
+        kr_bench = _tech_snapshot(bars, ("KRX", "069500", "KRW"), now, windows)
+        us_bench = _tech_snapshot(bars, ("AMEX", "SPY", "USD"), now, windows)
         for acc in accs:
             prov, alias = acc["provider"], acc["account"]
             for m in acc["marks"]:
@@ -206,7 +290,12 @@ def action_cockpit(directory, package, base, quote_book=None, accounts=None, *, 
                         bucket["losers"].append((gain, m["symbol"]))
                 inst = m.get("instrument")
                 hist_key = price_history.local_history_key(db if has_bars else None, prov, m) if has_bars else inst
-                tech = _tech_snapshot(db if has_bars else None, hist_key, m.get("market_price") or m.get("price"))
+                if not hist_key:
+                    raw = qb.match(prov, m["symbol"], ccy, m.get("direct_ids", ()))
+                    if raw:
+                        hist_key = (raw["venue"], raw["symbol"], raw["currency"])
+                quote = _cockpit_price(bars, hist_key, qb, now, windows)
+                tech = _tech_snapshot(bars, hist_key, now, windows)
                 matched_idea = None
                 for k_try in (
                     inst[1].upper() if inst else "",
@@ -216,13 +305,27 @@ def action_cockpit(directory, package, base, quote_book=None, accounts=None, *, 
                     if k_try and k_try in idea_map:
                         matched_idea = idea_map[k_try]
                         break
+                registered = matched_idea is not None
+                hold_reason = ""
+                if matched_idea and matched_idea["due"] < now.astimezone(intel.KST).date().isoformat():
+                    hold_reason = "가설 재검토 기한 경과 · " + matched_idea["due"]
+                elif not quote:
+                    hold_reason = "현재 시세·완료 종가 확인 대기"
+                elif matched_idea and matched_idea["a"]["currency"] != quote["ccy"]:
+                    hold_reason = "시세·평가·가설 통화 대조 필요"
+                if matched_idea and not hold_reason:
+                    scenario = dict(matched_idea["a"], entry=str(quote["price"]))
+                    matched_idea = dict(matched_idea, m=book.metrics(scenario))
+                else:
+                    matched_idea = None
                 qty = Decimal(m["qty"])
                 cost_unit = ((val - gain) / qty) if (val is not None and gain is not None and qty > 0) else None
                 holdings.append(dict(
                     provider=prov, alias=alias, symbol=m["symbol"], ccy=ccy,
                     price=m["price"], val=val, gain=gain, rate=m.get("rate"),
                     weight=m.get("weight_pct"), breakeven=cost_unit,
-                    idea=matched_idea, tech=tech, inst=inst,
+                    idea=matched_idea, tech=tech, inst=inst, quote=quote, hold_reason=hold_reason, registered=registered,
+                    mark_at=m.get("at") or acc.get("as_of"),
                 ))
 
     if not holdings:
@@ -251,7 +354,7 @@ def action_cockpit(directory, package, base, quote_book=None, accounts=None, *, 
             names = ", ".join(e(s) for _, s in top_losers)
             loss_bullets.append(
                 f"<li><b>{e(ccy)} 계좌 현황:</b> 순평가손익 <b>{_fmt_num(b['net_gain'], ccy)} {e(ccy)}</b>{_kor_unit(b['net_gain'], ccy)} "
-                f"(현재 자산에서 <b>+{rec_pct:.1f}%</b> 수익이 나야 원금 복구) · "
+                f"(저장된 평가액 기준 원금 복구에 필요한 수익 <b>+{rec_pct:.1f}%</b>) · "
                 f"전체 손실의 <b>{top_share:.0f}%</b>가 <b>{names}</b>에서 발생했습니다.</li>"
             )
         else:
@@ -272,7 +375,7 @@ def action_cockpit(directory, package, base, quote_book=None, accounts=None, *, 
             f'<abbr title="최근 20거래일 평균 주가(단기 추세선)">20일선</abbr> 대비 <b>{kr_bench["pct20"]:+.1f}%</b>'
             + (f', <abbr title="최근 60거래일 평균 주가(중기 수급선)">60일선</abbr> 대비 <b>{kr_bench["pct60"]:+.1f}%</b>' if kr_bench["pct60"] is not None else "")
             + (f', <abbr title="0~100 단기 과열·침체 지표 (30 이하 과매도, 70 이상 과열)">RSI</abbr> <b>{kr_bench["rsi"]:.0f}</b>' if kr_bench["rsi"] is not None else "")
-            + "</li>"
+            + f' · 완료일 {e(kr_bench["day"])} · <a href="{e(kr_bench["source"])}">일봉 원천</a></li>'
         )
     else:
         tech_bullets.append("<li>한국 지수 완료 일봉과 이동평균선을 확인하는 중입니다.</li>")
@@ -280,7 +383,7 @@ def action_cockpit(directory, package, base, quote_book=None, accounts=None, *, 
         tech_bullets.append(
             f'<li><b>미국 시장 차트(SPY 기준):</b> <abbr title="최근 20거래일 평균 주가">20일선</abbr> 대비 <b>{us_bench["pct20"]:+.1f}%</b>'
             + (f', <abbr title="0~100 단기 과열·침체 지표">RSI</abbr> <b>{us_bench["rsi"]:.0f}</b>' if us_bench["rsi"] is not None else "")
-            + "</li>"
+            + f' · 완료일 {e(us_bench["day"])} · <a href="{e(us_bench["source"])}">일봉 원천</a></li>'
         )
 
     # Classify each holding into unmistakable action buckets (Core / Semi-Core Hold / Priority Trim / Watch)
@@ -337,23 +440,36 @@ def action_cockpit(directory, package, base, quote_book=None, accounts=None, *, 
         )
         rwa_badge = ""
         rwa_tip = ""
-        if is_rwa and h.get("price") is not None:
-            under_t = "BRK-B" if sym_up[:-1] == "BRKB" else sym_up[:-1]
-            uq = qb.match("kis", under_t, "USD", (f"stock:US:{under_t}",))
-            if uq and Decimal(uq["price"]) > 0:
-                peg = (Decimal(h["price"]) / Decimal(uq["price"]) - 1) * 100
-                rwa_badge = f' <span class="badge-info">RWA · 본주대비 {peg:+.2f}%</span>'
-                if abs(peg) >= Decimal("2"):
-                    rwa_tip = f" <b>(개장 전 RWA 괴리 {peg:+.2f}% · 23:30 본장 개장 전 시장가 추격 금지, 중복 축소 시 본주보다 RWA(왕복 50bp·수탁위험) 우선 정리 유리)</b>"
-            else:
-                rwa_badge = ' <span class="badge-info">미국주식 RWA 토큰</span>'
+        if is_rwa:
+            rwa_badge = ' <span class="badge-info">미국주식 RWA 토큰</span>'
+            under = "BRK-B" if sym_up == "BRKBB" else sym_up[:-1]
+            base_row = qb.match("kis", under, "USD", (f"stock:US:{under}",))
+            underlying = _cockpit_price(None, (base_row["venue"], under, "USD"), qb, now, windows) if base_row else None
+            token = h["quote"]
+            if token and underlying:
+                fx = (Decimal(1) if token["ccy"] == "USD" else
+                      crash_risk._conversion(qb.usdt_usd, now - timedelta(minutes=4), now)
+                      if token["ccy"] == "USDT" else None)
+                if fx:
+                    peg = (token["price"] * fx / underlying["price"] - 1) * 100
+                    rwa_badge += f' <span class="badge-info">본주 {e(underlying["basis"])} 대비 {peg:+.2f}%</span>'
+                    rwa_tip = f' 본주 기준 {e(stamp(underlying["at"]))} · <a href="{e(underlying["source"])}">원천</a>.'
         shelter_badge = ' <span class="badge-info">절세계좌 보호</span>' if sheltered else ""
         extra_badges = shelter_badge + rwa_badge
         gross = ccy_totals.get(ccy, {}).get("gross_loss", Decimal(0))
         loss_share = (f" · 손실비중 {(-h['gain'] / gross * 100):.0f}%"
                       if h["gain"] is not None and h["gain"] < 0 and gross > 0 else "")
         trim_for_cash = False
-        if not cash_ready:
+        if h["hold_reason"]:
+            counts["watch"] += 1
+            label = h["hold_reason"]
+            guide = "오늘 수치 판단 보류."
+            if not h["registered"]:
+                guide += (" 가설 미등록 주요 보유주 · 검증 시급." if h.get("weight") is not None
+                          and Decimal(h["weight"]) >= 10 else " 가설 미등록.")
+                guide += f' <a class="chip" href="{_holding_prefill_href(base, h)}">원클릭 가설 검증 채우기 →</a>'
+            badge = f'<span class="badge-info">{e(label)}</span>' + extra_badges
+        elif not cash_ready:
             if idea:
                 if idea["m"]["qualifies"]:
                     group, label = "core", "등록 가설 · 3관문 충족"
@@ -363,7 +479,7 @@ def action_cockpit(directory, package, base, quote_book=None, accounts=None, *, 
                     group, label = "watch", "등록 가설 검토"
                 counts[group] += 1
                 badge = f'<span class="badge-info">{label}</span>' + extra_badges
-                guide = (f"가설 등록 당시 기대수익 {idea['m']['expected']:+.1f}% · "
+                guide = (f"확인 시세 기준 기대수익 {idea['m']['expected']:+.1f}% · "
                          f"안전마진 {idea['m']['margin']:.1f}%. 현재 차트와 철회 조건을 대조하세요.")
             else:
                 counts["watch"] += 1
@@ -377,10 +493,11 @@ def action_cockpit(directory, package, base, quote_book=None, accounts=None, *, 
             counts["core"] += 1
             badge = '<span class="badge-pass">1순위 · 핵심 집중·보유</span>' + extra_badges
             m_info, a_info = idea["m"], idea["a"]
-            close_slot = "마감 20분 전(정규 05:40 / 단축장 02:40 KST)" if ccy == "USD" else "15:15 종가"
-            open_avoid = "개장 첫 30분(23:30~00:00 KST) 호가 왜곡" if ccy == "USD" else "장초반 급등"
+            native = a_info["currency"]
+            close_slot = f"마감 20분 전({us_close - timedelta(minutes=20):%H:%M} KST)" if ccy == "USD" else "15:15 종가"
+            open_avoid = f"개장 첫 30분({us_open:%H:%M}~{us_open + timedelta(minutes=30):%H:%M} KST) 호가 왜곡" if ccy == "USD" else "장초반 급등"
             pullback_note = (
-                f"20일선({_fmt_num(tech['ma20'], ccy)}) 눌림(60%) 또는 수급 확인 {close_slot} 선발교체(40%)"
+                f"20일선({_fmt_num(tech['ma20'], tech['ccy'])} {e(tech['ccy'])}) 눌림(60%) 또는 수급 확인 {close_slot} 선발교체(40%)"
                 if tech else f"{close_slot} 수급 확인 또는 눌림목"
             )
             dup_rwa_note = (
@@ -388,7 +505,7 @@ def action_cockpit(directory, package, base, quote_book=None, accounts=None, *, 
                 if (is_rwa and dup and len(dup["accs"]) >= 2) else ""
             )
             guide = (
-                f"<b>팔지 말고 집중할 대장주.</b> 내재가치({_fmt_num(a_info['base'], ccy)}) 대비 저평가"
+                f"<b>팔지 말고 집중할 대장주.</b> 내재가치({_fmt_num(a_info['base'], native)} {e(native)}) 대비 저평가"
                 f"(기대수익 <b>{m_info['expected']:+.1f}%</b>, "
                 f'<abbr title="내재가치 대비 현재 주가 할인율(20% 이상 권장)">안전마진</abbr> {m_info["margin"]:.0f}%). '
                 f"{open_avoid} 추격만 피하고, 비핵심주 정리 자금으로 {pullback_note}로 모아 수익을 극대화하세요."
@@ -398,11 +515,12 @@ def action_cockpit(directory, package, base, quote_book=None, accounts=None, *, 
             counts["semicore"] += 1
             badge = '<span class="badge-info">준코어 · 반등 추세 유예</span>' + extra_badges
             m_info, a_info = idea["m"], idea["a"]
+            native = a_info["currency"]
             if tech:
                 res_note = (
-                    f"20일선({_fmt_num(tech['ma20'], ccy)}) 저항 구간"
+                    f"20일선({_fmt_num(tech['ma20'], tech['ccy'])} {e(tech['ccy'])}) 저항 구간"
                     if tech["cur"] < tech["ma20"]
-                    else f"20일선({_fmt_num(tech['ma20'], ccy)}) 지지 유지 · 직전 고점 저항 구간"
+                    else f"20일선({_fmt_num(tech['ma20'], tech['ccy'])} {e(tech['ccy'])}) 지지 유지 · 직전 고점 저항 구간"
                 )
             else:
                 res_note = "단기 목표 저항 구간"
@@ -416,10 +534,11 @@ def action_cockpit(directory, package, base, quote_book=None, accounts=None, *, 
             counts["semicore"] += 1
             badge = '<span class="badge-pass">추세 보유 · 20일선 트레일링</span>' + extra_badges
             m_info, a_info = idea["m"], idea["a"]
+            native = a_info["currency"]
             guide = (
                 f"<b>달리는 정배열 승자 조기 매도 금지(11/27 미국장 오답노트 보정).</b> "
-                f"과거 가격 기준 안전마진({m_info['margin']:.1f}%)은 주가 상승으로 낮아졌으나, 현재 <b>20일선({_fmt_num(tech['ma20'], ccy)})과 "
-                f"60일선({_fmt_num(tech['ma60'], ccy)}) 위 정배열 상승 추세</b>를 유지 중인 강세 보유주입니다. "
+                f"확인 시세 기준 안전마진({m_info['margin']:.1f}%)은 주가 상승으로 낮아졌으나, 현재 <b>20일선({_fmt_num(tech['ma20'], tech['ccy'])} {e(tech['ccy'])})과 "
+                f"60일선({_fmt_num(tech['ma60'], tech['ccy'])} {e(tech['ccy'])}) 위 정배열 상승 추세</b>를 유지 중인 강세 보유주입니다. "
                 "성급히 2순위 현금화 대상으로 팔지 말고 20일선 종가 이탈 전까지 추세 수익을 끝까지 보유하세요."
                 + rwa_tip
             )
@@ -428,17 +547,18 @@ def action_cockpit(directory, package, base, quote_book=None, accounts=None, *, 
             counts["trim"] += 1
             badge = '<span class="badge-warn">2순위 · 최우선 현금화</span>' + extra_badges
             m_info, a_info = idea["m"], idea["a"]
+            native = a_info["currency"]
             tax_tip = (
                 " <b>(절세계좌 유의: 계좌 밖 인출 시 비과세 한도가 줄어드니 출금 대신 계좌 내 핵심주·지수ETF로 교체하세요.)</b>"
                 if sheltered else ""
             )
             timing_rule = (
-                "신규 추격 매수·패닉 손절은 개장 첫 30분 금지하되, <b>보유 비핵심주의 목표 지정가 매도(전일비 +1.5%↑ 갭업 Limit Ask)는 시초 갭업 유동성에 선제 게시</b>하거나 장 중반(00:30~02:00 KST) 반등 구간에 분할 매도해 달러 현금 버퍼로 바꾸세요(11/27 미국장 오답노트 반영)."
+                "신규 추격 매수·패닉 손절은 개장 첫 30분 금지하되, <b>보유 비핵심주의 목표 지정가 매도(전일비 +1.5%↑ 갭업 Limit Ask)는 시초 갭업 유동성에 선제 게시</b>하거나 장 중반 반등 구간에 분할 매도해 달러 현금 버퍼로 바꾸세요(11/27 미국장 오답노트 반영)."
                 if ccy == "USD"
                 else "장 초반(09:00~09:30) 흔들기는 피하되, 반등일 오후장 또는 외인 수급 가속 시 <b>15:10~15:20 마감 동시호가</b>에 우선 매도해 현금 35%와 1순위 대장주 자금으로 바꾸세요."
             )
             guide = (
-                f"<b>현금 버퍼 최우선 재원.</b> 기준 내재가치({_fmt_num(a_info['base'], ccy)}) 대비 기대수익({m_info['expected']:+.1f}%)·"
+                f"<b>현금 버퍼 최우선 재원.</b> 기준 내재가치({_fmt_num(a_info['base'], native)} {e(native)}) 대비 기대수익({m_info['expected']:+.1f}%)·"
                 f"안전마진({m_info['margin']:.1f}%)이 모두 낮고 시장 반등 대비 탄력도 약합니다. "
                 + timing_rule + tax_tip + rwa_tip
             )
@@ -460,7 +580,7 @@ def action_cockpit(directory, package, base, quote_book=None, accounts=None, *, 
             else:
                 trim_for_cash = h.get("weight") is not None
                 badge = '<span class="badge-warn">비중 점검 · 반등 시 축소 검토</span>' + shelter_badge
-                ma_txt = f"20일선({_fmt_num(tech['ma20'], ccy)}) 부근 반등 시 " if tech else "장중 반등 시 "
+                ma_txt = f"20일선({_fmt_num(tech['ma20'], tech['ccy'])} {e(tech['ccy'])}) 부근 반등 시 " if tech else "장중 반등 시 "
                 tax_tip = " 절세계좌이므로 출금 대신 계좌 내 핵심주 교체가 유리합니다." if sheltered else ""
                 guide = (
                     f"핵심 3관문 미확정 소액·분산 종목입니다. 계좌 압축을 위해 {ma_txt}정리하여 "
@@ -477,8 +597,8 @@ def action_cockpit(directory, package, base, quote_book=None, accounts=None, *, 
             )
             if tech:
                 guide = (
-                    f"{e(tech['label'])}. 20일 평균선({_fmt_num(tech['ma20'], ccy)}) 회복 전까지 성급한 물타기를 멈추고, "
-                    "시초 30분(23:30~00:00 KST) 변동성 진정 및 20일선 안착 확인 후 비중을 결정하세요."
+                    f"{e(tech['label'])}. 20일 평균선({_fmt_num(tech['ma20'], tech['ccy'])} {e(tech['ccy'])}) 회복 전까지 성급한 물타기를 멈추고, "
+                    "시초 30분 변동성 진정 및 20일선 안착 확인 후 비중을 결정하세요."
                     + us_prefill
                 )
             else:
@@ -490,13 +610,23 @@ def action_cockpit(directory, package, base, quote_book=None, accounts=None, *, 
             else:
                 trim_general_krw += h["val"]
 
-        cur_vs_be = f"현재 {_fmt_num(h['price'], ccy)}<br><small>본전 {_fmt_num(h['breakeven'], ccy)}</small>"
+        quote = h["quote"]
+        if quote:
+            cur_vs_be = (f'{e(quote["basis"])} {_fmt_num(quote["price"], quote["ccy"])} {e(quote["ccy"])}'
+                         f'<br><small>{e(stamp(quote["at"]))} · <a href="{e(quote["source"])}">원천</a></small>')
+        else:
+            cur_vs_be = "시세 미확인"
+        cur_vs_be += f"<br><small>본전 {_fmt_num(h['breakeven'], ccy)} {e(ccy)}</small>"
         pnl_txt = (f"<b>{_fmt_num(h['gain'], ccy)}</b> {e(ccy)}{_kor_unit(h['gain'], ccy)}<br>"
                    f"<small>{h['rate']:+.1f}%{loss_share}</small>"
                    if h["gain"] is not None and h["rate"] is not None
                    else f"{_fmt_num(h['gain'], ccy)} {e(ccy)}")
-        tech_txt = (f"{e(tech['label'])}<br><small>60일 고점 대비 {tech['dd60']:+.1f}%</small>"
-                    if tech else "<small>일봉 축적 중 · 현재가 연결됨</small>")
+        pnl_txt += f'<br><small>저장 평가 기준 {e(stamp(h["mark_at"]))}</small>'
+        tech_txt = "<small>최근 완료 거래일의 연속 일봉 미확인</small>"
+        if tech:
+            drawdown = f" · 60일 고점 대비 {tech['dd60']:+.1f}%" if tech["dd60"] is not None else ""
+            tech_txt = (f'{e(tech["label"])}<br><small>완료일 {e(tech["day"])} · {e(tech["ccy"])}'
+                        f' · <a href="{e(tech["source"])}">일봉 원천</a>{drawdown}</small>')
         rows_html.append(
             f"<tr><td>{badge}</td>"
             f"<td><b>{e(h['symbol'])}</b><br><small>{e(store.PROVIDERS[h['provider']])} · {e(h['alias'])}</small>{dup_badge}</td>"
@@ -533,25 +663,22 @@ def action_cockpit(directory, package, base, quote_book=None, accounts=None, *, 
 
     # US Evening Session Readiness Banner (live 24/7 xStocks lead indicators + single-stock token noise filter)
     us_b = ccy_totals.get("USD")
-    x_rows = {r["symbol"].upper(): r for r in qb.rows_by_venue.get("KRAKEN_X", ())}
     lead_parts = []
     gap_map = {}
     for x_sym, base_sym, lbl in (("SPYX", "SPY", "S&P500 선행(SPYx)"), ("QQQX", "QQQ", "나스닥100 선행(QQQx)"), ("NVDAX", "NVDA", "엔비디아 선행(NVDAx)")):
-        xr = x_rows.get(x_sym)
+        xr = _cockpit_price(None, ("KRAKEN_X", x_sym, "USD"), qb, now, windows)
         br = qb.match("kis", base_sym, "USD", (f"stock:US:{base_sym}",))
-        if xr and br and Decimal(br["price"]) > 0:
-            xp, bp = Decimal(xr["price"]), Decimal(br["price"])
+        underlying = _cockpit_price(None, (br["venue"], base_sym, "USD"), qb, now, windows) if br else None
+        if xr and underlying and underlying["basis"] == "완료 종가":
+            xp, bp = xr["price"], underlying["price"]
             gap = (xp / bp - 1) * 100
             gap_map[x_sym] = gap
-            lead_parts.append(f"{lbl} <b>${xp:,.2f}</b> ({gap:+.2f}%)")
+            lead_parts.append(f'{lbl} <b>${xp:,.2f}</b> ({gap:+.2f}%) · <a href="{e(xr["source"])}">'
+                              f'{e(stamp(xr["at"]))}</a> / <a href="{e(underlying["source"])}">'
+                              f'본주 {e(stamp(underlying["at"]))}</a>')
     if us_b or lead_parts:
-        today_kst = datetime.now(intel.KST).date().isoformat()
-        is_short_us = today_kst == "2026-11-27"
-        session_tag = (
-            "오늘 밤 23:30 개장 ~ 익일 03:00 조기폐장 (추수감사절 익일 3.5시간 단축장 · 얇은 호가 주의)"
-            if is_short_us
-            else "정규장 23:30 개장 ~ 익일 06:00 마감 (KST)"
-        )
+        tag = "조기폐장" if us_close - us_open < timedelta(hours=6) else "마감"
+        session_tag = f"{us_open:%m/%d %H:%M} 개장 ~ {us_close:%m/%d %H:%M} {tag} (KST)"
         usd_cash_txt = ""
         usd = currency_totals.get("USD")
         if cash_ready and usd and usd["total"] > 0:
@@ -560,7 +687,7 @@ def action_cockpit(directory, package, base, quote_book=None, accounts=None, *, 
         nvda_gap = abs(gap_map.get("NVDAX", Decimal(0)))
         token_noise_warn = (
             ' <span class="badge-warn">개별토큰 과열착시 주의 (지수괴리 대비 과장 · 시가 음봉 경계)</span>'
-            if nvda_gap >= Decimal("2.5") and nvda_gap > idx_gap * Decimal("1.35")
+            if {"SPYX", "QQQX"} <= gap_map.keys() and nvda_gap >= Decimal("2.5") and nvda_gap > idx_gap * Decimal("1.35")
             else ""
         )
         lead_line = (("24시간 토큰주가 직전 종가 대비 · " + " · ".join(lead_parts) + token_noise_warn) if lead_parts else "개장 전 선물·반도체(SOXX·NVDA) 호가 점검")

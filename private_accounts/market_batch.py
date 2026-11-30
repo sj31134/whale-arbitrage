@@ -1,12 +1,71 @@
 """Collect public market feeds and record what this scheduled invocation actually received."""
 import argparse
 import sqlite3
-from datetime import datetime
+from datetime import datetime, timedelta
 from http.client import HTTPException
 from time import sleep
 
 from agents import intelligence, market_anomalies, market_prices, public_variables
-from . import crash_risk, discovery, evidence_pipeline, live_valuation, market_review, price_history, store
+from . import crash_risk, discovery, evidence_pipeline, live_valuation, market_analysis, market_review, price_history, store
+
+RECENT_QUOTE = "최근 성공 시세 재사용"
+RECENT_SOURCE = "최근 성공 원천 재사용"
+
+
+def _recent(row, field, status, now, minutes):
+    if row.get("status") != status:
+        return False
+    try:
+        received = datetime.fromisoformat(row[field])
+        attempted = datetime.fromisoformat(row["attempt"])
+        return now - timedelta(minutes=minutes) <= received <= now and attempted <= received
+    except (KeyError, TypeError, ValueError):
+        return False
+
+
+def _existing_analysts(package, now):
+    cache = intelligence.private_json(package, intelligence.CACHE, {})
+    recent = {}
+    for category in intelligence.catalog():
+        for source in category["sources"]:
+            key = category["id"] + "/" + source["id"]
+            row = cache.get(key, {})
+            if (not source.get("url") or row.get("via") != "공개 API"
+                    or row.get("success_attempt", row.get("attempt")) != row.get("attempt")
+                    or not _recent(row, "collected", "수집 완료", now, 30)):
+                continue
+            try:
+                if any(item["origin"] and not intelligence.outdated(item["as_of"], category["stale_days"], now.date())
+                       for item in row.get("items", ())):
+                    recent[key] = row["collected"]
+            except (KeyError, TypeError, ValueError):
+                continue
+    return recent
+
+
+def _existing_variables(package, now):
+    cache = intelligence.private_json(package, public_variables.CACHE, {})
+    recent = {}
+    for key, url in public_variables.URLS.items():
+        row = cache.get(key, {})
+        if not _recent(row, "success", "수집 완료", now, 5):
+            continue
+        expected = set(public_variables.SAMPLE) if key == "depth" else {key.rsplit("_", 1)[1]}
+        try:
+            valid = set()
+            for item in row.get("rows", ()):
+                at = datetime.fromisoformat(item["observed"])
+                # Earlier collectors stamped successful responses at request start
+                # and stored a single source receipt for all rows in that response.
+                checked = item.get("checked", row["success"] if row["attempt"] == row["success"] else None)
+                if (item["origin"] == url and checked == row["success"] and at <= now
+                        and (key.startswith("funding_") or now - at <= timedelta(minutes=5))):
+                    valid.add(item["asset"])
+            if valid == expected:
+                recent[key] = row["success"]
+        except (KeyError, TypeError, ValueError):
+            continue
+    return recent
 
 
 def refresh(package, market):
@@ -29,7 +88,12 @@ def refresh(package, market):
             return default
 
     def get_quotes():
-        states = live_valuation.refresh(package, selected=quotes)
+        fresh = live_valuation.recent_successes(package, now=now)
+        result["quote_reused"] = {feed: fresh[feed] for feed in quotes if feed in fresh}
+        due = [feed for feed in quotes if feed not in fresh]
+        states = dict.fromkeys(result["quote_reused"], RECENT_QUOTE)
+        if due:
+            states.update(live_valuation.refresh(package, selected=due))
         # Transport handles transient HTTP errors and Retry-After. Only retry incomplete pages here.
         retry = [key for key in quotes if "일부" in states[key]]
         if retry:
@@ -65,13 +129,15 @@ def refresh(package, market):
                                             if r["feed"] in quotes and r["success"]}
             return {v: db.execute("SELECT max(at) FROM quote WHERE feed=?", (v,)).fetchone()[0] for v in venues}
 
+    macro_snapshot = None
+
     def macro_status():
-        snapshot = crash_risk.refresh_macro(package, completed_days=days)
-        rows, _ = snapshot
+        nonlocal macro_snapshot
+        macro_snapshot = crash_risk.refresh_macro(package, completed_days=days)
+        rows, _ = macro_snapshot
         result["macro_available"] = {r["symbol"]: r.get("checked") for r in rows
                                      if r.get("current_series", r["state"] == "완료 일봉")}
         result["macro_fetch"] = {r["symbol"]: r.get("fetch_status", r["state"]) for r in rows}
-        run("risk", lambda: crash_risk.refresh(package, store.PRIVATE_DIR, completed_days=days, macro_snapshot=snapshot), None)
         return {r["symbol"]: r["state"] for r in rows}
 
     def spreads():
@@ -79,21 +145,42 @@ def refresh(package, market):
         fetched = market_review.run_scan(package, days, collector=lambda d: market_anomalies.collect(d, selected={name}))
         return fetched[name]["status"]
 
+    def get_analysts():
+        fresh = _existing_analysts(package, datetime.now(intelligence.KST))
+        result["analyst_reused"] = fresh
+        return {**dict.fromkeys(fresh, RECENT_SOURCE), **intelligence.collect(package, exclude_sources=fresh)}
+
+    def get_variables():
+        fresh = _existing_variables(package, datetime.now(intelligence.KST))
+        result["variable_reused"] = fresh
+        due = [key for key in public_variables.URLS if key not in fresh]
+        return {**dict.fromkeys(fresh, RECENT_SOURCE), **public_variables.refresh(package, selected=due)}
+
+    def get_filings():
+        cached = evidence_pipeline.read(package)
+        if _recent(cached, "success", "수신", datetime.now(intelligence.KST), 30):
+            result["filings_reused_at"] = cached["success"]
+            return RECENT_SOURCE
+        return evidence_pipeline.collect(package)
+
     result = dict(market=market, started=now.isoformat(), target_day=days[market],
-                  quote_last_success={}, macro_available={}, macro_fetch={})
+                  quote_last_success={}, quote_reused={}, macro_available={}, macro_fetch={})
     result["quotes"] = run("quotes", get_quotes, dict.fromkeys(quotes, "단계 미완료"))
     result["last_trade"] = run("last_trade", last_trades, {})
     result["screens"] = run("screens", get_screens, dict.fromkeys(sorted(keys), "단계 미완료"))
     result["screen_available"] = run("screen_available", screen_coverage, {})
     result["token_spread"] = run("token_spread", spreads, "단계 미완료")
     result["macro"] = run("macro", macro_status, {s: "단계 미완료" for s, *_ in crash_risk.MACRO_BENCHMARKS})
-    result["analysts"] = run("analysts", lambda: intelligence.collect(package), {})
-    result["variables"] = run("variables", lambda: public_variables.refresh(package), {})
-    result["filings"] = run("filings", lambda: evidence_pipeline.collect(package), "단계 미완료")
+    result["analysts"] = run("analysts", get_analysts, {})
+    result["variables"] = run("variables", get_variables, {})
+    result["filings"] = run("filings", get_filings, "단계 미완료")
     # A runner that cannot resolve any quote host should retry the existing
     # backlog before it leases new instruments from the normal rotation.
-    retry_history = all(state == "DNS 실패" for state in result["quotes"].values())
+    attempted = [state for state in result["quotes"].values() if state != RECENT_QUOTE]
+    retry_history = bool(attempted) and all(state == "DNS 실패" for state in attempted)
     result["history"] = run("history", lambda: price_history.refresh(package, retry_failed=retry_history), {})
+    result["analysis"] = run("analysis", lambda: market_analysis.run(package, market, days, now, macro_snapshot),
+                             dict(days=days, status="error", stages={}))
     result["errors"] = errors
     result["finished"] = datetime.now(intelligence.KST).isoformat()
     filename = f"market_batch_{market}_{now.date()}.json"
@@ -110,21 +197,40 @@ def report(result):
     for title, states, expected in sections:
         count = sum(s == expected for s in states.values())
         summary.append(f"{title} {count}/{len(states)}")
-        if title == "스캔":
+        if title == "시세":
+            reused = sum(s == RECENT_QUOTE for s in states.values())
+            summary[-1] = f"시세 직접 {count}/{len(states)} · 최근 성공 재사용 {reused}"
+            complete = complete and bool(states) and count + reused == len(states)
+        elif title == "스캔":
             complete = complete and all(s in (expected, "완료일 저장본") for s in states.values()) and bool(states)
         elif title == "매크로":
             complete = (complete and bool(states) and set(states) == set(result["macro_available"])
                         and all(s in ("수신", "완료 일봉", "기준일 저장본 재사용") for s in result["macro_fetch"].values()))
         else:
-            complete = complete and bool(states) and count == len(states)
+            reused = sum(s == RECENT_SOURCE for s in states.values())
+            summary[-1] = f"{title} 직접 {count}/{len(states)} · 최근 성공 재사용 {reused}"
+            complete = complete and bool(states) and count + reused == len(states)
     history = result["history"]
-    complete = (complete and result["filings"] == "수신" and result["token_spread"] == "확인"
+    etn = history.get("etn") or {}
+    etn_status = etn.get("status", "미확인")
+    complete = (complete and result["filings"] in ("수신", RECENT_SOURCE) and result["token_spread"] == "확인"
                 and bool(history) and history["completed"] == history["attempted"]
+                and etn_status in ("수집 완료", "공개 ETN 대상 없음")
                 and (not history["listing_checked"] or history["listing_status"] == "수집 완료"))
     summary.extend((f'완료일 스캔 보유 {len(result["screen_available"])}/{len(result["screens"])}',
                     f'완료일 매크로 보유 {len(result["macro_available"])}/{len(result["macro"])}',
                     f'토큰 호가 {result["token_spread"]}', f'DART RSS {result["filings"]}',
-                    f'일봉 이번 회차 {history.get("completed", 0)}/{history.get("attempted", 0)}'))
+                    f'일봉 이번 회차 {history.get("completed", 0)}/{history.get("attempted", 0)}',
+                    f'KRX ETN {etn.get("day", "대상일 미기록")} {etn_status}'))
+    analysis = result.get("analysis", {})
+    stages = analysis.get("stages", {})
+    finished = sum(row["status"] in ("complete", "partial", "unavailable") for row in stages.values())
+    covered = sum(row["status"] == "complete" for row in stages.values())
+    summary.append(f'계산 반환 {finished}/{len(stages)} · 판정 입력 충족 {covered}/{len(stages)}')
+    tracks = stages.get("tournament", {}).get("tracks", {})
+    if tracks:
+        summary.append("선발 " + ", ".join(f"{name} {state}" for name, state in tracks.items()))
+    complete = complete and analysis.get("status") == "complete"
     print(result["market"], result["finished"], result["target_day"], " · ".join(summary))
     return 0 if complete else 2
 

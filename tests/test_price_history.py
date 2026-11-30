@@ -282,6 +282,33 @@ def test_token_and_korean_market_day():
     assert book.match("kis", "내 이름", "USD", ["token:XT:TX"]) == row
 
 
+def test_failed_source_outcomes_and_kraken_list_reconciliation(tmp_path):
+    import pytest
+
+    now = datetime(2026, 11, 30, 2, tzinfo=timezone.utc)
+    job = ("KRX", "005930", "KRW", "KOSPI")
+    item = {"meta": {"symbol": "005930.KS", "dataGranularity": "1d", "currency": None}}
+    def read():
+        return daily_bars.read_bars(job, json.dumps({"chart": {"result": [item]}}), now, rejected=[])
+    with pytest.raises(daily_bars.BarSourceError, match="가격 이력 미제공"):
+        read()
+    item.update(timestamp=[int(now.timestamp())], indicators={"quote": [{}]})
+    with pytest.raises(daily_bars.BarSourceError, match="시세통화 확인 불가"):
+        read()
+    item["meta"]["currency"] = "KRW"
+    with pytest.raises(daily_bars.BarSourceError, match="당일 미완료"):
+        read()
+    with live.connection(tmp_path, write=True) as db:
+        hist.install(db)
+        db.execute("INSERT INTO bar_job VALUES ('KRAKEN_X','COINX','USD','COINXUSD','','','previous','실패')")
+        hist.sync_kraken_jobs(db, {"REALX": "REALxUSD"}, now.isoformat())
+        assert db.execute("SELECT status,success FROM bar_job WHERE symbol='COINX'").fetchone()[:] == (
+            hist.UNLISTED_TOKEN, "previous")
+        hist.sync_kraken_jobs(db, {"COINX": "COINxUSD"}, now.isoformat())
+        assert db.execute("SELECT status,feed FROM bar_job WHERE symbol='COINX'").fetchone()[:] == (
+            None, "COINxUSD")
+
+
 def test_public_open_is_kept_separate_until_matching_completed_candle(tmp_path):
     checked = datetime(2026, 1, 8, 7, tzinfo=timezone.utc).isoformat()
     pkg = tmp_path / "project"
@@ -337,3 +364,70 @@ def test_public_open_is_kept_separate_until_matching_completed_candle(tmp_path):
         assert db.execute("SELECT 1 FROM session_close WHERE venue='KR_REFERENCE'").fetchone()
     with pytest.raises(ValueError, match="시세와 대조"):
         hist.record_public(pkg, [dict(naver, published_close_at=day + "T15:29:59+09:00")], checked)
+
+
+def test_labelled_backup_bars_require_matching_venue_and_completed_target(tmp_path):
+    import pytest
+
+    now = datetime(2026, 11, 30, 2, tzinfo=timezone.utc)
+    job = ("KRX", "0004V0", "KRW", "KOSDAQ")
+    primary = json.dumps({"chart": {"result": [{"meta": {"symbol": "0004V0.KQ", "dataGranularity": "1d"}}]}})
+    template = """<h1>Fixture (KOSDAQ:0004V0)</h1>Delayed Price · Currency is KRW
+    <table><tr><th>Date</th><th>Open</th><th>High</th><th>Low</th><th>Close</th><th>Adj. Close</th><th>Volume</th></tr>
+    <tr><td>Nov 30, 2026</td><td>3</td><td>5</td><td>3</td><td>4</td><td>1</td><td>10</td></tr>
+    <tr><td>Nov 27, 2026</td><td>2</td><td>4</td><td>1</td><td>3</td><td>0.8</td><td>20</td></tr></table>"""
+    for replacement in ("NYSE", "KRX"):
+        with pytest.raises(daily_bars.BarSourceError):
+            daily_bars.listed_history(job, template.replace("KOSDAQ", replacement), now)
+    def fetch(request):
+        if request["url"] == daily_bars.PAIRS:
+            raise OSError
+        if request["url"] == daily_bars.endpoint(job):
+            return primary
+        assert request["url"] == "https://stockanalysis.com/quote/kosdaq/0004V0/history/"
+        return template
+    with live.connection(tmp_path, write=True) as db:
+        hist.install(db)
+        db.execute("INSERT INTO bar_job VALUES (?,?,?,?,'',NULL,NULL,'HTTP 404')", job)
+        hist.persist(db, ("KRX", "069500", "KRW"), "public-benchmark",
+                     [("2026-11-27", "2", "4", "1", "3")], now.isoformat())
+    assert hist.refresh(tmp_path, fetch, now=now)["completed"] == 1
+    with live.connection(tmp_path) as db:
+        rows, source = hist.series(db, job[:3])
+        assert len(rows) == 1 and (rows[0]["day"], rows[0]["closing"]) == ("2026-11-27", "3")
+        assert source == daily_bars.listed_history_url(job)
+    with live.connection(tmp_path, write=True) as db:
+        db.execute("UPDATE bar_job SET due=''")
+    template = template.replace("Nov 27", "Nov 26")
+    assert hist.refresh(tmp_path, fetch, now=now + timedelta(minutes=1))["partial"] == 1
+
+
+def test_krx_etn_daily_bulk_validates_dates_and_skips_replays(tmp_path):
+    import pytest
+
+    now = datetime(2026, 11, 30, 2, tzinfo=timezone.utc)
+    with live.connection(tmp_path, write=True) as db:
+        hist.install(db)
+        for code in ("500001", "500002"):
+            row = dict(stock(now), venue="KRX", symbol=code, name="모의 ETN", currency="KRW", feed="KOSPI")
+            db.execute(live.UPSERT, row)
+        for day in ("2026-11-26", "2026-11-27"):
+            hist.persist(db, ("KRX", "069500", "KRW"), "benchmark", [(day, "2", "3", "1", "2")], now.isoformat())
+    def fetch(request):
+        assert request["kind"] == "krx_etn"
+        day = request["url"].split("?basDd=")[1]
+        row = dict(BAS_DD=day, ISU_CD="Q500001", ACC_TRDVOL="22", TDD_OPNPRC="1,010",
+                   TDD_HGPRC="1,030", TDD_LWPRC="998", TDD_CLSPRC="1,025")
+        return json.dumps({"OutBlock_1": [row, dict(row, ISU_CD="500002", ACC_TRDVOL="0")]})
+    assert hist.refresh_etn(tmp_path, fetch, now)["day"] == "2026-11-27"
+    assert hist.refresh_etn(tmp_path, fetch, now)["day"] == "2026-11-26"
+    assert hist.refresh_etn(tmp_path, fetch, now)["checked"] is False
+    with live.connection(tmp_path) as db:
+        assert db.execute("SELECT count(*),max(closing) FROM price_bar WHERE source=?",
+                          (daily_bars.KRX_ETN,)).fetchone()[:] == (2, "1025")
+    payload = fetch({"kind": "krx_etn", "url": daily_bars.KRX_ETN + "?basDd=20261127"})
+    with pytest.raises(daily_bars.BarSourceError, match="거래일"):
+        daily_bars.etn_market_bars(payload, date(2026, 11, 26), {"500001"})
+    from agents import analyst_feeds
+    with pytest.raises(analyst_feeds.SourceUnavailable, match="주소"):
+        analyst_feeds.fetch({"kind": "krx_etn", "url": "https://example.org/?basDd=20261127"})

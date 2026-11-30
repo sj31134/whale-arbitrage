@@ -305,7 +305,21 @@ def manager_research(board, ordered, base):
     return "".join(out)
 
 
-def manager_sections(directory, package, base, screen, *, ordered=None, research_update=True, position=None, frame="day"):
+def report_section(room, ledger, ordered, base, show_all=False):
+    rows = [r for r in ordered if r["desk"] == room]
+    heading = "투자 매니저 종합 결과" if room == research.MANAGER else "담당 분석 결과"
+    out = [f'<section id="desk-results" data-watch><h2>{heading}</h2>']
+    if not rows:
+        out.append("<p>아직 게시된 분석 결과가 없습니다.</p>")
+    for idx, row in enumerate(rows if show_all else rows[:3]):
+        out.append(report_view(row, ledger, base, open_first=(idx == 0)))
+    if not show_all and len(rows) > 3:
+        out.append(f'<a href="{e(base)}/desk/{e(room)}?all=1">전체 보고서 {len(rows)}건 보기</a>')
+    return "".join(out) + "</section>"
+
+
+def manager_sections(directory, package, base, screen, *, ordered=None, research_update=True, position=None, frame="day",
+                     include_reports=False, show_all=False):
     from . import crash_risk, crash_risk_page, live_valuation, research_page, tax_shelter, tournament_page
     book = live_valuation.read(package)
     board = intel.board(directory, package, quote_book=book) if research_update else None
@@ -319,16 +333,22 @@ def manager_sections(directory, package, base, screen, *, ordered=None, research
     panel += history_panel.position_history(package, accounts, base, position, frame, manager=True, screen=screen)
     panel = banner + risks_bar + tax_bar + cockpit + '<div class="account-workspace">' + panel + "</div>"
     if board is not None:
+        panel = daily_market_panel.decision_status(package) + panel
+        panel += daily_market_panel.batch_status(package)
         if ordered is None:
-            ordered = sorted(reports.read(package).values(), key=lambda r:(r["as_of"],r["published"]), reverse=True)
+            ledger = reports.read(package)
+            ordered = sorted(ledger.values(), key=lambda r:(r["as_of"],r["published"]), reverse=True)
+        else:
+            ledger = {r["id"]: r for r in ordered}
         panel += manager_research(board, ordered, base)
+        if include_reports:
+            panel += report_section(research.MANAGER, ledger, ordered, base, show_all)
     return panel + daily_market_panel.render(package, base, screen)
 
 
 def render(directory, package, base, csrf, room, css, show_all=False, feedback_open=False, show_legacy=False, screen="all", position=None, frame="day"):
     ledger = reports.read(package)
     ordered = sorted(ledger.values(), key=lambda r: (r["as_of"], r["published"]), reverse=True)
-    rows = [r for r in ordered if r["desk"] == room]
     manager = room == research.MANAGER
     spec = research.profile(room)
     persona = spec["persona"]
@@ -352,20 +372,14 @@ def render(directory, package, base, csrf, room, css, show_all=False, feedback_o
          f'<a href="{e(base)}/strategies#mistake-notes">실전 복기·오답노트</a>'
          '<a href="#live-values">내 포트폴리오</a>'
          '<a href="#price-history">가격 이력</a><a href="#manager-desks">담당 애널리스트</a><a href="#analysts">데이터 범주</a>'
-         '<a href="#market-desk">주식 시장 브리핑</a><a href="#desk-results">종합 보고서</a></nav>'
+         '<a href="#market-batches">자동 수집·분석</a><a href="#market-desk">주식 시장 브리핑</a><a href="#desk-results">종합 보고서</a></nav>'
          + manager_sections(directory, package, base, screen, ordered=ordered, position=position, frame=frame)) if manager else "",
         '<div class="desk-grid"><section class="chat-card">',
     ]
     if manager:
         from . import research_page
         out.append(research_page.manager_panel(package, base))
-    out.append('<h2 id="desk-results">' + ("투자 매니저 종합 결과" if manager else "담당 분석 결과") + "</h2>")
-    if not rows:
-        out.append("<p>아직 게시된 분석 결과가 없습니다. Codex에서 이 담당에게 작업을 지시하면 완료한 결과가 여기에 표시됩니다.</p>")
-    for idx, row in enumerate(rows if show_all else rows[:3]):
-        out.append(report_view(row, ledger, base, open_first=(idx == 0)))
-    if not show_all and len(rows) > 3:
-        out.append(f'<a href="{e(url)}?all=1">전체 보고서 {len(rows)}건 보기</a>')
+    out.append(report_section(room, ledger, ordered, base, show_all))
     if manager:
         if intel.latest_market_check(package):
             out.append("<details><summary>공개 시장 점검 기록</summary>" + market_panel(package) + "</details>")

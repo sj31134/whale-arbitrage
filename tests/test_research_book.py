@@ -170,7 +170,13 @@ def test_cockpit_uses_shared_limits_including_explicit_zero():
         assert "예수금 근거 누락" not in html
         if not cash:
             smaller = [dict(accounts[0], marks=[dict(m, weight_pct=5, value=Decimal(10))])]
-            scenario = page.action_cockpit(None, None, "/test", quote_book=qb, accounts=smaller, limits=complete)
+            missing = page.action_cockpit(None, None, "/test", quote_book=qb, accounts=smaller, limits=complete)
+            assert "전량 정리 가정" not in missing and "오늘 수치 판단 보류" in missing
+            close = "2026-11-27T15:30:00+09:00"
+            verified = monitor.live_valuation.QuoteBook([dict(venue="KRX", symbol="DEMO", currency="KRW",
+                        price="10", feed="KOSPI", page=1, session="CLOSE", at=close, seen=close)])
+            scenario = page.action_cockpit(None, None, "/test", quote_book=verified, accounts=smaller,
+                                           limits=complete, now=datetime.fromisoformat(limits["checked"]))
             assert "전량 정리 가정" in scenario and "현금 하한 대비 예상 부족액 60원" in scenario
 
 
@@ -228,7 +234,8 @@ def test_voc_prefill_crypto_form_url_and_networth_banner(journal, tmp_path):
     assert "수신 계좌 원화 환산 합계" in banner and "BTC 김치프리미엄" in banner
     overlap = live_panel.multi_account_overlap(accs)
     assert "본주+RWA 기초자산 중복" in overlap
-    us_cockpit = page.action_cockpit(None, None, "/test", quote_book=qb, accounts=accs)
+    us_cockpit = page.action_cockpit(None, None, "/test", quote_book=qb, accounts=accs,
+                                     now=datetime.fromisoformat("2026-11-27T07:26:00+00:00"))
     assert "저녁 미국장 실전 준비" in us_cockpit and "엔비디아 선행(NVDAx)" in us_cockpit and "+3.99%" in us_cockpit
     assert "본주+RWA 합산 2곳" in us_cockpit
 
@@ -532,17 +539,70 @@ def test_six_persona_institutional_factor_custody_and_combined_stress():
     assert "복합 위기" in comb and "-31.50%p" in comb and "-5.00%p" in comb
 
     # Verify US 11/27 Mistake #1 (single-stock token overheat alert) & Mistake #3 (20/60D bull trend-hold upgrade)
-    qb_noise = monitor.live_valuation.QuoteBook(rows=[
-        dict(venue="fx", symbol="USD/KRW", currency="KRW", price="1336", at=stamp, seen=stamp),
-        dict(venue="AMEX", symbol="SPY", currency="USD", price="716.70", at=stamp, seen=stamp),
-        dict(venue="NASDAQ", symbol="QQQ", currency="USD", price="633.93", at=stamp, seen=stamp),
-        dict(venue="NASDAQ", symbol="NVDA", currency="USD", price="149.30", at=stamp, seen=stamp),
-        dict(venue="KRAKEN_X", symbol="SPYX", currency="USD", price="728.62", at=stamp, seen=stamp),
-        dict(venue="KRAKEN_X", symbol="QQQX", currency="USD", price="649.50", at=stamp, seen=stamp),
-        dict(venue="KRAKEN_X", symbol="NVDAX", currency="USD", price="155.26", at=stamp, seen=stamp),
-    ])
-    cockpit_noise = page.action_cockpit(None, None, "/test", quote_book=qb_noise, accounts=accs)
+    last_close = "2026-11-25T16:00:00-05:00"
+    rows = [dict(venue=venue, symbol=sym, currency="USD", price=price, at=last_close, seen=last_close,
+                 session="CLOSE", feed=venue, page=1)
+            for venue, sym, price in (("AMEX", "SPY", "716.70"), ("NASDAQ", "QQQ", "633.93"),
+                                      ("NASDAQ", "NVDA", "149.30"))]
+    rows.extend(dict(venue="KRAKEN_X", symbol=sym, currency="USD", price=price, at=stamp, seen=stamp,
+                     session="OPEN", feed="kraken_x", page=1)
+                for sym, price in (("SPYX", "728.62"), ("QQQX", "649.50"), ("NVDAX", "155.26")))
+    qb_noise = monitor.live_valuation.QuoteBook(rows)
+    cockpit_noise = page.action_cockpit(None, None, "/test", quote_book=qb_noise, accounts=accs,
+                                        now=datetime.fromisoformat(stamp))
     assert "개별토큰 과열착시 주의" in cockpit_noise
+
+
+def test_cockpit_reprices_active_idea_and_withholds_unverified_or_expired_quote(journal):
+    package, clock, fields = journal
+    now = datetime.fromisoformat("2024-01-03T10:30:00-05:00")
+    clock.instant = now
+    fields.update(asset="SAMPLE", due="2024-01-05", observed=now.isoformat())
+    book.record(package, fields)
+    mark = dict(symbol="SAMPLE", currency="USD", qty=1, price=80, value=80, gain=0, rate=None,
+                weight_pct=100, state="원장", instrument=("NASDAQ", "SAMPLE", "USD"))
+    accounts = [dict(provider="kis", account="test", marks=[mark])]
+    limits = dict(cash_floor="충족", total_krw=Decimal(100), cash_krw=Decimal(40), mode="확인",
+                  checked=now.isoformat(), currency_totals={})
+    def render(price, check, **overrides):
+        row = dict(venue="NASDAQ", symbol="SAMPLE", currency="USD", price=price, at=check.isoformat(),
+                   seen=check.isoformat(), session="OPEN", page=1, feed="NASDAQ")
+        row.update(overrides)
+        return page.action_cockpit(None, package, "/test", quote_book=monitor.live_valuation.QuoteBook([row]),
+                                   accounts=accounts, limits=limits, now=check)
+    assert "팔지 말고 집중할 대장주" in render("80", now)
+    higher = render("120", now)
+    assert "현금 버퍼 최우선 재원" in higher and "정규장 체결 120 USD" in higher
+    assert "api.stock.naver.com" in higher and "등록 당시 기대수익" not in higher
+    assert "오늘 수치 판단 보류" in render("80", now + timedelta(days=3))
+    for changes in (dict(at=(now - timedelta(hours=1)).isoformat()), dict(currency="KRW"),
+                    dict(seen=(now + timedelta(seconds=1)).isoformat()), dict(feed="NYSE")):
+        assert "오늘 수치 판단 보류" in render("80", now, **changes)
+    assert book.entries(package)[0]["a"]["entry"] == "80"
+
+
+def test_cockpit_technical_snapshot_uses_completed_consecutive_closes_and_session_calendar(monkeypatch):
+    now = datetime.fromisoformat("2026-11-30T11:00:00+09:00")
+    key = ("KRX", "000001", "KRW")
+    windows = {m: page.discovery.price_window(m, now) for m in ("US", "KR")}
+    day = datetime.fromisoformat(windows["KR"][0]).date()
+    rows = []
+    while len(rows) < 22:
+        if page.market_review.is_session_day("KR", day):
+            rows.insert(0, dict(day=day.isoformat(), closing="100", seen=day.isoformat()+"T16:00:00+09:00"))
+        day -= timedelta(days=1)
+    source = "https://query1.finance.yahoo.com/v8/finance/chart/000001.KS?range=2y&interval=1d"
+    monkeypatch.setattr(page.price_history, "series", lambda *_: (rows, source))
+    snap = page._tech_snapshot(True, key, now, windows)
+    assert (snap["day"], snap["cur"], snap["ma20"], snap["dd60"], snap["rsi"]) == ("2026-11-27", 100, 100, None, 50)
+    rows.append(dict(day="2026-11-30", closing="900", seen=now.isoformat()))
+    assert page._tech_snapshot(True, key, now, windows) == snap
+    rows.pop(-2)
+    assert page._tech_snapshot(True, key, now, windows) is None
+    for when, start, end in (("2026-07-03T10:00:00+09:00", "07-06 22:30", "07-07 05:00"),
+                             ("2026-11-27T10:00:00+09:00", "11-27 23:30", "11-28 03:00")):
+        slots = page._us_session(datetime.fromisoformat(when))
+        assert tuple(t.strftime("%m-%d %H:%M") for t in slots) == (start, end)
 
 
 def test_cash_chain_checkpoint_is_immutable_and_requires_public_evidence(journal):

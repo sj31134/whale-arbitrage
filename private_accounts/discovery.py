@@ -14,9 +14,13 @@ from urllib.request import Request, urlopen
 from zoneinfo import ZoneInfo
 
 from agents import analyst_feeds as feeds, intelligence as intel, market_prices
+from agents.equities import daily_bars
 from . import live_valuation, market_review, price_history, store, strategy_registry
 
 FILE = "market_discovery.json"
+LIVE_FILE = "market_discovery_live.json"
+CLOSE_FILE = "market_discovery_close.json"
+SOURCE_FILE = "market_discovery_sources.json"
 SNS_FILE = "discovery_sns_notes.json"
 SNS_TONES = ("호재 확산", "과열·설거지 주의", "악재 우려", "중립 관찰")
 
@@ -47,7 +51,7 @@ US_UNIVERSE = {
     "AVGO": ("Broadcom", "NASDAQ", "AI 반도체", "빅테크 맞춤형 AI ASIC 칩 및 데이터센터 초고속 이더넷 스위치 선두", "주요 클라우드 고객사 칩 내재화 이탈"),
     "PLTR": ("Palantir", "NASDAQ", "방산·AI OS", "서방 국방·정보기관 전장 AI 및 미국 기업용 온톨로지 AI 운영체제 확산", "정부 국방 계약 지연 또는 고밸류 멀티플 압축"),
     "CEG": ("Constellation Energy", "NASDAQ", "원전·AI 전력", "미국 최대 무탄소 원전 발전사로 빅테크 AI 데이터센터 장기 전력계약(PPA) 수혜", "원전 전력 직접계약 규제 불허"),
-    "GE": ("GE Vernova", "NYSE", "AI 전력망", "글로벌 가스터빈·초고압 송배전 장비 수주잔고 급증 및 마진 턴어라운드", "풍력 부문 손실 확대 또는 전력망 투자 지연"),
+    "GE": ("GE Aerospace", "NYSE", "항공 엔진", "민항기 엔진 설치 기반에서 발생하는 정비·부품 수요", "항공 운항량 감소 또는 엔진 정비 비용 증가"),
     "PWR": ("Quanta Services", "NYSE", "AI 전력망", "북미 초고압 송전망·데이터센터 전력 인프라 설계·시공(EPC) 1위", "유틸리티 설비투자(Capex) 축소"),
     "LLY": ("Eli Lilly", "NYSE", "비만·바이오", "GLP-1 비만·당뇨·대사질환 치료제 글로벌 공급 독주 및 경구용 파이프라인", "경쟁사 임상 우위 또는 약가 인하 압박"),
     "MSFT": ("Microsoft", "NASDAQ", "클라우드·AI", "엔터프라이즈 클라우드(Azure)와 기업용 업무 AI 생태계 지배력", "AI 인프라 감가상각 대비 수익화 지연"),
@@ -183,7 +187,7 @@ def _yahoo_bars(symbol, get_bytes, now):
         q.get("volume", ()),
     ):
         day = datetime.fromtimestamp(ts, zone).date()
-        if day > today or (day == today and not ended):
+        if day > today or (day == today and not ended) or not market_review.is_session_day("US", day):
             continue
         if not all(isinstance(x, (int, float)) and math.isfinite(x) and x > 0 for x in (o, h, l, c)):
             continue
@@ -253,7 +257,7 @@ def _compute_tech(bars, cur_price, bench_ret20):
     diffs = [b - a for a, b in zip(closes[-15:], closes[-14:])]
     up = sum(d for d in diffs if d > 0) / 14
     dn = sum(-d for d in diffs if d < 0) / 14
-    rsi = 100.0 if dn == 0 else 100.0 - (100.0 / (1.0 + up / dn))
+    rsi = (100.0 if up > 0 else 50.0) if dn == 0 else 100.0 - (100.0 / (1.0 + up / dn))
     down_cap = round(strategy_registry.target("downside-cap", closes[-25:]) * 100) if len(closes) >= 22 else 65
 
     # Score (0..25): relative strength vs index + trend alignment + healthy RSI
@@ -384,6 +388,25 @@ def refresh(package, *, fetcher=None, now=None, completed_days=None):
     cutoffs = completed_days or {}
     windows = {m: price_window(m, stamp_dt, cutoffs.get(m)) for m in ("KR", "US")}
     missing_inputs = []
+    prior_sources = intel.private_json(package, SOURCE_FILE, {})
+    observed_sources = {}
+
+    def market_json(url, field, kind):
+        try:
+            data = json.loads(get_bytes(url))
+            if not isinstance(data, dict) or not isinstance(data.get(field), kind):
+                raise ValueError("공개 응답 필드 오류")
+            if "/integration" in url and data.get("itemCode") != url.split("/")[-2]:
+                raise ValueError("수급 응답 종목 불일치")
+            record = dict(checked=stamp, data=data)
+        except (OSError, ValueError, TypeError):
+            record = prior_sources.get(url, {})
+            checked = datetime.fromisoformat(record["checked"]) if record.get("checked") else None
+            if checked is None or checked.tzinfo is None or not timedelta(0) <= stamp_dt - checked <= timedelta(hours=1):
+                raise ValueError("최근 공개 관측 대기")
+            data = record["data"]
+        observed_sources[url] = record
+        return data
 
     qb = live_valuation.read(package)
     fx_rate = float(qb.fx["price"]) if qb.fx else None
@@ -398,7 +421,7 @@ def refresh(package, *, fetcher=None, now=None, completed_days=None):
     apewisdom = {}
     sns_top = []
     try:
-        aw_doc = json.loads(get_bytes("https://apewisdom.io/api/v1.0/filter/all-stocks/page/1").decode("utf-8", errors="replace"))
+        aw_doc = market_json("https://apewisdom.io/api/v1.0/filter/all-stocks/page/1", "results", list)
         for r in aw_doc.get("results", [])[:60]:
             tk = str(r.get("ticker", "")).upper()
             if tk:
@@ -418,7 +441,7 @@ def refresh(package, *, fetcher=None, now=None, completed_days=None):
         "https://m.stock.naver.com/api/stocks/marketValue/KOSDAQ?page=1&pageSize=12",
     ):
         try:
-            rows = json.loads(get_bytes(ep).decode("utf-8", errors="replace")).get("stocks", [])
+            rows = market_json(ep, "stocks", list)["stocks"]
             for r in rows:
                 code = str(r.get("itemCode", ""))
                 name = str(r.get("stockName", "")).strip()
@@ -449,7 +472,17 @@ def refresh(package, *, fetcher=None, now=None, completed_days=None):
         db_bars_kr = {code: _bars_from_db(db if has_bars else None, "KRX", code, "KRW") for code in kr_pool}
         db_bars_us = {sym: _bars_from_db(db if has_bars else None, info[1], sym, "USD") for sym, info in us_pool.items()}
 
-    prior_volume_bars = read(package).get("us_volume_bars", {})
+    prior_doc = read(package)
+    prior_closed = intel.private_json(package, CLOSE_FILE, {})
+    prior_volume_bars = dict(prior_closed.get("us_volume_bars", {}))
+    prior_checks = dict(prior_closed.get("us_volume_checked", {}))
+    for symbol, rows in prior_doc.get("us_volume_bars", {}).items():
+        saved = prior_volume_bars.get(symbol)
+        if rows and (not saved or rows[-1]["day"] >= saved[-1]["day"]):
+            prior_volume_bars[symbol] = rows
+            if prior_doc.get("us_volume_checked", {}).get(symbol):
+                prior_checks[symbol] = prior_doc["us_volume_checked"][symbol]
+    volume_checks = {}
 
     def bars_for(market, symbol, cached, *, need_volume=False):
         cutoff = windows[market][0]
@@ -460,9 +493,23 @@ def refresh(package, *, fetcher=None, now=None, completed_days=None):
                 return prior
         if len(bars) < 25 or bars[-1]["day"] != cutoff or (need_volume and not _volume_window(bars)):
             try:
-                loader = _naver_bars if market == "KR" else _yahoo_bars
-                fresh = [r for r in loader(symbol, get_bytes, stamp_dt) if r["day"] <= cutoff]
+                if market == "KR" and completed_days:
+                    quote = qb.match("kis", symbol, "KRW", (f"stock:KR:{symbol}",)) or {}
+                    job = ("KRX", symbol, "KRW", quote.get("feed") or ("KOSDAQ" if symbol in {"196170", "141080"} else "KOSPI"))
+                    url = daily_bars.endpoint(job)
+                    try:
+                        series = daily_bars.read_bars(job, get_bytes(url), stamp_dt)
+                    except (OSError, ValueError, KeyError, TypeError, IndexError):
+                        url = daily_bars.listed_history_url(job)
+                        series, _ = daily_bars.listed_history(job, get_bytes(url), stamp_dt)
+                    fresh = [dict(day=d, open=float(o), high=float(h), low=float(l), close=float(c), volume=0, source=url)
+                             for d, o, h, l, c in series if d <= cutoff]
+                else:
+                    loader = _naver_bars if market == "KR" else _yahoo_bars
+                    fresh = [r for r in loader(symbol, get_bytes, stamp_dt) if r["day"] <= cutoff]
                 if fresh and (not bars or fresh[-1]["day"] >= bars[-1]["day"]):
+                    if need_volume and fresh[-1]["day"] == cutoff and _volume_window(fresh):
+                        volume_checks[symbol] = stamp
                     return fresh
             except (OSError, ValueError, TypeError, KeyError, IndexError, SyntaxError, OverflowError):
                 pass
@@ -484,9 +531,7 @@ def refresh(package, *, fetcher=None, now=None, completed_days=None):
         observed = candidate_price(q, bars, "KR", stamp_dt, completed_day=cutoffs.get("KR"))
         integ = {}
         try:
-            integ = json.loads(get_bytes(f"https://m.stock.naver.com/api/stock/{code}/integration").decode("utf-8", errors="replace"))
-            if not isinstance(integ, dict) or integ.get("itemCode", code) != code:
-                integ = {}
+            integ = market_json(f"https://m.stock.naver.com/api/stock/{code}/integration", "dealTrendInfos", list)
         except (OSError, ValueError):
             integ = {}
         raw_infos = integ.get("totalInfos")
@@ -507,7 +552,8 @@ def refresh(package, *, fetcher=None, now=None, completed_days=None):
 
         # Axis 1: Supply/Demand (0..25)
         raw_trends = integ.get("dealTrendInfos")
-        trends = [r for r in raw_trends[:5] if isinstance(r, dict)] if isinstance(raw_trends, list) else []
+        trends = [r for r in raw_trends if isinstance(r, dict)
+                  and (not r.get("bizdate") or str(r["bizdate"]) <= windows["KR"][0].replace("-", ""))][:5] if isinstance(raw_trends, list) else []
         f_days = sum((_num(t.get("foreignerPureBuyQuant")) or 0) > 0 for t in trends)
         i_days = sum((_num(t.get("organPureBuyQuant")) or 0) > 0 for t in trends)
         f_net = sum(_num(t.get("foreignerPureBuyQuant")) or 0 for t in trends)
@@ -528,7 +574,11 @@ def refresh(package, *, fetcher=None, now=None, completed_days=None):
         )
 
         # Axis 2: Technicals & Relative Strength (0..25)
-        if not trends:
+        valid_flow = len(trends) == 5 and all(
+            _num(row.get(field)) is not None for row in trends for field in ("foreignerPureBuyQuant", "organPureBuyQuant"))
+        if trends and trends[0].get("bizdate") and str(trends[0]["bizdate"]) != windows["KR"][0].replace("-", ""):
+            valid_flow = False
+        if not valid_flow:
             flow_note = "외국인·기관 순매수 자료 미확인"
         tech = _compute_tech(bars, cur_price, kr_bench_ret20 or 0.0)
 
@@ -605,7 +655,7 @@ def refresh(package, *, fetcher=None, now=None, completed_days=None):
             currency="KRW",
             theme=theme,
             **observed,
-            inputs_partial=bool(missing_inputs) or not trends or not bars or bars[-1]["day"] != windows["KR"][0],
+            inputs_partial=bool(missing_inputs) or not valid_flow or len(bars) < 21 or bars[-1]["day"] != windows["KR"][0],
             change_pct=_day_change_pct(bars, observed, windows["KR"][0]),
             target_price=target_px,
             upside_pct=round(upside_pct, 1) if upside_pct is not None else None,
@@ -639,12 +689,13 @@ def refresh(package, *, fetcher=None, now=None, completed_days=None):
         # Axis 1: US Volume & Up/Down Institutional Accumulation (0..25)
         up_vol = sum(b.get("volume", 0.0) for a, b in zip(bars[-21:-1], bars[-20:]) if b["close"] >= a["close"])
         dn_vol = sum(b.get("volume", 0.0) for a, b in zip(bars[-21:-1], bars[-20:]) if b["close"] < a["close"])
-        ud_ratio = (up_vol / dn_vol) if dn_vol > 0 else 1.15
-        flow_pts = 12.0 + _clamp((ud_ratio - 1.0) * 9.0, -5.0, 10.0)
+        ud_ratio = up_vol / dn_vol if dn_vol > 0 else None
+        flow_pts = 12.0 + (_clamp((ud_ratio - 1.0) * 9.0, -5.0, 10.0) if ud_ratio is not None else (10.0 if up_vol else 0.0))
         if sym in US_UNIVERSE:
             flow_pts += 2.0
         flow_score = round(_clamp(flow_pts, 4.0, 25.0), 1)
-        flow_note = f"20일 상승일/하락일 거래량 비율 {ud_ratio:.2f}배 ({'기관형 매집 우위' if ud_ratio >= 1.05 else '차익 매물 소화 중'})"
+        flow_note = (f"20일 상승일/하락일 거래량 비율 {ud_ratio:.2f}배" if ud_ratio is not None
+                     else "20일 하락일 거래량 0 · 거래량 비율 분모 없음")
 
         # Axis 2: Technicals (0..25)
         if not _volume_window(bars):
@@ -655,7 +706,7 @@ def refresh(package, *, fetcher=None, now=None, completed_days=None):
         upside_pct = 28.0 if sym in US_UNIVERSE else 15.0
         target_px = round(cur_price * (1 + upside_pct / 100), 2)
         value_score = 17.5 if sym in US_UNIVERSE else 12.0
-        value_note = f"글로벌 독점 해자 · 기준 시나리오 목표가 ${target_px:,.2f}(+{upside_pct:.0f}%) · {moat}"
+        value_note = f"모형 가정 목표가 ${target_px:,.2f}(+{upside_pct:.0f}%) · {moat}"
 
         # Axis 4: X / SNS Buzz via ApeWisdom + X Trends + Manual Notes (0..10)
         aw = apewisdom.get(sym)
@@ -721,7 +772,7 @@ def refresh(package, *, fetcher=None, now=None, completed_days=None):
             geo_note=geo_note,
             invalidate=invalidate,
             sources=[
-                dict(label="공개 가격·거래량 차트", url=f"https://stockanalysis.com/stocks/{sym.lower()}/"),
+                dict(label="공개 가격·거래량 차트", url=bars[-1]["source"] if bars else observed["price_source"]),
                 dict(label="글로벌 SNS 언급 집계(ApeWisdom)", url="https://apewisdom.io/"),
                 dict(label="미 연준·유엔 글로벌 피드", url=ctx["fed_url"]),
             ],
@@ -772,16 +823,21 @@ def refresh(package, *, fetcher=None, now=None, completed_days=None):
         for stale_d in sorted(hist)[:-30]:
             del hist[stale_d]
         # Keep the latest OHLCV sample for each current public candidate on a failed retry or historical replay.
-        saved_bars = {symbol: rows for symbol, rows in old.get("us_volume_bars", {}).items() if symbol in us_pool}
+        saved_bars = {symbol: rows for symbol, rows in {**prior_volume_bars, **old.get("us_volume_bars", {})}.items()
+                      if rows and (symbol in us_pool or rows[-1]["day"] == windows["US"][0])}
         for symbol, rows in volume_bars.items():
             if symbol not in saved_bars or rows[-1]["day"] >= saved_bars[symbol][-1]["day"]:
                 saved_bars[symbol] = rows
         return dict(
             updated=stamp if candidates else old.get("updated"),
-            attempt=stamp, status=status, missing_inputs=missing_inputs,
+            attempt=stamp, status=status, missing_inputs=missing_inputs, expected=len(universe),
+            target_days={m: w[0] for m, w in windows.items()},
+            public_source_times={url: record["checked"] for url, record in observed_sources.items()},
             day=max((r["price_as_of"][:10] for r in candidates), default=None),
             previous_candidates=list(previous.values()),
             us_volume_bars=saved_bars,
+            us_volume_checked={symbol: volume_checks.get(symbol) or old.get("us_volume_checked", {}).get(symbol) or prior_checks.get(symbol)
+                               for symbol in saved_bars},
             context=dict(
                 fx_rate=ctx["fx_rate"],
                 un_headline=ctx["un_headline"],
@@ -801,12 +857,33 @@ def refresh(package, *, fetcher=None, now=None, completed_days=None):
         )
 
     if package is not None:
-        intel.update_json(package, FILE, {}, merge_history)
-        return intel.private_json(package, FILE, {})
+        if observed_sources:
+            def save_sources(old):
+                merged = dict(old)
+                for url, record in observed_sources.items():
+                    if record["checked"] >= old.get(url, {}).get("checked", ""):
+                        merged[url] = record
+                return dict(sorted(merged.items(), key=lambda pair: pair[1]["checked"], reverse=True)[:64])
+            intel.update_json(package, SOURCE_FILE, {}, save_sources)
+        if completed_days and set(completed_days) == {"KR", "US"}:
+            def save_close(old):
+                new = merge_history(old)
+                if (old.get("target_days") == completed_days and old.get("status") == "complete"
+                        and new.get("status") != "complete"):
+                    return dict(old, last_attempt=stamp, last_attempt_status=new["status"])
+                return new
+            intel.update_json(package, CLOSE_FILE, {}, save_close)
+            # Preserve intraday observations on the live discovery screen.
+            if any(price_window(m, stamp_dt)[1] for m in completed_days):
+                return intel.private_json(package, CLOSE_FILE, {})
+        intel.update_json(package, LIVE_FILE, {}, lambda old: merge_history(old or prior_doc))
+        live = intel.private_json(package, LIVE_FILE, {})
+        intel.update_json(package, FILE, {}, lambda old: live if live["attempt"] >= (old.get("attempt") or "") else old)
+        return live
     return merge_history({})
 
 
 def read(package):
     if package is None:
         return {}
-    return intel.private_json(package, FILE, {})
+    return intel.private_json(package, LIVE_FILE, {}) or intel.private_json(package, FILE, {})
