@@ -885,18 +885,32 @@ def read(package, *, now=None):
         _hold_valuation(row)
     for row in doc.get("candidates", []):
         value = row.get("valuation")
-        if value and row.get("valuation_model") == VALUATION_MODEL:
-            current = contrarian_value.valuation(ledger, row["market"], row["symbol"], row["currency"], moment)
-            if value == current:
-                try:
-                    at_price = valuation_cutoff(row["market"], row["price_as_of"], moment)
-                    expected = contrarian_value.scenarios(current, row["price"])
-                    if (datetime.fromisoformat(value["published"]) <= at_price
-                            and all(row.get(k) == v for k, v in expected.items())):
-                        row["sizing"] = dict(recommended_pct=None)
-                        continue
-                except (ArithmeticError, KeyError, TypeError, ValueError, OverflowError):
-                    pass
+        row.pop("forward_review", None)
+        current, result = contrarian_value.review(ledger, row.get("market"), row.get("symbol"), row.get("currency"), moment)
+        row["review_status"] = result
+        if current and row.get("price_session") == "close" and contrarian_value.public_document(row.get("price_source")):
+            try:
+                market = row["market"]
+                completed, _ = discovery.price_window(market, moment)
+                close_at = valuation_cutoff(market, completed, moment)
+                if (valuation_cutoff(market, row["price_as_of"], moment) == close_at
+                        and datetime.fromisoformat(current["published"]) > close_at
+                        and math.isfinite(float(row["price"])) and float(row["price"]) > 0):
+                    row["forward_review"] = dict(contrarian_value.scenarios(current, row["price"]),
+                                                 currency=row["currency"], price_as_of=row["price_as_of"],
+                                                 reviewed_at=moment.isoformat(timespec="seconds"))
+            except (ArithmeticError, KeyError, TypeError, ValueError, OverflowError):
+                pass
+        if current and value and row.get("valuation_model") in contrarian_value.MODELS:
+            try:
+                at_price = valuation_cutoff(row["market"], row["price_as_of"], moment)
+                historical = contrarian_value.valuation(ledger, row["market"], row["symbol"], row["currency"], at_price)
+                expected = contrarian_value.scenarios(historical, row["price"])
+                if historical == value and all(row.get(k) == v for k, v in expected.items()):
+                    row["sizing"] = dict(recommended_pct=None)
+                    continue
+            except (ArithmeticError, KeyError, TypeError, ValueError, OverflowError):
+                pass
         _hold_valuation(row)
     return doc
 
@@ -1030,7 +1044,7 @@ def playbooks(package):
     now = datetime.now(intel.KST)
     for row in items:
         v = row.get("valuation")
-        if not (v and row.get("valuation_model") == VALUATION_MODEL and
+        if not (v and row.get("valuation_model") == v.get("method", VALUATION_MODEL) and
                 v == contrarian_value.valuation(ledger, row["market"], row["symbol"], row["currency"], now)):
             _hold_valuation(row)
     return items

@@ -11,9 +11,14 @@ def _limits_summary(limits):
     days = limits["market_days"]
     dates = [f'{e(m)} {e(span[0])}' + (f' ~ {e(span[1])}' if span[0] != span[1] else '')
              for m, span in limits["price_dates"].items()]
-    if limits.get("balance_dates"):
-        lo, hi = limits["balance_dates"]
-        dates.append("원장 " + e(lo) + (" ~ " + e(hi) if lo != hi else ""))
+    for field, label in (("balance_dates", "보유 원장"), ("cash_dates", "예수금 원장")):
+        if limits.get(field):
+            lo, hi = limits[field]
+            dates.append(label + " " + e(lo) + (" ~ " + e(hi) if lo != hi else ""))
+    coverage = limits.get("cash_coverage")
+    if coverage:
+        dates.append(f'계좌·통화 {int(coverage["expected"])}개 중 예수금 미기재 {int(coverage["missing"])}개'
+                     f' · 기준시각 경과 {int(coverage["stale"])}개')
     if limits.get("fx_at"):
         dates.append("원/달러 " + e(limits["fx_at"]))
     if limits.get("usdt_at"):
@@ -58,7 +63,8 @@ def _macro_panel(doc):
 
 def _current_ranking(doc, limits):
     saved = doc.get("limits", {})
-    evidence = ("mode", "market_days", "price_dates", "balance_dates", "fx_at", "usdt_at", "ai_cap", "cash_floor")
+    evidence = ("mode", "market_days", "price_dates", "balance_dates", "cash_dates", "cash_coverage",
+                "fx_at", "usdt_at", "ai_cap", "cash_floor")
     return (limits["cash_floor"] != "미확인" and doc.get("risks") and doc.get("heatmap", {}).get("observed_only")
             and all(limits.get(key) == saved.get(key) for key in evidence))
 

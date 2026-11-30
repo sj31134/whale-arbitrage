@@ -116,6 +116,10 @@ def test_post_close_report_cannot_backfill_an_earlier_quote(tmp_path):
     board = tournament.run_tournament(tmp_path, now=NOW)
     assert board["stocks"]["tracks"]["contrarian"]["leader"]["symbol"] == "BBB"
     assert board["stocks"]["tracks"]["core"] == initial["stocks"]["tracks"]["core"]
+    followups = board["post_close_reviews"]
+    assert [r["symbol"] for r in followups] == ["AAA"]
+    assert followups[0]["price_as_of"] == DAY and followups[0]["valuation"]["report"] == "c" * 64
+    assert "종가 이후 확인한 가치평가 1건" in tournament_page.champion_banner(tmp_path, "/test", board)
 
 
 def test_tournament_http_route_csrf_and_manager_banner(tmp_path, dashboard_http):
@@ -178,3 +182,34 @@ def test_missing_valuation_and_verified_rejections_have_separate_status():
     result = tournament._stock_tournament(dict(status="complete", candidates=[rejected]),
                                           empty, regime, DAYS, NOW, {})
     assert result["tracks"]["contrarian"]["status"] == "no_qualifier"
+
+
+def test_verified_scenarios_without_measured_downside_wait_for_risk_evidence():
+    ledger = {}
+    candidate = valued_candidate(ledger, "AAA", 65)
+    candidate.update(price=70, total=None, trap_shield_ok=False)
+    candidate.update(contrarian_value.scenarios(candidate["valuation"], candidate["price"]))
+    result = tournament._stock_tournament(dict(status="complete", candidates=[candidate]), {},
+                                          dict(phase1=None), DAYS, NOW, ledger)
+    track = result["tracks"]["contrarian"]
+    assert (track["status"], track["missing_valuation"], track["missing_downside"]) == ("partial", 0, 1)
+    assert track["criteria_failed"] == 0 and "하방 검증 대기" in track["reason"]
+
+
+def test_published_sotp_winner_links_the_original_scenarios():
+    when = "2026-11-25T10:00:00+09:00"
+    symbol = "000001"
+    filing = "https://opendart.fss.or.kr/xbrl/viewer/main.do?rcpNo=20260101000001"
+    source = "https://example.org/scenarios"
+    ledger = {"a" * 64: dict(desk="equities", status="검토 완료", as_of=when, published=when, sources=[
+        dict(label=f"EPS KR:{symbol} KRW/share 2025-12-31 20", as_of=when, url=filing),
+        dict(label=f"SOTP KR:{symbol} KRW/share 80 200 230 2026-12-15", as_of=when, url=source)])}
+    candidate = close_candidate(symbol, "KR", 80)
+    value = contrarian_value.valuation(ledger, "KR", symbol, "KRW", NOW)
+    candidate.update(contrarian_value.scenarios(value, candidate["price"]), gov_tier="G1", piotroski_3=3,
+                     trap_shield_ok=True)
+    result = tournament._stock_tournament(dict(status="complete", candidates=[candidate]), {}, dict(phase1=None),
+                                          DAYS, NOW, ledger)
+    assert result["tracks"]["contrarian"]["leader"]["valuation"]["scenario_url"] == source
+    card = tournament_page._track_card(dict(stocks=result), "contrarian", "역발상")
+    assert source in card and "사업부문별 가치 원문" in card

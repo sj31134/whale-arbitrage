@@ -2,6 +2,7 @@
 
 from datetime import datetime
 from html import escape
+from zoneinfo import ZoneInfo
 
 from agents import intelligence as intel
 from . import chat_page, discovery, tournament
@@ -22,7 +23,9 @@ def _board(package):
     board = tournament.read(package)
     now = datetime.now(intel.KST)
     target = {market: discovery.price_window(market, now)[0] for market in ("KR", "US")}
-    if "tracks" not in board.get("stocks", {}) or board.get("days") != target:
+    expired = any(now.astimezone(intel.KST if row["market"] == "KR" else ZoneInfo("America/New_York"))
+                  .date().isoformat() > row["valuation"]["valid_until"] for row in board.get("post_close_reviews", ()))
+    if "tracks" not in board.get("stocks", {}) or board.get("days") != target or expired:
         return tournament.run_tournament(package, now=now, completed_days=target, persist=False)
     return board
 
@@ -42,14 +45,36 @@ def _track_card(board, key, title):
         links = f'<p><a href="{e(leader["price_source"])}">종가 원문</a> · {e(leader["price_as_of"])}</p>'
         value = leader.get("valuation")
         if value:
+            url = value.get("scenario_url") or value["multiple_url"]
+            label = "사업부문별 가치 원문" if value.get("scenario_url") else "배수 근거"
             links += (f'<p><a href="{e(value["filing_url"])}">실적 공시</a> · '
-                      f'<a href="{e(value["multiple_url"])}">배수 근거</a> · '
+                      f'<a href="{e(url)}">{label}</a> · '
                       f'가치평가 기준 {e(value["as_of"])}</p>')
         return _card(title, "트랙 1위", _label(leader), track["reason"], links)
     previous = board.get("last_track_results", {}).get(key)
     prior = (f' 직전 선발은 {_label(previous["leader"])} ({_days(previous["days"])})입니다.' if previous else "")
     state = "선발 보류" if track["status"] != "no_qualifier" else "확인된 적격 후보 없음"
     return _card(title, state, track["reason"], f'목표 거래일 종가 확인 {track["count"]}건.{prior}')
+
+
+def _post_close_reviews(board):
+    reviews = board.get("post_close_reviews", ())
+    if not reviews:
+        return ""
+    rows = []
+    for r in reviews:
+        value = r["valuation"]
+        scenario_url = value.get("scenario_url") or value["multiple_url"]
+        rows.append(f'<tr><td>{e(r["name"])} ({e(r["symbol"])})</td><td>{e(r["price_as_of"])}</td>'
+                    f'<td>{float(r["price"]):,.2f} {e(r["currency"])}</td><td>{r["target_price"]:,.2f}</td>'
+                    f'<td>{r["margin_pct"]:+.1f}%</td><td><a href="{e(value["filing_url"])}">공시</a> · '
+                    f'<a href="{e(scenario_url)}">평가 근거</a></td></tr>')
+    return ('<details open><summary>종가 이후 확인한 가치평가 ' + str(len(rows)) + '건</summary>'
+            '<p>최근 완료 종가를 점검 시점에 알 수 있는 기준 시나리오와 비교했습니다. '
+            '마감일 선발 이력은 당시 확인한 자료로 계산합니다.</p>'
+            '<div class="comparison"><table><thead><tr><th>후보</th><th>종가 기준일</th><th>종가</th>'
+            '<th>기준 시나리오 주당가치</th><th>안전마진</th><th>원문</th></tr></thead><tbody>'
+            + ''.join(rows) + '</tbody></table></div></details>')
 
 
 def champion_banner(package, base, board=None):
@@ -63,6 +88,7 @@ def champion_banner(package, base, board=None):
         f'<a class="desk-link" href="{e(base)}/tournament">대진표와 선발 이력 ↗</a></div>'
         '<div class="era-grid" style="margin-top:.75rem">' + _track_card(board, "contrarian", "역발상 후보")
         + _track_card(board, "core", "코어 후보") + '</div>'
+        + _post_close_reviews(board)
         + f'<p><strong>트랙 간 비교</strong> · {e(st["reason"])}</p>'
         + '<details><summary>전략과 오답 복기 규칙</summary><div class="era-grid">'
         + _card("국면별 전략", "연구 모형", strategy["name"] if strategy else "국면 자료 대기",

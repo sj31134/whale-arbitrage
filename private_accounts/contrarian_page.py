@@ -143,10 +143,20 @@ def _price_evidence(row):
 def _value_panel(row):
     v = row.get("valuation")
     if not v:
-        return '<p>가치평가 근거 대기 · 목표가·안전마진·권고비중 보류</p>'
+        return f'<p>가치평가 근거 대기 · 가격 관측 당시 목표가·안전마진·권고비중 보류 · {e(row.get("review_status", ""))}</p>'
     ccy = row["currency"]
     prices = " / ".join(_fmt_px(row[k], ccy) for k in ("floor_price", "target_price", "bull_price"))
-    multiples = " / ".join(e(n) for n in v["multiples"])
+    if "scenario_prices" in v:
+        method = "공개 연구기관의 사업부문별 합산가치(SOTP) 약세·기준·강세 주당가치"
+        scenario_url, scenario_time = v["scenario_url"], v["scenario_as_of"]
+    else:
+        multiples = " / ".join(e(n) for n in v["multiples"])
+        method = f'연간 희석 EPS {e(v["eps"][:12])} {e(v["unit"])} × 독립 P/E 가정 {multiples}배'
+        scenario_url, scenario_time = v["multiple_url"], v["multiple_as_of"]
+        if "reported_eps" in v:
+            method += (f' · 공시 {e(v["reported_eps"])} {e(v["reported_unit"])} × ADR당 {e(v["shares_per_adr"])}주'
+                       f' ÷ 연평균 환율 {e(v["average_fx"])} {e(v["fx_unit"])} · '
+                       f'{chat_page.source_link(v["fx_url"])} · {chat_page.source_link(v["adr_url"])}')
     ratio = row["asymmetry"]
     ratio_text = "하방 손실 확인 필요" if ratio is None else f"{ratio:.2f}배"
     return (
@@ -154,9 +164,9 @@ def _value_panel(row):
         f'<div><small>안전마진</small><b>{row["margin_pct"]:.1f}%</b></div>'
         f'<div><small>기준 상방 / 약세 하방</small><b>{ratio_text}</b></div></div>'
         f'<details><summary>가치 산식과 출처</summary>'
-        f'<p>연간 희석 EPS {e(v["eps"])} {e(v["unit"])} × 비교기업 P/E 가정 {multiples}배. '
+        f'<p>{method}. '
         f'회계연도 말 {e(v["fiscal_end"])} · 공시 기준 {e(v["filing_as_of"])} · {chat_page.source_link(v["filing_url"])}</p>'
-        f'<p>배수 근거 기준 {e(v["multiple_as_of"])} · {chat_page.source_link(v["multiple_url"])} · '
+        f'<p>평가 근거 기준 {e(scenario_time)} · {chat_page.source_link(scenario_url)} · '
         f'보고서 기준 {e(v["as_of"])} · 유효 기한 {e(v["valid_until"])} · 보고서 <code>{e(v["report"])}</code></p></details>'
         '<p>권고비중 보류 · 독립적으로 확인한 승률과 손익분포가 필요합니다.</p>'
     )
@@ -190,6 +200,10 @@ def _candidate_card(rank, item, is_held, base):
         f'<h3>{e(item["name"])} <small>({e(item["symbol"])} · {e(item["archetype_badge"])})</small></h3>'
         f'<p>관측가 <b>{_fmt_px(item["price"], item["currency"])}</b> · {_price_evidence(item)}</p>'
         + _value_panel(item)
+        + (f'<details open><summary>종가 이후 공개 근거로 계산한 후속 평가</summary>'
+           f'<p>참조 종가 {e(item["forward_review"]["price_as_of"])} · 계산 {e(item["forward_review"]["reviewed_at"])} · '
+           f'선발 순위는 가격 관측 당시 자료로 계산합니다.</p>{_value_panel(item["forward_review"])}</details>'
+           if item.get("forward_review") else "")
         + f'<p><b>촉매 가설</b> {e(item["catalyst_12m"])}</p>'
         f'<details><summary>재무 · 거버넌스 · 철회 조건</summary>'
         f'<p>Piotroski {item["piotroski_3"]}/3 · {e(item["solvency_label"])} · {e(item["gov_tier"])} {e(item["gov_note"])}</p>'

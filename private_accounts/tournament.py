@@ -115,17 +115,17 @@ def _track_leader(candidate, score):
 
 def _verified_value(candidate, ledger, now):
     """Reproduce the independent scenarios from the report available at the price cutoff."""
-    if candidate.get("valuation_model") != contrarian_value.MODEL or not candidate.get("valuation"):
+    if candidate.get("valuation_model") not in contrarian_value.MODELS or not candidate.get("valuation"):
         return False
     try:
         cutoff = contrarian.valuation_cutoff(candidate["market"], candidate["price_as_of"], now)
         value = contrarian_value.valuation(ledger, candidate["market"], candidate["symbol"],
                                            candidate["currency"], cutoff)
-        if not value or candidate["valuation"] != value:
+        if (not value or candidate["valuation"] != value
+                or candidate["valuation_model"] != value.get("method", contrarian_value.MODEL)):
             return False
         metrics = contrarian_value.scenarios(value, candidate["price"])
-        return (math.isfinite(float(candidate["total"])) and candidate["margin_pct"] == metrics["margin_pct"]
-                and candidate["target_price"] == metrics["target_price"])
+        return all(candidate.get(key) == expected for key, expected in metrics.items())
     except (KeyError, TypeError, ValueError, ArithmeticError):
         return False
 
@@ -136,6 +136,7 @@ def _stock_tournament(radar, disc, regime, days, now, ledger):
     eliminated = []
     survivors = []
     missing_value = 0
+    missing_downside = 0
     rejected = 0
     for c in contrarian_cands:
         if c.get("ex_tenbagger") or c.get("overheated"):
@@ -148,8 +149,15 @@ def _stock_tournament(radar, disc, regime, days, now, ledger):
             continue
         elif c["margin_pct"] < 25.0:
             reason = "독립 가치평가의 안전마진 25% 미달"
+        elif c.get("asymmetry") is None:
+            reason = "약세 시나리오에서 하락폭을 확인할 수 없어 손익비 산정 보류"
+            missing_downside += 1
+            eliminated.append(dict(symbol=c["symbol"], name=c["name"], league="역발상", reason=reason))
+            continue
         elif not c.get("trap_shield_ok"):
             reason = "독립 가치평가·안전마진 또는 역발상 선별 관문 미달"
+        elif not isinstance(c.get("total"), (int, float)) or not math.isfinite(c["total"]):
+            reason = "검증된 종합점수 부족"
         elif c.get("piotroski_3") != 3:
             reason = "Piotroski 세 항목 중 일부 미충족"
         elif c.get("gov_tier") not in ("G0", "G1"):
@@ -162,6 +170,8 @@ def _stock_tournament(radar, disc, regime, days, now, ledger):
 
     contrarian_track.update(missing_valuation=missing_value, criteria_failed=rejected,
                             missing_inputs=radar.get("missing_inputs", {}))
+    if missing_downside:
+        contrarian_track["missing_downside"] = missing_downside
     def contrarian_rank(c):
         return float(c["total"]) + {"G0": 6.0, "G1": 2.0}[c["gov_tier"]]
 
@@ -171,9 +181,12 @@ def _stock_tournament(radar, disc, regime, days, now, ledger):
         if survivors:
             candidate = survivors[0]
             leader = _track_leader(candidate, contrarian_rank(candidate))
-            leader["valuation"] = {k: candidate["valuation"][k] for k in
-                                   ("as_of", "valid_until", "filing_url", "multiple_url", "report")}
-            reason = (f'공시 EPS와 평가 배수로 계산한 안전마진은 {candidate["margin_pct"]:.1f}%입니다. '
+            value = candidate["valuation"]
+            leader["valuation"] = {k: value[k] for k in
+                                   ("as_of", "valid_until", "filing_url", "multiple_url", "scenario_url", "report")
+                                   if k in value}
+            method = "공개 사업부문별 합산가치" if value.get("method") == contrarian_value.SOTP else "공시 EPS와 평가 배수"
+            reason = (f'{method}로 계산한 안전마진은 {candidate["margin_pct"]:.1f}%입니다. '
                       '가격 필터와 사전 설정한 Piotroski 3/3·거버넌스 등급을 적용한 트랙 1위입니다.')
             contrarian_track.update(leader=leader, reason=reason)
             if len(survivors) > 1:
@@ -183,8 +196,10 @@ def _stock_tournament(radar, disc, regime, days, now, ledger):
                     runner["name"] + " (" + runner["symbol"] + ")", candidate["symbol"],
                     contrarian_rank(candidate), contrarian_rank(runner), contrarian_track["reason"]))
         else:
-            if missing_value:
-                contrarian_track.update(status="partial", reason=f"독립 가치평가 근거 대기 {missing_value}건 · 확인된 기준 미달 {rejected}건")
+            if missing_value or missing_downside:
+                waiting = f"하방 검증 대기 {missing_downside}건 · " if missing_downside else ""
+                contrarian_track.update(status="partial", reason=f"독립 가치평가 근거 대기 {missing_value}건 · "
+                                        f"{waiting}확인된 기준 미달 {rejected}건")
             else:
                 contrarian_track.update(status="no_qualifier", reason=f"검증한 후보 {rejected}건 모두 선발 기준 미달")
     if contrarian_track.get("missing_inputs"):
@@ -360,6 +375,12 @@ def run_tournament(package=None, *, now=None, completed_days=None, persist=True)
     radar = contrarian.read(package, now=now) or {}
     ledger = reports.read(package) if package is not None else {}
     stocks = _stock_tournament(radar, disc, regime, days, now, ledger)
+    updates = []
+    for candidate in radar.get("candidates", ()):
+        review = candidate.get("forward_review")
+        if review and _has_session_close(candidate, days, now):
+            updates.append(dict(symbol=candidate["symbol"], market=candidate["market"], name=candidate["name"],
+                                price=candidate["price"], price_source=candidate["price_source"], **review))
     strategies = _strategy_tournament(package, regime)
     patterns = _pattern_tournament(package)
     result = dict(days=days, stocks=stocks, strategies=strategies, patterns=patterns)
@@ -367,7 +388,7 @@ def run_tournament(package=None, *, now=None, completed_days=None, persist=True)
     confirmed = any(t["leader"] for t in tracks.values())
     digest_src = json.dumps(dict(days=days, tracks=tracks, regime=regime["label"]), sort_keys=True, ensure_ascii=False)
     battle_id = hashlib.sha256(digest_src.encode()).hexdigest()[:12] if confirmed else None
-    board = dict(updated=stamp, battle_id=battle_id, regime=regime, **result)
+    board = dict(updated=stamp, battle_id=battle_id, regime=regime, post_close_reviews=updates, **result)
     if package is None:
         return board
 

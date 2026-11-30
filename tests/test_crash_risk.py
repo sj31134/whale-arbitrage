@@ -355,3 +355,42 @@ def test_unobservable_correlation_has_no_numeric_fallback():
     assert crash_risk._corr(series, series[:10]) is None
     svg = crash_risk_page.visuals.heatmap_svg("공개 종가", ["A"], ["B"], [[None]])
     assert "미확인" in svg and "+0.00" not in svg
+
+
+def test_separate_cash_statement_updates_fiat_once_preserving_quantities_and_times(tmp_path):
+    from private_accounts import local_sources
+
+    pkg, vault = tmp_path / "project", tmp_path / "vault"
+    (pkg / ".local").mkdir(parents=True, mode=0o700)
+    csv = pkg / ".local" / local_sources.CASH_FILE
+    equity = ("NASDAQ", "NVDA", "USD")
+    last_balance = NOW - timedelta(days=8)
+    close = datetime(2026, 11, 27, 13, tzinfo=ZoneInfo("America/New_York"))
+    position = dict(symbol="NVDA", currency="USD", qty="2", value="20", instrument=equity)
+    old_cash = dict(symbol="USD", currency="USD", qty="3", value="3")
+    account = dict(provider="kis", account="fixture", source="snapshot", as_of=last_balance.isoformat(),
+                   marks=[position, old_cash])
+    quote = _quote(*equity, close, "CLOSE", price="10")
+    fx = dict(venue="fx", symbol="USD/KRW", currency="KRW", at=close.isoformat(), seen=NOW.isoformat(), price="1000")
+    book = live_valuation.QuoteBook([quote, fx])
+    def limits():
+        return crash_risk.cash_limits(vault, pkg, [account], book, NOW)
+    def write_rows(*lines):
+        csv.write_text("provider,account,currency,balance,as_of\n" + "\n".join(lines))
+    write_rows("kis,fixture,USD,,")
+    assert limits()["cash_floor"] == "미확인"
+    write_rows(f"kis,fixture,USD,50,{NOW.isoformat()}")
+    result = limits()
+    assert result["cash_krw"] == 50000 and result["total_krw"] == 70000
+    assert result["cash_coverage"] == dict(accounts=1, expected=1, missing=0, stale=0, missing_accounts=0)
+    assert result["balance_dates"] == [last_balance.isoformat()] * 2
+    assert result["cash_dates"] == [NOW.isoformat()] * 2
+    assert result["mode"] == "기존 보유수량 기준 추정"
+    assert account["marks"] == [position, old_cash] and account["as_of"] == last_balance.isoformat()
+    write_rows(f"kis,fixture,USD,0,{NOW.isoformat()}")
+    assert limits()["cash_floor"] == "미달" and limits()["cash_krw"] == 0
+    for line in [f"kis,fixture,USD,0,{(NOW + timedelta(seconds=1)).isoformat()}",
+                 "kis,fixture,USD,0,", f"kis,other,USD,0,{NOW.isoformat()}",
+                 f"kis,fixture,USD,0,{NOW.isoformat()}\nkis,fixture,USD,4,{NOW.isoformat()}"]:
+        write_rows(line)
+        assert limits()["total_krw"] is None

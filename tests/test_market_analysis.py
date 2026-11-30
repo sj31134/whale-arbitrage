@@ -102,6 +102,16 @@ def test_receipts_distinguish_wrong_sessions_and_valid_no_winner(tmp_path, monke
     assert analysis._risk(tmp_path, tmp_path, DAYS, NOW, None)["status"] == "blocked"
 
 
+def test_cash_update_does_not_certify_stale_position_quantities(tmp_path, monkeypatch):
+    limits = dict(market_days=DAYS, mode="기존 보유수량 기준 추정", cash_floor="충족", ai_cap="충족",
+                  cash_coverage={"expected": 1, "missing": 0, "stale": 0})
+    monkeypatch.setattr(analysis.crash_risk, "refresh", lambda *a, **kw: dict(composite_score=20, limits=limits))
+    receipt = analysis._risk(tmp_path, tmp_path, DAYS, NOW, ([], {}))
+    assert receipt["status"] == "partial" and receipt["cash_coverage"] == limits["cash_coverage"]
+    limits["mode"] = "마감 확정"
+    assert analysis._risk(tmp_path, tmp_path, DAYS, NOW, ([], {}))["status"] == "complete"
+
+
 def test_account_receipts_require_a_new_snapshot_and_report(tmp_path, monkeypatch):
     from private_accounts import price_history, store
     package, directory = tmp_path / "project", tmp_path / "ledger"

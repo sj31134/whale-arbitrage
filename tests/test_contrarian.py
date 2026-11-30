@@ -350,3 +350,68 @@ def test_unusable_valuation_evidence_is_withheld(eps_change, pe_change):
     eps.update(eps_change)
     pe.update(pe_change)
     assert contrarian_value.valuation({"r": row}, "KR", "000001", "KRW", now) is None
+
+
+def test_newly_published_sotp_is_forward_only_and_expires(tmp_path, monkeypatch):
+    now = datetime(2026, 11, 30, 11, 10, tzinfo=intelligence.KST)
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return now.astimezone(tz)
+
+    monkeypatch.setattr(reports, "datetime", Clock)
+    stamp = now.isoformat()
+    filing = "https://opendart.fss.or.kr/xbrl/viewer/main.do?rcpNo=20260317000001"
+    independent = "https://example.org/research/scenarios.pdf"
+    report = dict(title="합성 SOTP", status="검토 완료", as_of=stamp, conclusion="사업부 평가", downside="현금흐름", revisit="공시",
+                  sources=[dict(label="EPS KR:000001 KRW/share 2025-12-31 150", as_of=stamp, url=filing),
+                           dict(label="SOTP KR:000001 KRW/share 750 1250 1500 2026-12-04", as_of=stamp, url=independent)])
+    ref = reports.publish(tmp_path, "equities", report)
+    row = dict(market="KR", symbol="000001", currency="KRW", price=1000, price_source="https://example.org/prices",
+               price_as_of="2026-11-27", price_session="close")
+    intelligence.update_json(tmp_path, contrarian.FILE, {}, lambda _: dict(candidates=[row]))
+    closed = contrarian.valuation_cutoff("KR", row["price_as_of"], now)
+    assert not contrarian.read(tmp_path, now=closed)["candidates"][0].get("forward_review")
+    candidate, = contrarian.read(tmp_path, now=now)["candidates"]
+    assert candidate["valuation"] is None and candidate["target_price"] is None
+    fwd = candidate["forward_review"]
+    assert fwd["price_as_of"] == row["price_as_of"] and fwd["valuation"]["report"] == ref
+    assert fwd["valuation_model"] == contrarian_value.SOTP and fwd["target_price"] == 1250
+    assert "합산가치" in contrarian_page._value_panel(fwd)
+    assert not contrarian.read(tmp_path, now=now + timedelta(days=1))["candidates"][0].get("forward_review")
+
+    # A later valid analyst report coexists with the valuation available at the earlier close.
+    now -= timedelta(days=4)
+    old_stamp = now.isoformat()
+    old = dict(report, as_of=old_stamp, sources=[
+        dict(report["sources"][0], as_of=old_stamp),
+        dict(report["sources"][1], as_of=old_stamp, label="SOTP KR:000001 KRW/share 700 1200 1300 2026-12-04")])
+    old_ref = reports.publish(tmp_path, "equities", old)
+    old_v = contrarian_value.valuation(reports.read(tmp_path), "KR", "000001", "KRW", closed)
+    row.update(contrarian_value.scenarios(old_v, row["price"]))
+    intelligence.update_json(tmp_path, contrarian.FILE, {}, lambda _: dict(candidates=[row]))
+    now += timedelta(days=4)
+    reread, = contrarian.read(tmp_path, now=now)["candidates"]
+    assert reread["valuation"]["report"] == old_ref and reread["target_price"] == 1200
+    assert reread["forward_review"]["valuation"]["report"] == ref and reread["forward_review"]["target_price"] == 1250
+
+
+def test_adr_conversion_requires_official_fx_ratio_and_dated_inputs():
+    now = datetime(2026, 11, 30, 11, tzinfo=intelligence.KST)
+    stamp = now.isoformat()
+    filing = "https://www.sec.gov/Archives/edgar/data/123/000000012326000001/annual.htm"
+    def src(label, url=filing):
+        return dict(label=label, url=url, as_of=stamp)
+    docs = dict(r=dict(desk="equities", status="검토 완료", as_of=stamp, published=stamp,
+                       sources=[src("EPS US:ADR DKK/share 2025-12-31 12"), src("FX US:ADR DKK/USD 2025-12-31 6"),
+                                src("ADR US:ADR shares/ADR 2"), src("PE US:ADR 2 3 4 2026-12-04", "https://example.org/peers")]))
+    val, _ = contrarian_value.review(docs, "US", "ADR", "USD", now)
+    assert val["eps"] == "4" and contrarian_value.scenarios(val, 10)["target_price"] == 12
+    data = docs["r"]["sources"]
+    data[0] = src("EPS US:ADR DKK/share 2025-12-31 -12")
+    assert contrarian_value.review(docs, "US", "ADR", "USD", now)[1] == "공시 EPS 0 이하 · P/E 적용 불가"
+    data[2] = src("ADR US:ADR shares/ADR 2", "https://example.org/not-a-filing")
+    assert contrarian_value.valuation(docs, "US", "ADR", "USD", now) is None
+    data.pop(2)
+    assert contrarian_value.review(docs, "US", "ADR", "USD", now)[1] == "공시·평가 근거 일부 미확인"

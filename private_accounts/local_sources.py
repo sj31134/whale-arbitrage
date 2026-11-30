@@ -1,5 +1,7 @@
 """Offline sources for the private UI. No HTTP clients or environment exports."""
 import hashlib
+import csv
+import io
 import os
 import re
 import stat
@@ -16,6 +18,8 @@ PROVIDER_NAMES = {**{label: key for key, label in store.PROVIDERS.items()},
                   **{key: key for key in store.PROVIDERS}, "NH투자증권": "namuh"}
 ACCOUNT_NAMES = {"일반": "general", "위탁": "brokerage", "국내": "domestic", "해외": "overseas",
                  "연금저축": "pension", "isa": "isa", "irp": "irp", "현물": "spot"}
+CASH_FILE = "cash_balances.csv"
+CASH_FIELDS = ("provider", "account", "currency", "balance", "as_of")
 
 
 class WorkbookInputError(ValueError):
@@ -31,6 +35,44 @@ def open_private(path):
         stream.close()
         raise ValueError("개인 입력 파일의 소유자와 권한(0600)을 확인하세요.")
     return stream
+
+
+def cash_observations(package, now):
+    """Read private fiat cash statements. A blank template row is unobserved."""
+    if package is None:
+        return {}
+    path = package / ".local" / CASH_FILE
+    if not path.exists():
+        return {}
+    secure_directory(path.parent)
+    if path.lstat().st_mode & 0o077:
+        protect_input(path)
+    with open_private(path) as f:
+        raw = f.read(512 * 1024 + 1)
+    if len(raw) > 512 * 1024:
+        raise ValueError("예수금 원장 파일 크기 초과")
+    rows = csv.DictReader(io.StringIO(raw.decode("utf-8-sig"), newline=""), strict=True)
+    if tuple(rows.fieldnames or ()) != CASH_FIELDS:
+        raise ValueError("예수금 CSV 열을 확인하세요.")
+    observations = {}
+    for row in rows:
+        if None in row or None in row.values():
+            raise ValueError("예수금 CSV 열 수를 확인하세요.")
+        provider, account, currency, amount, raw_time = (row[k].strip() for k in CASH_FIELDS)
+        if not amount and not raw_time:
+            continue
+        if provider not in store.PROVIDERS or not re.fullmatch(r"[a-zA-Z0-9_-]{1,32}", account) or currency not in ("KRW", "USD"):
+            raise ValueError("예수금 CSV 계좌 별칭 또는 법정통화를 확인하세요.")
+        observed = datetime.fromisoformat(raw_time.replace("Z", "+00:00"))
+        if observed.tzinfo is None or observed > now:
+            raise ValueError("예수금의 실제 기준시각과 시간대를 확인하세요.")
+        key, value = (provider, account, currency), store.number(amount)
+        observation = (observed, value)
+        if key in observations and observations[key][0] == observed and observations[key][1] != value:
+            raise ValueError("같은 계좌·통화·시각의 예수금이 일치하지 않습니다.")
+        if key not in observations or observed > observations[key][0]:
+            observations[key] = observation
+    return observations
 
 
 def account_alias(label):

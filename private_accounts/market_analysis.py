@@ -157,7 +157,8 @@ def _tournament(package, days, now):
     states = set(tracks.values())
     status = "complete" if states <= {"complete", "no_qualifier"} else (
         "unavailable" if states == {"unavailable"} else "partial")
-    return dict(status=status, tracks=tracks)
+    return dict(status=status, tracks=tracks, close_missing_valuation=stocks["tracks"]["contrarian"].get("missing_valuation", 0),
+                post_close_valuations=len(board.get("post_close_reviews", ())))
 
 
 def _risk(directory, package, days, now, macro_snapshot):
@@ -166,9 +167,11 @@ def _risk(directory, package, days, now, macro_snapshot):
     risk = crash_risk.refresh(package, directory, completed_days=days, now=now, macro_snapshot=macro_snapshot)
     limits = risk["limits"]
     covered = (risk.get("composite_score") is not None and limits.get("market_days") == days
+               and limits.get("mode") in ("장중 추정", "마감 확정")
                and limits.get("cash_floor") in ("충족", "미달") and limits.get("ai_cap") in ("충족", "초과"))
     return dict(status="complete" if covered else "partial", cash_floor=limits["cash_floor"],
-                ai_cap=limits["ai_cap"], source_days=limits["market_days"])
+                ai_cap=limits["ai_cap"], source_days=limits["market_days"], mode=limits.get("mode"),
+                cash_coverage=limits.get("cash_coverage", {}))
 
 
 def _daily(directory, package, clock):

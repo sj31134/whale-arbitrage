@@ -7,6 +7,7 @@ dashboard surfaces the top correlated crash drivers without leaking balances.
 
 from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal, InvalidOperation
+import csv
 import json
 import math
 import re
@@ -137,44 +138,61 @@ def _cash_current(stamp, currency, now, windows=None):
     return bool(when and when >= cutoff)
 
 
-def _cash_coverage(accounts, package, now, windows=None, *, db=None, snapshots=None):
-    """An explicitly listed zero counts even when mark_account omits its zero-quantity row."""
+def _cash_evidence(accounts, package, now, windows, db, snapshots, supplemental):
+    """Reconcile explicit cash by account/currency while preserving quantity statement dates."""
     workbook = None
+    prepared = []
+    coverage = dict(accounts=len(accounts), expected=0, missing=0, stale=0, missing_accounts=0)
+    cash_times = []
     for account in accounts:
-        marks = account.get("marks", [])
-        # USDT-valued positions require separate USD fiat cash evidence and both conversion rates.
-        currencies = {"USD" if m.get("currency") == "USDT" else m.get("currency") for m in marks}
-        cash = {m["currency"] for m in marks if store.fiat_cash(m.get("symbol", ""), m.get("currency"))}
-        if currencies and currencies <= cash:
-            continue
         who = (account.get("provider"), account.get("account"))
         when = account.get("as_of")
-        recorded = set()
-        if account.get("source") == "snapshot" and who in (snapshots or {}):
-            sid, stamp = snapshots[who]
-            if stamp != when:
-                return False
-            raw = store.positions(db, sid)
-            recorded = store.zero_cash_currencies(db, sid)
-        elif account.get("source") == "workbook" and package:
-            if workbook is None:
-                try:
-                    workbook = local_sources.workbook_accounts(package / "accounts_stocks.xlsx")
-                except (OSError, ValueError):
-                    return False
-            stamp, books = workbook
-            if stamp != when or who not in books:
-                return False
-            raw = books[who]["rows"]
-        else:
-            return False
-        recorded.update(ccy for sym, ccy, *_ in raw if store.fiat_cash(sym, ccy))
-        if not recorded or not currencies <= recorded:
-            return False
-        for currency in recorded:
-            if not _cash_current(when, currency, now, windows):
-                return False
-    return True
+        ledger_time = _observed(when, now)
+        marks = list(account.get("marks", ()))
+        required = {"USD" if m.get("currency") == "USDT" else m.get("currency") for m in marks}
+        present = {m["currency"] for m in marks if store.fiat_cash(m.get("symbol", ""), m.get("currency"))}
+        recorded = set(present)
+        additions = {k[2]: row for k, row in supplemental.items() if k[:2] == who}
+        if not required or required - present or additions:
+            if account.get("source") == "snapshot" and who in snapshots:
+                sid, stamp = snapshots[who]
+                if stamp == when:
+                    recorded.update(store.zero_cash_currencies(db, sid))
+            elif account.get("source") == "workbook" and package:
+                if workbook is None:
+                    try:
+                        workbook = local_sources.workbook_accounts(package / "accounts_stocks.xlsx")
+                    except FileNotFoundError:
+                        workbook = (None, {})
+                stamp, books = workbook
+                if stamp == when and who in books:
+                    recorded.update(ccy for sym, ccy, *_ in books[who]["rows"] if store.fiat_cash(sym, ccy))
+        times = {ccy: when for ccy in recorded}
+        for ccy, (observed, amount) in additions.items():
+            if ccy in recorded and ledger_time and observed <= ledger_time:
+                if observed == ledger_time:
+                    values = [_number(m.get("value")) for m in marks
+                              if m.get("currency") == ccy and store.fiat_cash(m.get("symbol", ""), ccy)]
+                    if any(v is None for v in values) or amount != sum(values, Decimal(0)):
+                        raise ValueError("같은 기준시각의 원장과 예수금 입력이 일치하지 않습니다.")
+                continue
+            marks = [m for m in marks if not (m.get("currency") == ccy and store.fiat_cash(m.get("symbol", ""), ccy))]
+            times[ccy] = observed.isoformat()
+            marks.append(dict(symbol=ccy, currency=ccy, qty=str(amount), value=str(amount), cash_as_of=times[ccy]))
+        required.update(times)
+        absent = required - times.keys()
+        coverage["expected"] += len(required)
+        coverage["missing"] += len(absent)
+        coverage["missing_accounts"] += bool(absent or not required)
+        coverage["stale"] += sum(not _cash_current(t, ccy, now, windows) for ccy, t in times.items())
+        cash_times.extend(t for t in times.values() if _observed(t, now))
+        prepared.append(dict(account, marks=marks))
+    return prepared, coverage, sorted(_observed(t, now).astimezone(intel.KST).isoformat(timespec="seconds") for t in cash_times)
+
+
+def _cash_coverage(accounts, package, now, windows=None, *, db=None, snapshots=None):
+    _, coverage, _ = _cash_evidence(accounts, package, now, windows, db, snapshots or {}, {})
+    return not (coverage["missing_accounts"] or coverage["stale"])
 
 
 def _number(raw):
@@ -289,7 +307,7 @@ def _portfolio_check(directory, package, now, completed_days, *, accounts=None, 
     check = dict(checked=now.astimezone(intel.KST).isoformat(timespec="seconds"), cash_floor="미확인",
                  ai_cap="미확인", mode="확인 대기", reasons=[], total_krw=None, cash_krw=None,
                  currency_totals={}, account_totals={}, tier3_pct=None, price_dates={}, balance_dates=[],
-                 fx_at=None, usdt_at=None,
+                 fx_at=None, usdt_at=None, cash_dates=[], cash_coverage={},
                  market_days={m: w[0] for m, w in windows.items()})
     reasons = set()
     if directory is None:
@@ -312,8 +330,21 @@ def _portfolio_check(directory, package, now, completed_days, *, accounts=None, 
     with store.database(directory) as db:
         profiles = store.profiles(db)
         snapshots = {(p, a): (sid, stamp) for p, a, _, sid, stamp in profiles if sid is not None}
-        if not _cash_coverage(accounts, package, now, windows, db=db, snapshots=snapshots):
-            reasons.add("현금 기재 미확인 · 각 계좌·평가통화의 예수금과 기준일을 입력하세요. 확인된 0도 기재하세요.")
+        try:
+            supplemental = local_sources.cash_observations(package, now)
+            if any(key[:2] not in present for key in supplemental):
+                raise ValueError("예수금 입력의 계좌 원장이 없습니다.")
+            accounts, coverage, cash_times = _cash_evidence(accounts, package, now, windows, db, snapshots, supplemental)
+            check["cash_coverage"] = coverage
+            if cash_times:
+                check["cash_dates"] = [cash_times[0], cash_times[-1]]
+            if coverage["missing_accounts"]:
+                reasons.add(f"현금 기재 미확인 · {coverage['missing_accounts']}개 계좌의 예수금 입력이 필요합니다"
+                            f" (미기재 계좌·통화 {coverage['missing']}건). 실제 0도 입력하세요.")
+            if coverage["stale"]:
+                reasons.add("현금 기준시각 미확인 · 해당 정규장 개장 또는 마감 이후의 예수금 원장을 갱신하세요.")
+        except (OSError, ValueError, csv.Error):
+            reasons.add("예수금 보조 원장 미확인 · cash_balances.csv의 계좌·통화·금액·기준시각을 확인하세요.")
         if any(registered and (provider, alias) not in present
                for provider, alias, registered, _, _ in profiles):
             reasons.add("등록 계좌 잔액 미수신 · 누락된 계좌 원장을 갱신하세요.")
@@ -363,7 +394,7 @@ def _portfolio_check(directory, package, now, completed_days, *, accounts=None, 
                 inst = m.get("instrument")
                 val = _number(m.get("value"))
                 if is_cash:
-                    if not _cash_current(acc.get("as_of"), ccy, now, windows):
+                    if not _cash_current(m.get("cash_as_of") or acc.get("as_of"), ccy, now, windows):
                         reasons.add("현금 기준시각 미확인 · 해당 정규장 개장 또는 마감 이후의 예수금 원장을 갱신하세요.")
                 else:
                     qty = _number(m.get("qty"))
@@ -497,6 +528,11 @@ def _portfolio_check(directory, package, now, completed_days, *, accounts=None, 
     check.update(mode="장중 추정" if active else "마감 확정", cash_floor=exposure["cash_floor"],
                  ai_cap=exposure["ai_cap"], total_krw=total_krw, cash_krw=cash_krw,
                  tier3_pct=exposure["tier3_pct"], currency_totals=currency_totals, account_totals=account_totals)
+    if any(m.get("cash_as_of") for a in accounts for m in a.get("marks", ())) and any(
+        not _cash_current(a.get("as_of"), m.get("currency"), now, windows) for a in accounts for m in a.get("marks", ())
+        if not store.fiat_cash(m.get("symbol", ""), m.get("currency"))
+    ):
+        check["mode"] = "기존 보유수량 기준 추정"
     if check["ai_cap"] == "미확인":
         check["reasons"].append("AI·반도체 분류 미확인 · 미분류 상품의 팩터 근거를 확인하세요.")
     return check, exposure
@@ -615,7 +651,7 @@ def refresh(package, directory=None, *, fetcher=None, now=None, completed_days=N
     limits, exp = _portfolio_check(directory, package, stamp_dt, completed_days, history=True, windows=windows)
     port_series = exp.pop("series", []) if exp else []
     overnight = market_review.overnight_watch(package, stamp_dt, completed_day=days["US"])
-    check = {k: limits[k] for k in ("checked", "cash_floor", "ai_cap", "mode", "reasons", "market_days", "price_dates", "balance_dates", "fx_at", "usdt_at")}
+    check = {k: limits[k] for k in ("checked", "cash_floor", "ai_cap", "mode", "reasons", "market_days", "price_dates", "balance_dates", "cash_dates", "cash_coverage", "fx_at", "usdt_at")}
     check.update(us_day=overnight["day"], us_alert=overnight["state"])
 
     # A missing overlap or a constant series has no observable Pearson correlation.
