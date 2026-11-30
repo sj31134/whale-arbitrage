@@ -455,3 +455,14 @@ Codex 세션은 10:08 KST 브리핑 완료 뒤 중단됐고 21:02 KST에 Claude 
 - **검증**: 저장소 밖 도구로 가짜 원장(시험 종목 8행)을 만들어 14개 주소를 1440px·390px에서 띄워 캡처로 확인했다. 실제 보유 자료와 운영 대시보드는 열지 않았다. 토큰 조합 18쌍의 명암비는 모두 4.5:1 이상이다. `tests/` 294개 중 292개 통과, 실패 2개는 원격 환경에 streamlit·plotly가 없어서 생긴 것이다.
 - **남은 일**: ① `strategy_page.py`·`tournament_page.py`·`visuals.py` 등의 인라인 스타일 38곳과 SVG 색상 53가지를 토큰으로 이전(`#tournament-champions`의 `!important` 임시 규칙 제거 포함). ② 화면에 그대로 찍히는 ISO 시각 문자열 정리. ③ 화면별 구성 재설계(홈 상황판, 내 계좌부터). ④ 다크 모드. ⑤ Mac에서 실제 화면 확인: 메뉴 `aria-label`은 시험 계약 때문에 `투자 에이전트`를 유지했다.
 - **규칙**: 화면 체계의 사용 기준은 `private_accounts/README.md`의 "화면 체계"에 적었다.
+
+### 2026-11-30 · 판단 지원·성과·자료 수집 기능 5건 (Claude)
+
+사용자가 고른 순서대로 다섯 기능을 추가했다. 사용법과 한계는 `private_accounts/README.md`의 "점검판, 공시 일정, 경보, 기여도, 시나리오"에 있다.
+
+- **작업 원장 ID**: `work-c68d690821454436a657e27739b52590` (`audit --development`, `--tool Claude` 선점). 새 파일은 원장의 쓰기 선언에 넣을 수 없어 `agents/FILE_MAP.csv`에만 등록했다.
+- **새 모듈**: `action_items.py`(오늘 확인할 일), `filing_calendar.py`(공시 일정), `performance_attribution.py`(성과 기여도), `alerts.py`(경보 기록·Mac 알림). 각각 `tests/test_*.py`가 있다. 시나리오 비교는 `monitor.py`의 `stress_buckets()`·`scenario_board()`이고 기존 `stress_panel()`은 같은 계산을 쓴다.
+- **바뀐 기존 파일**: `chat_page.py`(홈에 세 판 추가), `monitor.py`, `monitor.css`, `__main__.py`(`filings`, `alerts` 명령), `agents/analyst_feeds.py`(DART 목록의 쪽 번호만 추가로 받음. 회사·종목 지정 값은 받지 않는다).
+- **검증**: 가짜 원장으로 홈과 계좌 화면을 띄워 확인했고 `tests/` 309개 중 307개 통과(실패 2개는 원격 환경의 streamlit·plotly 부재). 실제 DART 호출, 실제 Mac 알림, 실제 보유 자료로는 확인하지 못했다.
+- **주의**: `__main__.run()` 안에서 모듈 수준 이름과 같은 이름을 `from . import`로 다시 가져오면 함수 전체에서 지역 변수가 되어 다른 명령이 `UnboundLocalError`로 죽는다. 새 명령은 별칭으로 가져왔다.
+- **남은 일**: ① Mac에서 `filings --refresh`와 `alerts --notify` 실제 실행 확인. ② `alerts`를 예약 수집(`market_batch`)에 연결할지 결정. ③ 성과 기여도의 지수 대비 비교. ④ 공시 대조를 이름이 아닌 종목코드 기준으로 보강. ⑤ 화면 체계 2단계(인라인 스타일 이전, 화면별 구성).
