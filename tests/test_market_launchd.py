@@ -1,5 +1,6 @@
 from datetime import datetime, timedelta, timezone
 import os
+import time
 from pathlib import Path
 import plistlib
 from subprocess import CompletedProcess
@@ -20,6 +21,9 @@ class Service:
         if args[0] == "print-disabled":
             value = f'    "{job.LABEL}" => disabled\n' if self.disabled else ""
             return CompletedProcess(args, 0, value, "")
+        if args[0] == "bootout":
+            self.loaded = None
+            return CompletedProcess(args, 0, "", "")
         if args[0] == "bootstrap":
             self.bootstraps += 1
             self.loaded = Path(args[-1])
@@ -45,6 +49,8 @@ def test_canonical_plist_with_spaces_and_idempotent_registration(tmp_path):
     assert doc["WorkingDirectory"] == str(package.parent)
     assert doc["RunAtLoad"] and doc["StartInterval"] == 60
     assert [(i["Hour"], i["Minute"]) for i in doc["StartCalendarInterval"]] == [(5, 0), (8, 0), (11, 30), (16, 0), (21, 0)]
+    assert doc["StandardErrorPath"] == doc["StandardOutPath"] == str(job.log_path())
+    assert "Library/Logs" in doc["StandardErrorPath"] and str(package.parent) not in doc["StandardErrorPath"]
 
 
 def test_different_existing_job_is_never_replaced(tmp_path):
@@ -139,6 +145,7 @@ def test_launchd_tick_records_failure_and_runs_other_market(tmp_path, monkeypatc
 
 def test_login_backfill_uses_latest_late_slot_and_shares_primary_retry_quota(tmp_path, monkeypatch):
     from private_accounts import market_batch
+    monkeypatch.setattr(market_schedule, "network_ready", lambda: True)
     times = []
     def collect(package, market):
         times.append(market)
@@ -172,3 +179,72 @@ def test_single_worker_lock_and_distinct_runtime_receipt(tmp_path, monkeypatch):
     assert job.tick(tmp_path, "standalone") == 0
     assert intelligence.private_json(tmp_path, job.DETACHED_RECEIPT, {})["owner"] == "standalone"
     assert not (tmp_path / ".local" / job.RECEIPT).exists()
+
+
+def test_unattended_worker_without_network_leaves_the_slot_for_a_connected_collector(tmp_path, monkeypatch):
+    from private_accounts import market_batch
+    calls = []
+    monkeypatch.setattr(market_batch, "refresh", lambda package, market: calls.append(market) or {
+        "started": "x", "quotes": {"s": "수집 완료"}, "screens": {}, "variables": {}, "filings": "수신",
+        "token_spread": "확인", "macro_fetch": {}})
+    monkeypatch.setattr(market_batch, "report", lambda result: 0)
+    at = datetime.fromisoformat("2026-12-01T08:00:12+09:00")
+    monkeypatch.setattr(market_schedule, "network_ready", lambda: False)
+    for owner in ("standalone", "launchd"):
+        assert market_schedule.run_once(tmp_path, "KR", owner, clock=lambda: at) == 2
+    assert calls == [] and intelligence.private_json(tmp_path, "market_slots_KR_2026-12-01.json", {}) == {}
+    offline = intelligence.private_json(tmp_path, market_schedule.OFFLINE, {})
+    assert set(offline) == {"standalone", "launchd"} and offline["launchd"]["market"] == "KR"
+    # 대시보드 수집기는 네트워크 확인 없이 같은 회차를 처리한다.
+    assert market_schedule.run_once(tmp_path, "KR", "dashboard", clock=lambda: at) == 0 and calls == ["KR"]
+    monkeypatch.setattr(market_schedule, "network_ready", lambda: True)
+    assert market_schedule.run_once(tmp_path, "KR", "standalone", clock=lambda: at) == 0 and calls == ["KR"]
+
+
+def test_manual_run_from_the_dashboard_runs_once_at_a_time(tmp_path):
+    import threading
+    gate, done = threading.Event(), threading.Event()
+    def runner():
+        gate.wait(5)
+        done.set()
+        return 0
+    assert market_schedule.start_manual(tmp_path, "KR", runner=runner)
+    assert not market_schedule.start_manual(tmp_path, "KR", runner=runner)
+    gate.set()
+    assert done.wait(5)
+    for _ in range(50):
+        state = intelligence.private_json(tmp_path, market_schedule.MANUAL, {})["KR"]
+        if state["state"] == "finished":
+            break
+        time.sleep(0.05)
+    assert state["state"] == "finished" and state["exit_code"] == 0
+    with pytest.raises(ValueError):
+        market_schedule.start_manual(tmp_path, "XX", runner=runner)
+
+
+def test_own_older_registration_is_replaced_but_only_for_this_project(tmp_path, monkeypatch):
+    monkeypatch.setattr(job, "log_path", lambda: tmp_path / "logs" / "market-collection.log")
+    package = tmp_path / "Documents" / "GitHub" / "repo" / "private_accounts"
+    (package / ".local").mkdir(parents=True)
+    old = job.configuration(package, "/usr/bin/python3")
+    for key in ("StandardOutPath", "StandardErrorPath"):
+        old.pop(key)
+    old["WorkingDirectory"] = str(package.parent).replace("GitHub", "Github")
+    stale = package / ".local" / job.FILE
+    stale.write_bytes(plistlib.dumps(old))
+    service = Service()
+    service.loaded = stale
+    job.install(package, tmp_path / "LaunchAgents", python="/usr/bin/python3", domain="gui/501", service=service)
+    assert service.bootstraps == 1 and service.loaded == tmp_path / "LaunchAgents" / job.FILE and not stale.exists()
+    assert (tmp_path / "logs").is_dir()
+    other = tmp_path / "elsewhere" / "private_accounts"
+    (other / ".local").mkdir(parents=True)
+    (other / ".local" / job.FILE).write_bytes(plistlib.dumps(old))
+    service.loaded = other / ".local" / job.FILE
+    with pytest.raises(ValueError, match="다른 구성"):
+        job.install(package, tmp_path / "LaunchAgents", python="/usr/bin/python3", domain="gui/501", service=service)
+
+
+def test_case_only_path_difference_is_the_same_folder():
+    assert job._same_dir("/Users/a/Documents/Github/x", "/Users/a/Documents/GitHub/x")
+    assert not job._same_dir("/Users/a/x", "/Users/a/y") and not job._same_dir(None, "/a")

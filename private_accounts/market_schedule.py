@@ -60,7 +60,17 @@ def _eligible(attempts, owner, now, manual):
     return now - previous >= RETRY_DELAY
 
 
-def run_once(package, market, owner, *, force=False, clock=lambda: datetime.now(timezone.utc)):
+OFFLINE = "market_offline.json"
+MANUAL = "market_manual_run.json"
+
+
+def network_ready():
+    """공개 환율 한 건을 받아 본다. 네트워크가 막힌 프로세스가 예약 회차를 소모하지 않게 한다."""
+    from . import dashboard_launcher
+    return dashboard_launcher.public_connection()
+
+
+def run_once(package, market, owner, *, force=False, clock=lambda: datetime.now(timezone.utc), probe=None):
     """Run once, or return the last exit code when this trigger was already handled."""
     from . import market_batch
     stamp = clock()
@@ -91,6 +101,11 @@ def run_once(package, market, owner, *, force=False, clock=lambda: datetime.now(
                 if owner == "cli":
                     print(f"{market} {key} 예약 회차 기록 · 종료 {status}")
                 return status
+        if owner in ("launchd", "standalone") and not (probe or network_ready)():
+            # 회차를 기록하지 않고 다음 호출에서 다시 본다. 같은 회차를 대시보드 수집기가 대신 처리할 수 있다.
+            intelligence.update_json(package, OFFLINE, {}, lambda old: {**old, owner: {
+                "checked_utc": stamp.astimezone(timezone.utc).isoformat(), "pid": os.getpid(), "market": market}})
+            return 2
         attempt = {"owner": owner, "started_utc": stamp.astimezone(timezone.utc).isoformat(),
                    "state": "running", "manual": manual}
         if slot:
@@ -112,6 +127,37 @@ def run_once(package, market, owner, *, force=False, clock=lambda: datetime.now(
         return code
     finally:
         os.close(lock)
+
+
+def start_manual(package, market, *, runner=None):
+    """대시보드(다른 기기 포함)에서 누른 즉시 수집. 배경 스레드로 돌리고 시작·종료만 기록한다."""
+    import threading
+    if market not in SLOTS:
+        raise ValueError("시장을 확인하세요.")
+    state = intelligence.private_json(package, MANUAL, {}).get(market, {})
+    if state.get("state") == "running":
+        try:
+            began = datetime.fromisoformat(state["started_utc"])
+        except (KeyError, TypeError, ValueError):
+            began = None
+        if began is not None and datetime.now(timezone.utc) - began < timedelta(minutes=30):
+            return False
+
+    def mark(**fields):
+        intelligence.update_json(package, MANUAL, {}, lambda old: {**old, market: {**old.get(market, {}), **fields}})
+
+    mark(state="running", started_utc=datetime.now(timezone.utc).isoformat(), finished_utc=None, exit_code=None)
+
+    def job():
+        try:
+            code = (runner or (lambda: run_once(package, market, "cli", force=True)))()
+        except Exception as exc:
+            code = 2
+            mark(error=type(exc).__name__)
+        mark(state="finished", finished_utc=datetime.now(timezone.utc).isoformat(), exit_code=code)
+
+    threading.Thread(target=job, daemon=True, name=f"manual-{market}").start()
+    return True
 
 
 def worker(package, stopped):

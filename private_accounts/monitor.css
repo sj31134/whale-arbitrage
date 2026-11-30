@@ -559,3 +559,9 @@ td.amount-loss{color:var(--loss);font-weight:600}
 #alert-log{padding:16px 18px;border:1px solid var(--line);border-radius:var(--r-lg);background:var(--surface)}
 #alert-log details{margin-top:10px}
 #alert-log details ul{margin:0;padding-left:1.1rem;font-size:.8125rem;color:var(--muted);font-variant-numeric:tabular-nums}
+
+/* 자동 수집·분석: 지금 실행 단추 (다른 기기에서도 동작) */
+#market-batches .inline-actions{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:0 0 12px}
+#market-batches .inline-actions button{min-height:44px;padding:0 16px;border-radius:var(--r-pill);border:1px solid var(--accent);background:var(--surface);color:var(--accent);font:inherit;font-weight:600;cursor:pointer}
+#market-batches .inline-actions button:disabled{opacity:.5;cursor:default}
+#market-batches .inline-actions small{flex-basis:100%;color:var(--muted)}

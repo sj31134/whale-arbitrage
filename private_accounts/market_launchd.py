@@ -22,6 +22,21 @@ DETACHED_RECEIPT = "market_standalone_tick.json"
 WORKER = "market_standalone_worker.json"
 
 
+def log_path():
+    # launchd가 쓰는 출력. 문서 폴더 접근이 막혀도 남도록 프로젝트 밖(~/Library/Logs)에 둔다.
+    return Path.home() / "Library/Logs/whale_tracking/market-collection.log"
+
+
+def _same_dir(a, b):
+    """대소문자만 다른 경로(Github/GitHub)를 같은 폴더로 본다. macOS 기본 디스크는 대소문자를 구분하지 않는다."""
+    if not isinstance(a, str) or not isinstance(b, str):
+        return False
+    try:
+        return os.path.samefile(a, b)
+    except OSError:
+        return os.path.normpath(a).casefold() == os.path.normpath(b).casefold()
+
+
 def configuration(package, python):
     times = sorted(t for slots in market_schedule.SLOTS.values() for t in slots)
     return {
@@ -35,6 +50,8 @@ def configuration(package, python):
         "StartCalendarInterval": [{"Hour": t.hour, "Minute": t.minute} for t in times],
         "ProcessType": "Background",
         "Umask": 0o077,
+        "StandardOutPath": str(log_path()),
+        "StandardErrorPath": str(log_path()),
     }
 
 
@@ -113,7 +130,7 @@ def _write_plist(path, config):
         previous = plistlib.loads(path.read_bytes())
         if previous == config:
             return
-        if previous.get("Label") != LABEL or previous.get("WorkingDirectory") != config["WorkingDirectory"]:
+        if previous.get("Label") != LABEL or not _same_dir(previous.get("WorkingDirectory"), config["WorkingDirectory"]):
             raise ValueError("같은 이름의 다른 LaunchAgent가 이미 존재합니다.")
     with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as f:
         try:
@@ -133,9 +150,20 @@ def install(package, directory, *, python, domain, service=_service):
     existing = inspect(domain, service)
     if existing:
         loaded = Path(existing.get("path", ""))
-        if (loaded not in (path, package / ".local" / FILE, Path.home() / "Library/LaunchAgents" / FILE)
-                or not loaded.is_file() or plistlib.loads(loaded.read_bytes()) != config):
-            raise ValueError("같은 이름의 다른 구성으로 등록되어 있습니다. 실행 중인 작업을 확인하세요.")
+        ours = loaded in (path, package / ".local" / FILE, Path.home() / "Library/LaunchAgents" / FILE) and loaded.is_file()
+        previous = plistlib.loads(loaded.read_bytes()) if ours else {}
+        if previous != config:
+            if (not ours or previous.get("Label") != LABEL
+                    or not _same_dir(previous.get("WorkingDirectory"), config["WorkingDirectory"])):
+                raise ValueError("같은 이름의 다른 구성으로 등록되어 있습니다. 실행 중인 작업을 확인하세요.")
+            # 이 프로젝트의 예전 구성(경로 대소문자, 로그 위치, 설치 위치 차이)만 내리고 새 구성으로 올린다.
+            result = service(["bootout", f"{domain}/{LABEL}"])
+            if result.returncode and inspect(domain, service):
+                raise RuntimeError(f"launchctl bootout 종료 {result.returncode} · 이전 등록을 내리지 못했습니다.")
+            if loaded != path and loaded.parent == package / ".local":
+                loaded.unlink(missing_ok=True)
+            existing = {}
+    log_path().parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     _write_plist(path, config)
     if not existing:
         result = service(["bootstrap", domain, str(path)])
@@ -257,6 +285,11 @@ def status(package, domain, *, service=_service):
                 print("직전 로그인 수집기 실행 실패 · 현재 실행의 시장 점검 기록 대기")
             else:
                 print("최근 로그인 수집기 실행 실패 · 해당 실행의 시장 점검 완료 기록 없음")
+            print(f"원인은 {log_path()} 의 마지막 줄에 남습니다. 'Operation not permitted'이면 macOS가 백그라운드 실행의 "
+                  "문서 폴더 접근을 막은 것입니다. 이때는 대시보드를 켜 두면 대시보드 수집기가 같은 회차를 처리합니다.")
+    offline = intelligence.private_json(package, market_schedule.OFFLINE, {})
+    for owner, row in offline.items():
+        print(f"{owner} 수집기 네트워크 없음 확인 {row.get('checked_utc')} · PID {row.get('pid')} · 회차 기록 없이 대기")
     active = worker_running(package)
     if active:
         w = intelligence.private_json(package, WORKER, {})

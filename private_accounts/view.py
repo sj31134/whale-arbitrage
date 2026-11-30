@@ -196,7 +196,7 @@ def server(directory, port=8765, package=None, *, identity_key=None):
     posts = {path + "/variable": (desk, "variable") for path, desk in desks.items() if desk != "manager"}
     posts.update({path + "/feedback": (desk, "feedback") for path, desk in desks.items()})
     posts[route + "/desk/manager/feedback-state"] = ("manager", "feedback-state")
-    for action in ("strategy-run","strategy-state","discover-run","discover-sns","contrarian-run","contrarian-plan","mistake-note","tournament-run","risks-run"):
+    for action in ("strategy-run","strategy-state","discover-run","discover-sns","contrarian-run","contrarian-plan","mistake-note","tournament-run","risks-run","market-run"):
         posts[route + "/desk/manager/" + action] = ("manager",action)
     journal_actions = ("checkpoint", "idea", "start", "assess", "snapshot", "recover", "market-note")
     for action in journal_actions:
@@ -364,7 +364,8 @@ def server(directory, port=8765, package=None, *, identity_key=None):
                         panels = chat_page.manager_sections(directory, package, route, query.get("screen","all"),
                                                             research_update=self.headers.get("X-Research-Sections") == "1",
                                                             include_reports=True, show_all=query.get("all") == "1",
-                                                            position=query.get("position"),frame=query.get("frame","day"))
+                                                            position=query.get("position"),frame=query.get("frame","day"),
+                                                            csrf=csrf)
                     else:
                         panels = live_panel.panel(directory, package)
                     data = panels.encode()
@@ -413,7 +414,7 @@ def server(directory, port=8765, package=None, *, identity_key=None):
                 return
             origin = f"http://127.0.0.1:{self.server.server_port}" if self.local() else "https://" + current_gate()["host"]
             if self.headers.get("Origin") != origin or self.headers.get_content_type() != "application/x-www-form-urlencoded":
-                self.forbidden("대시보드를 연 Mac의 브라우저에서 최신 화면을 열고 다시 제출하세요.")
+                self.forbidden("대시보드 화면을 새로 고친 뒤 다시 제출하세요. 다른 기기에서는 설정한 사설망 주소로 연 화면에서만 제출됩니다.")
                 return
             try:
                 length = int(self.headers.get("Content-Length", "0"))
@@ -478,6 +479,11 @@ def server(directory, port=8765, package=None, *, identity_key=None):
                             tournament.run_tournament(package)
                         elif action == "risks-run":
                             crash_risk.refresh(package, directory)
+                        elif action == "market-run":
+                            from . import market_schedule
+                            if set(fields) != {"csrf", "market"}:
+                                raise ValueError
+                            market_schedule.start_manual(package, fields["market"])
                         elif action == "cash-api":
                             from . import exchanges
                             exchanges.sync_meritz_deposit(package)
@@ -558,6 +564,8 @@ def server(directory, port=8765, package=None, *, identity_key=None):
                     target = route + "/tournament?done=battled"
                 if action == "risks-run":
                     target = route + "/risks?done=refreshed"
+                if action == "market-run":
+                    target += "#market-batches"
                 if action in ("cash-statement", "cash-api"):
                     target = route + "/risks?done=cash#cash-statement"
                 if action == "reconcile":

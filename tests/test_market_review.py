@@ -281,3 +281,28 @@ def test_session_keeps_other_venue_when_only_one_cutoff_advances(tmp_path):
     review.run_scan(tmp_path, next_days, collector=lambda _: {})
     saved = intel.private_json(tmp_path, "market_session_2025-05-20_2025-05-21.json", {})["feeds"]["KOSPI"]
     assert saved["rows"] == sample["rows"] and saved["success"] == stamp
+
+
+def test_batch_panel_explains_missing_sources_and_offers_a_manual_run(tmp_path):
+    from private_accounts import market_schedule
+    now = datetime(2026, 12, 1, 8, 50, tzinfo=intel.KST)
+    receipt = {"finished": now.isoformat(), "target_day": "2026-11-30", "quotes": {"KOSPI": "최근 성공 시세 재사용"},
+               "screens": {"국내 프로그램": "프로그램 일별 표 수신 실패", "반도체": "확인"},
+               "analysts": {"filings/dart": "DART 조회 키 필요", "x/feed": "X 조회 토큰 필요",
+                            "macro/fred": "원천 도메인 이름 조회 실패(DNS)", "local/book": "로컬 자료 읽음 · 관측 기준일 경과"},
+               "filings": "최근 성공 원천 재사용", "token_spread": "확인",
+               "history": {"etn": {"status": "KRX ETN 조회 키 필요"}}, "analysis": {"stages": {}}}
+    intel.update_json(tmp_path, "market_batch_KR_2026-12-01.json", {}, lambda _: {"a": receipt})
+    slot = now.replace(hour=8, minute=0)
+    intel.update_json(tmp_path, "market_slots_KR_2026-12-01.json", {}, lambda _: {slot.isoformat(): [
+        {"owner": "standalone", "state": "finished", "exit_code": 2, "received_public_data": False},
+        {"owner": "dashboard", "state": "finished", "exit_code": 2, "received_public_data": True}]})
+    reasons = market_panel.failure_reasons(receipt)
+    assert reasons == {"키·연락처 필요": ["dart", "feed", "KRX ETN"], "연결 실패": ["fred"], "그 밖의 미수신": ["국내 프로그램"]}
+    html = market_panel.batch_status(tmp_path, now=now, base="/route", csrf="c")
+    assert "08:00 일부 미완료 · 외부 자료 수신" in html and "키·연락처 필요 3건" in html
+    assert 'action="/route/desk/manager/market-run"' in html and 'value="KR"' in html and "disabled" not in html
+    intel.update_json(tmp_path, market_schedule.MANUAL, {}, lambda _: {"KR": {"state": "running", "started_utc": now.isoformat()}})
+    html = market_panel.batch_status(tmp_path, now=now, base="/route", csrf="c")
+    assert "국내 수동 수집·분석 진행 중" in html and "disabled" in html
+    assert "market-run" not in market_panel.batch_status(tmp_path, now=now)

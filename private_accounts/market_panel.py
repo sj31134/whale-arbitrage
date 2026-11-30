@@ -90,9 +90,34 @@ def decision_status(package, *, now=None, board=None, limits=None, base=None):
             f'한국 종가 {e(days["KR"])} · 미국 종가 {e(days["US"])}</small></section>')
 
 
-def batch_status(package, *, now=None):
+OK_STATES = {"수집 완료", "확인", "완료 일봉", "수신", "완료일 저장본", "기준일 저장본 재사용",
+             "최근 성공 시세 재사용", "최근 성공 원천 재사용", "공개 ETN 대상 없음", "단계 미완료"}
+
+
+def failure_reasons(receipt):
+    """배치 기록에서 받지 못한 원천을 이유별로 묶는다. 공개 원천 이름과 상태만 쓴다."""
+    groups = {"키·연락처 필요": [], "연결 실패": [], "그 밖의 미수신": []}
+    def add(name, state):
+        if not isinstance(state, str) or state in OK_STATES:
+            return
+        if any(word in state for word in ("키 필요", "토큰 필요", "SEC_USER_AGENT")):
+            groups["키·연락처 필요"].append(name.rsplit("/", 1)[-1])
+        elif any(word in state for word in ("연결 실패", "DNS", "시간 초과", "HTTP 5")):
+            groups["연결 실패"].append(name.rsplit("/", 1)[-1])
+        elif "관측 기준일 경과" not in state:
+            groups["그 밖의 미수신"].append(name.rsplit("/", 1)[-1])
+    for section in ("quotes", "screens", "macro_fetch", "analysts", "variables"):
+        for name, state in (receipt.get(section) or {}).items():
+            add(name, state)
+    add("DART 공시", receipt.get("filings"))
+    add("토큰화 주식 호가", receipt.get("token_spread"))
+    add("KRX ETN", ((receipt.get("history") or {}).get("etn") or {}).get("status"))
+    return {key: names for key, names in groups.items() if names}
+
+
+def batch_status(package, *, now=None, base=None, csrf=None):
     """Show the last scheduled slot separately from the most recent completed batch."""
-    from .market_schedule import SLOTS
+    from .market_schedule import MANUAL, SLOTS
     local = (now or datetime.now(intel.KST)).astimezone(intel.KST)
     labels = {"discovery": "후보 발굴", "contrarian": "역발상", "tournament": "트랙 선발",
               "risk": "하방 위험", "daily_review": "일일 검토", "strategies": "전략 검증",
@@ -101,6 +126,20 @@ def batch_status(package, *, now=None):
     states = {"complete": "완료", "partial": "일부 자료", "error": "오류", "blocked": "선행 자료 대기",
               "unavailable": "자료 대기"}
     out = ['<section id="market-batches" data-watch><h2>자동 수집·분석</h2>']
+    manual = intel.private_json(package, MANUAL, {}) if package else {}
+    if base and csrf:
+        buttons = "".join(
+            f'<button name="market" value="{m}"{" disabled" if manual.get(m, {}).get("state") == "running" else ""}>'
+            f'{MARKET[m]} 지금 수집·분석</button>' for m in SLOTS)
+        out.append(f'<form method="post" action="{e(base)}/desk/manager/market-run" class="inline-actions">'
+                   f'<input type="hidden" name="csrf" value="{e(csrf)}">{buttons}'
+                   '<small>예약 회차와 별도로 기록합니다. 몇 분 걸리며 끝나면 아래 최근 배치가 바뀝니다.</small></form>')
+    for market, row in manual.items():
+        if market in MARKET and row.get("state") == "running":
+            out.append(f'<p><b>{MARKET[market]} 수동 수집·분석 진행 중</b> · 시작 {e(when(row.get("started_utc")))}</p>')
+        elif market in MARKET and row.get("finished_utc"):
+            out.append(f'<p><small>{MARKET[market]} 수동 실행 {e(when(row.get("finished_utc")))} 종료 · '
+                       f'{"완료" if row.get("exit_code") == 0 else "일부 미완료"}</small></p>')
     for market, times in SLOTS.items():
         slots = [datetime.combine(local.date() + timedelta(days=offset), at, intel.KST)
                  for offset in (-1, 0, 1) for at in times]
@@ -114,6 +153,10 @@ def batch_status(package, *, now=None):
             slot_state = "시작 기록 있음 · 종료 미확인"
         elif last.get("state") == "finished":
             slot_state = "완료" if last.get("exit_code") == 0 else "일부 미완료"
+            if any(a.get("received_public_data") for a in attempts):
+                slot_state += " · 외부 자료 수신"
+            elif attempts:
+                slot_state += " · 외부 자료 수신 없음"
         files = sorted((package / ".local").glob(f"market_batch_{market}_????-??-??.json")) if package else []
         receipt = {}
         for path in reversed(files):
@@ -132,6 +175,9 @@ def batch_status(package, *, now=None):
                        f' · 시세 전체 수신 {received}/{len(quotes)} (이번 배치 직접 수신) · 최근 수신본 재사용 {reused}건'
                        f' · 일부 페이지 수신 {partial}건'
                        f' · 해당일 스캔 보유 {len(receipt.get("screen_available", {}))}/{len(screens)}</p>')
+            for group, names in failure_reasons(receipt).items():
+                shown = ", ".join(sorted(set(names))[:6]) + (" 외" if len(set(names)) > 6 else "")
+                out.append(f'<div><small>{e(group)} {len(names)}건 · {e(shown)}</small></div>')
             stages = receipt.get("analysis", {}).get("stages", {})
             for name, row in stages.items():
                 status = states.get(row.get("status"), row.get("status") or "상태 미확인")

@@ -327,7 +327,7 @@ def report_section(room, ledger, ordered, base, show_all=False):
 
 
 def manager_sections(directory, package, base, screen, *, ordered=None, research_update=True, position=None, frame="day",
-                     include_reports=False, show_all=False):
+                     include_reports=False, show_all=False, csrf=None):
     from . import action_items, alerts, filing_calendar, crash_risk, crash_risk_page, live_valuation, research_page, tax_shelter, tournament_page
     book = live_valuation.read(package)
     now = datetime.now(intel.KST)
@@ -347,7 +347,7 @@ def manager_sections(directory, package, base, screen, *, ordered=None, research
     panel = (actions + alerts.panel(package) + decision + banner + risks_bar + tax_bar + cockpit + filings
              + '<div class="account-workspace">' + panel + "</div>")
     if board is not None:
-        panel += daily_market_panel.batch_status(package)
+        panel += daily_market_panel.batch_status(package, base=base, csrf=csrf)
         if ordered is None:
             ledger = reports.read(package)
             ordered = sorted(ledger.values(), key=lambda r:(r["as_of"],r["published"]), reverse=True)
@@ -386,7 +386,7 @@ def render(directory, package, base, csrf, room, css, show_all=False, feedback_o
          '<a href="#live-values">내 포트폴리오</a>'
          '<a href="#price-history">가격 이력</a><a href="#manager-desks">담당 애널리스트</a><a href="#analysts">데이터 범주</a>'
          '<a href="#market-batches">자동 수집·분석</a><a href="#market-desk">주식 시장 브리핑</a><a href="#desk-results">종합 보고서</a></nav>'
-         + manager_sections(directory, package, base, screen, ordered=ordered, position=position, frame=frame)) if manager else "",
+         + manager_sections(directory, package, base, screen, ordered=ordered, position=position, frame=frame, csrf=csrf)) if manager else "",
         '<div class="desk-grid"><section class="chat-card">',
     ]
     if manager:

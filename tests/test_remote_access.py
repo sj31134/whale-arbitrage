@@ -90,9 +90,9 @@ def test_remote_form_posts_must_come_from_the_named_https_origin(tmp_path):
         body = b"csrf=wrong"
         local_origin = via_proxy() + form + [("Origin", f"http://127.0.0.1:{server.server_port}")]
         status, text = ask(server, f"/{token}/manage", local_origin, "POST", body)
-        assert status == 403 and "Mac의 브라우저" in text
+        assert status == 403 and "다시 제출" in text
         status, text = ask(server, f"/{token}/manage", via_proxy() + form + [("Origin", "https://" + HOST)], "POST", body)
-        assert "Mac의 브라우저" not in text and status != 200
+        assert "사설망 주소로 연 화면" not in text and status != 200
     finally:
         server.shutdown()
 
@@ -202,3 +202,30 @@ def test_qr_is_drawn_only_on_a_terminal_and_needs_remote_access_on(tmp_path, mon
     assert "█" not in capsys.readouterr().out
     with pytest.raises(ValueError, match="꺼져 있어"):
         cli(tmp_path / "off", monkeypatch, None, "--copy")
+
+
+def test_market_run_button_works_from_another_device(tmp_path, monkeypatch):
+    from private_accounts import market_schedule
+    names = iter(f"t{i}" for i in range(10))
+    monkeypatch.setattr(view.secrets, "token_urlsafe", lambda n=32: next(names))
+    started = []
+    monkeypatch.setattr(market_schedule, "start_manual", lambda package, market: started.append(market) or True)
+    server, token = start(tmp_path, {"host": HOST, "identities": [ME]})
+    assert token.startswith("t0")
+    form = via_proxy() + [("Content-Type", "application/x-www-form-urlencoded"), ("Origin", "https://" + HOST)]
+    try:
+        con = http.client.HTTPConnection("127.0.0.1", server.server_port, timeout=5)
+        con.putrequest("POST", "/t0/desk/manager/market-run", skip_host=True)
+        body = b"csrf=t1&market=KR"
+        for name, value in form + [("Content-Length", str(len(body)))]:
+            con.putheader(name, value)
+        con.endheaders(body)
+        res = con.getresponse()
+        res.read()
+        assert res.status == 303 and res.getheader("Location").endswith("/desk/manager#market-batches")
+        con.close()
+        assert ask(server, "/t0/desk/manager/market-run", form, "POST", b"csrf=t1&market=KR&extra=1")[0] == 400
+        assert ask(server, "/t0/desk/manager/market-run", form, "POST", b"csrf=bad&market=US")[0] == 403
+    finally:
+        server.shutdown()
+    assert started == ["KR"]
