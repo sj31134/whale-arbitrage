@@ -146,3 +146,18 @@ def test_verified_us_session_survives_holiday_and_checks_early_close(tmp_path):
             review.overnight_watch(tmp_path, before, completed_day=incomplete)
     after = datetime.fromisoformat("2026-11-27T13:00:00-05:00")
     assert review.overnight_watch(tmp_path, after, completed_day="2026-11-27")["samples"] == {}
+
+
+def test_alternate_program_table_requires_matching_venue_date_and_money_unit():
+    header = ["일자", "차익거래순매수 (백만원)", "비차익거래순매수 (백만원)", "전체순매수 (백만원)"]
+    def tr(values):
+        return "<tr>" + "".join(f"<td>{v}</td>" for v in values) + "</tr>"
+    body = "".join(f"<h2>{venue} 프로그램매매 일별 추이</h2><table>"
+                   + tr(header) + tr([DAY, 2, net, net + 2]) + "</table>"
+                   for venue, net in (("코스피", -5), ("코스닥", 12)))
+    rows = scan.daily_program(body.encode(), "KOSDAQ", DAY)
+    assert [r["net"] for r in rows] == [2, 12, 14]
+    assert all(r["five_day_net"] is None for r in rows)
+    assert not scan.daily_program(body.encode(), "KOSPI", "2025-05-21")
+    with pytest.raises(ValueError):
+        scan.daily_program(body.replace("백만원", "천주").encode(), "KOSPI", DAY)

@@ -49,15 +49,18 @@ def connection(package, *, write=False, account_history=False):
             yield con
 
 
-def refresh(package, fetcher=None):
+def refresh(package, fetcher=None, *, selected=None):
     with connection(package, write=True) as db:
         cursors = {r["feed"]: r["next_page"] for r in db.execute("SELECT * FROM source")}
     attempt = datetime.now(timezone.utc).isoformat(timespec="milliseconds")
-    results = market_prices.collect(cursors, **({"fetcher": fetcher} if fetcher else {}))
+    options = {"selected": selected} if selected is not None else {}
+    if fetcher:
+        options["fetcher"] = fetcher
+    results = market_prices.collect(cursors, **options)
     now = datetime.now(timezone.utc)
     observed = now.isoformat(timespec="milliseconds")
     with connection(package, write=True) as db:
-        for feed in market_prices.LABELS:
+        for feed in (market_prices.LABELS if selected is None else selected):
             samples = [r for r in results if r[0] == feed]
             issues, next_page, usable = [], cursors.get(feed, 1), False
             for _, page, pages, rows, status in samples:

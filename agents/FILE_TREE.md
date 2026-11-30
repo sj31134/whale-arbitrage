@@ -514,7 +514,7 @@
 </details>
 
 <details>
-<summary>주식 (90개)</summary>
+<summary>주식 (93개)</summary>
 
 - `agents/`
   - `equities/`
@@ -595,6 +595,7 @@
   - [equity_screen.py](<../private_accounts/equity_screen.py>)
   - [evidence_pipeline.py](<../private_accounts/evidence_pipeline.py>)
   - [hold_replay.py](<../private_accounts/hold_replay.py>)
+  - [market_batch.py](<../private_accounts/market_batch.py>)
   - [quant.py](<../private_accounts/quant.py>)
   - [quant_page.py](<../private_accounts/quant_page.py>)
   - [research_quotes.py](<../private_accounts/research_quotes.py>)
@@ -605,6 +606,10 @@
   - [tournament.py](<../private_accounts/tournament.py>)
   - [tournament_page.py](<../private_accounts/tournament_page.py>)
   - [visuals.py](<../private_accounts/visuals.py>)
+- `scripts/`
+  - `maintenance/`
+    - [market_update.bat](<../scripts/maintenance/market_update.bat>)
+    - [market_update.command](<../scripts/maintenance/market_update.command>)
 - `tests/`
   - [test_binance_daily.py](<../tests/test_binance_daily.py>)
   - [test_contrarian.py](<../tests/test_contrarian.py>)

@@ -154,11 +154,14 @@ def parse(feed, data):
     return result, pages
 
 
-def collect(cursors, fetcher=feeds.fetch):
+def collect(cursors, fetcher=feeds.fetch, *, selected=None):
     """Only public pagination state is supplied to the collector."""
     jobs = [(feed, max(1, cursors.get(feed, 1)) if feed == "etf" else 1) for feed in LABELS]
     jobs += [(feed, page) for feed, page in cursors.items()
              if feed in KOREA + AMERICA and 2 <= page <= 500]
+
+    if selected is not None:
+        jobs = [job for job in jobs if job[0] in selected]
 
     def run(job):
         feed, page = job

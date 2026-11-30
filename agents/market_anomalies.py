@@ -151,6 +151,68 @@ def program(data, day, venue, source):
             for i,label in enumerate(("차익","비차익","전체"))]
 
 
+PROGRAM_DAILY = "https://stock.minemelon.com/?indicator=t1633"
+
+
+class ProgramTables(Table):
+    """Bind rows to the venue printed in the daily table title or caption."""
+    def __init__(self):
+        super().__init__()
+        self.title = None
+        self.venue = None
+        self.tables = {}
+
+    def handle_starttag(self, tag, attrs):
+        super().handle_starttag(tag, attrs)
+        if tag in ("h2", "h3", "caption"):
+            self.title = []
+        if tag == "table":
+            self.rows = []
+
+    def handle_data(self, text):
+        super().handle_data(text)
+        if self.title is not None:
+            self.title.append(text)
+
+    def handle_endtag(self, tag):
+        super().handle_endtag(tag)
+        if tag in ("h2", "h3", "caption") and self.title is not None:
+            title = "".join(self.title).strip()
+            match = re.match(r"(코스피|코스닥)\s*프로그램매매 일별 추이", title)
+            self.venue = {"코스피": "KOSPI", "코스닥": "KOSDAQ"}[match[1]] if match else None
+            self.title = None
+        if tag == "table" and self.venue and self.rows:
+            self.tables[self.venue] = self.rows
+            self.venue = None
+
+
+def daily_program(data, venue, day):
+    parser = ProgramTables()
+    parser.feed(data.decode("utf-8"))
+    table = parser.tables.get(venue, [])
+    if not table:
+        return []
+    header = [re.sub(r"\s+", "", col) for col in table[0]]
+    names = ["차익거래순매수(백만원)", "비차익거래순매수(백만원)", "전체순매수(백만원)"]
+    indexes = [header.index(key) for key in names]
+    dates = {}
+    for row in table[1:]:
+        dt = row[header.index("일자")].split()[0]
+        if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", dt) or dt > day:
+            continue
+        values = [int(row[i].replace(",", "")) for i in indexes]
+        if dt in dates or abs(values[0] + values[1] - values[2]) > 2:
+            raise ValueError("거래일 또는 순매수 합계 불일치")
+        dates[dt] = values
+    if day not in dates:
+        return []
+    days = sorted(dates, reverse=True)[:5]
+    return [dict(venue=venue, day=day, category=label, unit="백만원", net=dates[day][i],
+                 five_day_net=sum(dates[d][i] for d in days) if len(days) == 5 else None,
+                 sample_days=days, source=PROGRAM_DAILY)
+            for i, label in enumerate(("차익", "비차익", "전체"))]
+
+
 def token_book(data, checked):
     obj = json.loads(data)
     if obj["error"]:
@@ -200,7 +262,28 @@ def collect(days, fetcher=feeds.fetch, *, selected=None):
         return key,section,status,rows
     with ThreadPoolExecutor(max_workers=5) as pool:
         result = list(pool.map(run,jobs))
-    return {k:dict(section=s,status=status,rows=rows) for k,s,status,rows in result}
+    observations = {k:dict(section=s,status=status,rows=rows) for k,s,status,rows in result}
+    missing = [venue for venue in market_prices.KOREA if "프로그램 "+venue in observations
+               and not observations["프로그램 "+venue]["rows"]]
+    if missing:
+        try:
+            raw = fetcher(dict(kind="quotes", url=PROGRAM_DAILY))
+        except (OSError, ValueError) as exc:
+            for venue in missing:
+                observations["프로그램 "+venue]["status"] += " · 대체 원천 " + type(exc).__name__
+        else:
+            for venue in missing:
+                item = observations["프로그램 "+venue]
+                try:
+                    rows = daily_program(raw, venue, days["KR"])
+                except (ValueError, KeyError, IndexError, TypeError):
+                    item["status"] += " · 대체 표 형식 미확인"
+                    continue
+                if rows:
+                    item.update(status="확인", rows=rows)
+                else:
+                    item["status"] += " · 대체 표 해당일 없음"
+    return observations
 
 
 def rankings(feeds_by_key):

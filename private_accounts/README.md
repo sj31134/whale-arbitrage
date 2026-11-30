@@ -364,3 +364,10 @@ python3 -m private_accounts crash_risk --kr-day "$kr_day" --us-day "$us_day"
 `python3 -m private_accounts evidence-collect`는 DART 전체 최근공시 RSS에서 주총·주주환원 공시 후보를 수집한다. 마지막 성공과 최근 시도를 따로 기록한다. 담당자가 원문을 확인한 자료는 `evidence-import`에 JSON 배열로 전달한다. 각 행은 subject, kind, period, unit, first_public, url, value를 갖는다. 공개 관측과 검토 시각을 함께 보관한다. 금액·수익률·안건의 단위를 구분하며 보고서는 sources에 evidence_id를 인용할 수 있다.
 
 공개 예제 등록은 저장소 루트에서 `python3 -m private_accounts evidence-import < agents/equities/filing_pilot_2026.json`으로 수행한다. `event-control`에는 symbol, peer, industry, size_basis, url을 담은 JSON 객체를 입력한다. `event-study`는 원문 공개일 다음 거래일 시가와 20번째 거래일 종가로 양쪽의 비용 후 수익률을 계산한다. 업종·규모 비교군 등록 시점과 시장 대비 결과를 구별한다. 가격 최대낙폭은 진입 시가와 일별 종가로 측정한다. 배당을 포함한 총수익률이나 장중 최대낙폭을 의미하지 않는다.
+
+### 한국·미국 공개시장 예약 수집
+
+Mac에서 `scripts/maintenance/market_update.command KR` 또는 `US`로 실행한다. KST 매일 한국 08:00·11:30·16:00, 미국 05:00·21:00에 같은 명령을 예약한다. 미국 시각은 서머타임에도 KST에 고정된다. Windows 배치는 WSL의 Linux 파일시스템에 복사한 저장소 절대경로를 `WHALE_WSL_ROOT`에 지정한 뒤 `scripts\maintenance\market_update.bat US`처럼 실행한다.
+
+현시점의 공개 시세는 SQLite에, 완료 거래일 후보로 확인된 종목·섹터 표본과 한국 프로그램매매는 기존 시장 화면에 저장한다. 휴일 달력 미확인 시 주중 예상 거래일의 자료 부재는 결측으로 남긴다. 프로그램매매의 네이버 표가 비면 지표담 일별 표의 동일 시장·거래일·백만원 열을 확인한다. 각 원천의 성공은 응답 수신 및 형식 검증을 뜻하며 개별 시세의 최신 체결일은 별도다. `private_accounts/.local/market_batch_{KR,US}_YYYY-MM-DD.json`에 매회 상태를 보존한다. 종료 코드 2는 일부 원천 미확보다.
+공통 위험 화면의 매크로 6종도 매회 재확인한다. 회차 기록에 시장별 마지막 저장 체결시각, 매크로별 완료·과거 관측·결측 상태가 들어간다.

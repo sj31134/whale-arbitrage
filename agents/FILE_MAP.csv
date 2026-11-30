@@ -833,3 +833,6 @@ shared,private_accounts/launcher.js,,shared
 equities,private_accounts/evidence_pipeline.py,,research
 equities,agents/equities/filing_pilot_2026.json,,research
 equities,tests/test_evidence_pipeline.py,,tests
+equities,private_accounts/market_batch.py,,research
+equities,scripts/maintenance/market_update.command,,operations
+equities,scripts/maintenance/market_update.bat,,operations
