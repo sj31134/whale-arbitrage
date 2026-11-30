@@ -844,3 +844,5 @@ equities,tests/test_market_analysis.py,,tests
 equities,private_accounts/market_launchd.py,,operations
 equities,scripts/maintenance/install_market_schedule.command,,operations
 equities,tests/test_market_launchd.py,,tests
+shared,private_accounts/action_items.py,,shared
+shared,tests/test_action_items.py,,shared

@@ -668,7 +668,7 @@
 </details>
 
 <details>
-<summary>공용 운영·투자 (274개)</summary>
+<summary>공용 운영·투자 (276개)</summary>
 
 - `.agents/`
   - `skills/`
@@ -910,6 +910,7 @@
   - [__init__.py](<../private_accounts/__init__.py>)
   - [__main__.py](<../private_accounts/__main__.py>)
   - [account_performance.py](<../private_accounts/account_performance.py>)
+  - [action_items.py](<../private_accounts/action_items.py>)
   - [chat_page.py](<../private_accounts/chat_page.py>)
   - [chat_service.py](<../private_accounts/chat_service.py>)
   - [daily_review.py](<../private_accounts/daily_review.py>)
@@ -1001,6 +1002,7 @@
   - [__init__.py](<../src/__init__.py>)
 - `tests/`
   - [conftest.py](<../tests/conftest.py>)
+  - [test_action_items.py](<../tests/test_action_items.py>)
   - [test_deployment.py](<../tests/test_deployment.py>)
   - [test_integration.py](<../tests/test_integration.py>)
   - [test_investment_pipeline.py](<../tests/test_investment_pipeline.py>)

@@ -328,7 +328,7 @@ def report_section(room, ledger, ordered, base, show_all=False):
 
 def manager_sections(directory, package, base, screen, *, ordered=None, research_update=True, position=None, frame="day",
                      include_reports=False, show_all=False):
-    from . import crash_risk, crash_risk_page, live_valuation, research_page, tax_shelter, tournament_page
+    from . import action_items, crash_risk, crash_risk_page, live_valuation, research_page, tax_shelter, tournament_page
     book = live_valuation.read(package)
     now = datetime.now(intel.KST)
     board = intel.board(directory, package, quote_book=book) if research_update else None
@@ -342,7 +342,8 @@ def manager_sections(directory, package, base, screen, *, ordered=None, research
     cockpit = research_page.action_cockpit(directory, package, base, quote_book=book, accounts=accounts, limits=limits)
     panel = live_panel.panel(directory, package, book, accounts, manager_base=base, limits=limits)
     panel += history_panel.position_history(package, accounts, base, position, frame, manager=True, screen=screen)
-    panel = decision + banner + risks_bar + tax_bar + cockpit + '<div class="account-workspace">' + panel + "</div>"
+    actions = action_items.panel(action_items.collect(package, limits=limits, base=base, now=now), now=now)
+    panel = actions + decision + banner + risks_bar + tax_bar + cockpit + '<div class="account-workspace">' + panel + "</div>"
     if board is not None:
         panel += daily_market_panel.batch_status(package)
         if ordered is None:
@@ -373,7 +374,7 @@ def render(directory, package, base, csrf, room, css, show_all=False, feedback_o
         f'<div class="desk-title"><h1>{e(research.NAMES[room])}</h1><details><summary>담당 역할·판단 기준</summary>'
         f'<b>{e(persona.role)}</b><p>{e(persona.lens)}</p>'
         f'<p>{e(persona.reconsider)}</p></details></div>',
-        ('<nav class="manager-jumps" aria-label="매니저 화면 섹션"><a href="#tournament-champions">트랙별 선발</a>'
+        ('<nav class="manager-jumps" aria-label="매니저 화면 섹션"><a href="#today-actions">오늘 확인할 일</a><a href="#tournament-champions">트랙별 선발</a>'
          '<a href="#risk-alert-strip">폭락 리스크</a>'
          '<a href="#action-cockpit">오늘 행동 답안지</a>'
          f'<a href="{e(base)}/discover">포트폴리오 외 신규 대장주 발굴</a>'
