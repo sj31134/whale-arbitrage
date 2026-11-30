@@ -36,9 +36,27 @@ def remote_gate(package):
     서버는 계속 127.0.0.1에서만 듣는다. 같은 Mac의 Tailscale Serve가 넣어 주는 로그인 헤더가
     목록에 있을 때만 통과시키고, 토큰 주소는 그대로 필요하다.
     """
+    return remote_settings(package)[0]
+
+
+def remote_settings(package):
+    """(관문, 상태 설명)을 돌려준다. 설정 파일에 문제가 있어도 대시보드는 뜨고 원격 접속만 꺼진다."""
     if package is None:
-        return None
-    doc = intelligence.private_json(package, REMOTE_FILE, None)
+        return None, "꺼짐 · 프로젝트 폴더 없음"
+    try:
+        doc = intelligence.private_json(package, REMOTE_FILE, None)
+    except (ValueError, OSError) as error:
+        return None, "꺼짐 · 설정 파일을 읽지 못함 (" + (str(error)[:60] or "JSON 형식") + ")"
+    if doc is None:
+        return None, "꺼짐 · 설정 파일 없음"
+    gate = _gate(doc)
+    if gate is None:
+        return None, "꺼짐 · 설정 항목이 빠졌거나 형식이 맞지 않음"
+    way = "Cloudflare Access" if gate["mode"] == "cloudflare_access" else "Tailscale"
+    return gate, f"켜짐 · {way} · https://{gate['host']} · 허용 로그인 {len(gate['people'])}개"
+
+
+def _gate(doc):
     if not isinstance(doc, dict):
         return None
     host, people = doc.get("host"), doc.get("identities")

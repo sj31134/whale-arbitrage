@@ -486,3 +486,7 @@ Codex 세션은 10:08 KST 브리핑 완료 뒤 중단됐고 21:02 KST에 Claude 
 - **바뀐 것**: `view.remote_gate()`가 `mode: cloudflare_access` 설정을 읽는다. 이 방식에서는 이메일 헤더와 Tailscale 헤더를 무시하고 토큰 헤더 한 개만 본다. 설정에 빠진 항목이나 모르는 항목이 있으면 원격 접속이 꺼진다.
 - **검증**: `tests/test_access_token.py` 9개(위조·만료·다른 앱·다른 발급자·알고리즘 바꿔치기·약한 키·키 수신 실패·헤더만 있는 요청). 원격 환경의 `cryptography`로 서명한 토큰이 통과하고 PSS 서명과 다른 키 서명이 거부되는 것을 따로 대조했다. 전체 `tests/` 330개 중 328개 통과. 실제 Cloudflare 터널과 Access 토큰으로는 확인하지 못했다.
 - **남은 위험**: 화면 내용이 Cloudflare를 평문으로 지난다. 토큰 주소가 그쪽 기록에 남을 수 있다. 서버는 여전히 `http.server`다. 사용법과 경고는 `private_accounts/README.md`의 "공개 주소로 보기".
+
+### 2026-12-01 · 원격 접속 설정 파일 오류 처리 (Claude)
+
+설정 파일의 권한이 600이 아니거나 JSON이 깨져 있으면 `view.server()`가 예외로 멈춰 대시보드 자체가 뜨지 않던 문제를 고쳤다. 이제 원격 접속만 꺼지고 대시보드는 뜬다. `python3 -m private_accounts remote-access`가 켜짐·꺼짐과 이유를 한 줄로 알려 준다(`view.remote_settings()`). 시험 1개 추가, 전체 331개 중 329개 통과.

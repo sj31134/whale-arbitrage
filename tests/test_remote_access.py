@@ -95,3 +95,24 @@ def test_remote_form_posts_must_come_from_the_named_https_origin(tmp_path):
         assert "Mac의 브라우저" not in text and status != 200
     finally:
         server.shutdown()
+
+
+def test_broken_settings_file_turns_remote_off_without_stopping_the_dashboard(tmp_path):
+    package = tmp_path.resolve() / "private_accounts"
+    package.mkdir()
+    (package / ".local").mkdir(mode=0o700)
+    path = package / ".local" / view.REMOTE_FILE
+    assert view.remote_settings(package) == (None, "꺼짐 · 설정 파일 없음")
+    path.write_text(json.dumps({"host": HOST, "identities": [ME]}))
+    path.chmod(0o644)
+    gate, why = view.remote_settings(package)
+    assert gate is None and "읽지 못함" in why and "0600" in why
+    path.chmod(0o600)
+    gate, why = view.remote_settings(package)
+    assert gate["host"] == HOST and why == f"켜짐 · Tailscale · https://{HOST} · 허용 로그인 1개"
+    path.write_text("{not json")
+    assert view.remote_settings(package)[0] is None
+    path.write_text(json.dumps({"host": HOST, "identities": ["sj@github"]}))
+    assert view.remote_gate(package)["people"] == {"sj@github"}
+    server, _ = view.server(tmp_path.resolve() / "private", port=0, package=package)
+    server.server_close()

@@ -42,6 +42,7 @@ def args_for(argv):
     commands.add_parser("setup-local", help="엑셀과 키 설정을 오프라인에서 연결")
     commands.add_parser("status", help="기관별 엑셀 계좌 및 API 등록 기록")
     commands.add_parser("evidence-collect", help="공개 DART 공시 후보 수집")
+    commands.add_parser("remote-access", help="다른 기기 접속 설정이 켜졌는지 확인")
     alert_cmd = commands.add_parser("alerts", help="현금 하한·편중 상한·미국 반도체 급락 경보를 점검해 기록")
     alert_cmd.add_argument("--notify", action="store_true", help="새로 생긴 경보를 Mac 알림으로 표시")
     filings = commands.add_parser("filings", help="시장 전체 정기공시 목록과 제출기한 (보유 대조는 로컬에서만)")
@@ -135,6 +136,10 @@ def run(argv, directory, source_root=None):
             discovery.price_window(market, now, day)
     if args.cmd == "evidence-collect":
         print(evidence.collect(package))
+    elif args.cmd == "remote-access":
+        from . import view as _view
+        print("다른 기기 접속", _view.remote_settings(package)[1])
+        print("설정을 바꾼 뒤에는 대시보드를 다시 열어야 반영됩니다.")
     elif args.cmd == "alerts":
         # 함수 안에서 모듈 수준 이름을 가리지 않도록 별칭으로 가져온다.
         from agents import intelligence as _intel
