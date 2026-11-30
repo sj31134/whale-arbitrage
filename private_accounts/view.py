@@ -14,6 +14,7 @@ from urllib.parse import parse_qs, urlsplit
 from agents import desk_variables, intelligence, research_chat
 from . import account_performance, chat_page, contrarian, contrarian_page, crash_risk, crash_risk_page, dashboard_launcher, desk_feedback, discovery, discovery_page, local_sources, live_panel, monitor, quant_page, research_archive, research_book, research_page
 from . import strategy_page, strategy_registry, tournament, tournament_page
+from . import access_token
 from .store import CRYPTO, PROVIDERS, database, positions, profiles
 
 
@@ -21,13 +22,17 @@ REMOTE_FILE = "remote_access.json"
 REMOTE_HEADER = "Tailscale-User-Login"
 # 이 가운데 하나라도 있으면 다른 기기에서 프록시를 거쳐 온 요청으로 본다.
 FORWARDED = ("X-Forwarded-For", "X-Forwarded-Host", "X-Forwarded-Proto", "Forwarded", "X-Real-Ip",
-             "Cf-Connecting-Ip", "Tailscale-User-Login", "Tailscale-User-Name")
+             "Cf-Connecting-Ip", "Cf-Ray", "Cf-Access-Jwt-Assertion", "Cf-Access-Authenticated-User-Email",
+             "Tailscale-User-Login", "Tailscale-User-Name")
 
 
 def remote_gate(package):
     """다른 기기 접속 설정(.local/remote_access.json)을 읽는다. 없거나 형식이 틀리면 원격 접속은 꺼진다.
 
     형식: {"host": "<기기>.<tailnet>.ts.net", "identities": ["내 Tailscale 로그인"]}
+    공개 주소(Cloudflare Access): {"mode": "cloudflare_access", "host": "<공개 주소>", "team": "<팀>.cloudflareaccess.com",
+                                  "audience": "<앱 AUD 태그>", "identities": ["내 로그인 이메일"]}
+    이 방식에서는 이메일 헤더를 믿지 않고 서명된 로그인 토큰을 검증한다.
     서버는 계속 127.0.0.1에서만 듣는다. 같은 Mac의 Tailscale Serve가 넣어 주는 로그인 헤더가
     목록에 있을 때만 통과시키고, 토큰 주소는 그대로 필요하다.
     """
@@ -43,7 +48,16 @@ def remote_gate(package):
             or not isinstance(people, list) or not 0 < len(people) <= 5
             or not all(isinstance(p, str) and re.fullmatch(r"[^@\s]{1,64}@[^@\s]{1,255}", p) for p in people)):
         return None
-    return dict(host=host, people={p.casefold() for p in people})
+    gate = dict(mode="tailscale", host=host, people={p.casefold() for p in people})
+    mode = doc.get("mode", "tailscale")
+    if mode == "tailscale" and set(doc) <= {"mode", "host", "identities"}:
+        return gate
+    if mode == "cloudflare_access" and set(doc) == {"mode", "host", "identities", "team", "audience"}:
+        team, audience = doc["team"], doc["audience"]
+        if (isinstance(team, str) and access_token.TEAM.fullmatch(team)
+                and isinstance(audience, str) and access_token.AUDIENCE.fullmatch(audience)):
+            return dict(gate, mode=mode, audience=audience, keys=access_token.KeySet(team))
+    return None
 
 
 def workbook_cards(package, info):
@@ -144,7 +158,16 @@ def server(directory, port=8765, package=None, *, identity_key=None):
             # 프록시가 Host를 그대로 넘기든 127.0.0.1로 바꾸든, 사용자가 연 주소가 설정과 같아야 한다.
             named = host == gate["host"] or (host == f"127.0.0.1:{self.server.server_port}"
                                              and self.headers.get("X-Forwarded-Host") == gate["host"])
-            return (named and len(self.headers.get_all(REMOTE_HEADER) or []) == 1
+            if not named:
+                return False
+            if gate["mode"] == "cloudflare_access":
+                tokens = self.headers.get_all(access_token.HEADER) or []
+                if len(tokens) != 1:
+                    return False
+                keys = gate["keys"]
+                email = access_token.verify(tokens[0].strip(), keys.key_for, issuer=keys.issuer, audience=gate["audience"])
+                return email is not None and email in gate["people"]
+            return (len(self.headers.get_all(REMOTE_HEADER) or []) == 1
                     and self.headers.get(REMOTE_HEADER).strip().casefold() in gate["people"])
 
         def allowed(self, path, expected):

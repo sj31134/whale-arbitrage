@@ -476,3 +476,13 @@ Codex 세션은 10:08 KST 브리핑 완료 뒤 중단됐고 21:02 KST에 Claude 
 - **바뀐 것**: `view.py`에 `remote_gate()`와 `local()`·`remote()` 판정을 넣었다. `.local/remote_access.json`이 있을 때만 켜진다. 사용법은 `private_accounts/README.md`의 "다른 기기에서 보기". 시험은 `tests/test_remote_access.py` 12개.
 - **하지 않은 것**: 공개 주소 + 로그인(Cloudflare Access 등). 중간 사업자가 화면 내용을 볼 수 있고 서명 토큰 검증이 필요해 넣지 않았다. Tailscale 설치·로그인과 실제 기기 접속은 사용자가 해야 하며 원격 세션에서는 확인하지 못했다.
 - **주의**: Tailscale Serve가 백엔드로 넘기는 Host가 원래 주소인지 `127.0.0.1`인지 실제로 확인하지 못해 두 경우를 모두 받도록 했다(뒤의 경우 `X-Forwarded-Host`가 설정한 주소와 같아야 한다).
+
+### 2026-12-01 · 공개 주소 접속용 로그인 토큰 검증 (Claude)
+
+사용자가 위 검토 내용을 본 뒤 공개 주소 + 로그인 방식도 진행하라고 했다. Cloudflare Access의 서명 토큰 검증을 넣었다. 기본은 꺼짐이고, 계정·도메인·터널·Access 정책은 사용자가 직접 만들어야 한다.
+
+- **작업 원장 ID**: `work-45b00bc74b79456c866b189ef1a4a17d` (`audit --development`, `--tool Claude`).
+- **새 모듈**: `access_token.py`. 표준 라이브러리만으로 RS256 서명(PKCS#1 v1.5, 기대 인코딩 전체 비교), 발급자, AUD, 유효 시간, 이메일을 확인한다. 2048비트 미만이거나 지수가 65537이 아닌 키는 받지 않는다. 키 목록은 팀 도메인(`*.cloudflareaccess.com`)에서만 받고, 받지 못하면 거부한다.
+- **바뀐 것**: `view.remote_gate()`가 `mode: cloudflare_access` 설정을 읽는다. 이 방식에서는 이메일 헤더와 Tailscale 헤더를 무시하고 토큰 헤더 한 개만 본다. 설정에 빠진 항목이나 모르는 항목이 있으면 원격 접속이 꺼진다.
+- **검증**: `tests/test_access_token.py` 9개(위조·만료·다른 앱·다른 발급자·알고리즘 바꿔치기·약한 키·키 수신 실패·헤더만 있는 요청). 원격 환경의 `cryptography`로 서명한 토큰이 통과하고 PSS 서명과 다른 키 서명이 거부되는 것을 따로 대조했다. 전체 `tests/` 330개 중 328개 통과. 실제 Cloudflare 터널과 Access 토큰으로는 확인하지 못했다.
+- **남은 위험**: 화면 내용이 Cloudflare를 평문으로 지난다. 토큰 주소가 그쪽 기록에 남을 수 있다. 서버는 여전히 `http.server`다. 사용법과 경고는 `private_accounts/README.md`의 "공개 주소로 보기".
