@@ -848,3 +848,5 @@ shared,private_accounts/action_items.py,,shared
 shared,tests/test_action_items.py,,shared
 shared,private_accounts/filing_calendar.py,,shared
 shared,tests/test_filing_calendar.py,,shared
+shared,private_accounts/performance_attribution.py,,shared
+shared,tests/test_performance_attribution.py,,shared

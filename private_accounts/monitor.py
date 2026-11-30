@@ -10,6 +10,7 @@ from agents import intelligence as intel
 from agents.portfolio import CASH_NAMES
 from . import (
     account_performance,
+    performance_attribution,
     chat_page,
     crash_risk,
     daily_review,
@@ -427,7 +428,7 @@ def render(directory, package, route, csrf, query):
         '<header><div><strong>Whale Tracking</strong><small>로컬 전용 · 직접 거래 보류</small></div></header>',
         chat_page.navigation(route, "portfolio"), '<main><div class="chips"><a class="chip" href="#tax-audit">2026 절세·12월 점검</a><a class="chip" href="#live-values">보유 종목 현재가</a><a class="chip" href="#holdings">보유 현황</a><a class="chip" href="#price-history">가격 이력</a>'
         '<a class="chip" href="#analysts">정보 분석</a><a class="chip" href="#calendar">현금 일정</a>'
-        '<a class="chip" href="#stress">하방 스트레스</a><a class="chip" href="#performance">입출금 조정 성과</a>'
+        '<a class="chip" href="#stress">하방 스트레스</a><a class="chip" href="#attribution">성과 기여도</a><a class="chip" href="#performance">입출금 조정 성과</a>'
         f'<a class="chip" href="{e(route)}/accounts">계좌 원장</a></div>',
         '<section><div class="spread"><div><h1>투자 관리</h1></div>',
         f'<div class="chips"><a class="chip" href="{e(route)}/portfolio">계좌 다시 읽기</a>'
@@ -453,6 +454,7 @@ def render(directory, package, route, csrf, query):
     out.append(chat_page.market_panel(package))
     out.append(daily_panel(package, route + "/portfolio"))
     out.append(stress_panel(positions, route, query.get("stress")))
+    out.append(performance_attribution.panel(package))
     out.append(account_performance.panel(package, route, csrf))
     if chosen:
         out.append(position_detail(chosen, cats, route, csrf, quote_book=book))

@@ -542,3 +542,10 @@ main h1,.desk-title h1,.manager-desk .desk-title h1{font-size:1.3125rem}
 .deadline-list li{display:grid;gap:2px;justify-items:start;padding:10px 12px;border:1px solid var(--line);border-radius:var(--r-md);background:var(--surface-2)}
 .deadline-list span{font-size:.8125rem;color:var(--muted);font-variant-numeric:tabular-nums}
 code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:.8125rem;padding:1px 5px;border-radius:var(--r-sm);background:var(--sunken)}
+
+/* ───────── 성과 기여도 ───────── */
+td.amount-gain{color:var(--gain);font-weight:600}
+td.amount-loss{color:var(--loss);font-weight:600}
+#attribution h3{margin:16px 0 8px;font-variant-numeric:tabular-nums}
+#attribution td:nth-child(n+2){text-align:right;font-variant-numeric:tabular-nums}
+#attribution th:nth-child(n+2){text-align:right}

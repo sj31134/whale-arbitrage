@@ -668,7 +668,7 @@
 </details>
 
 <details>
-<summary>공용 운영·투자 (278개)</summary>
+<summary>공용 운영·투자 (280개)</summary>
 
 - `.agents/`
   - `skills/`
@@ -935,6 +935,7 @@
     - `tests/`
       - [ReaderTests.swift](<../private_accounts/native/tests/ReaderTests.swift>)
   - [open_dashboard.command](<../private_accounts/open_dashboard.command>)
+  - [performance_attribution.py](<../private_accounts/performance_attribution.py>)
   - [price_history.py](<../private_accounts/price_history.py>)
   - [reports.py](<../private_accounts/reports.py>)
   - [research_archive.py](<../private_accounts/research_archive.py>)
@@ -1010,6 +1011,7 @@
   - [test_investment_pipeline.py](<../tests/test_investment_pipeline.py>)
   - [test_live_valuation.py](<../tests/test_live_valuation.py>)
   - [test_market_review.py](<../tests/test_market_review.py>)
+  - [test_performance_attribution.py](<../tests/test_performance_attribution.py>)
   - [test_price_history.py](<../tests/test_price_history.py>)
   - [test_private_accounts.py](<../tests/test_private_accounts.py>)
   - [test_research_book.py](<../tests/test_research_book.py>)
