@@ -554,3 +554,8 @@ td.amount-loss{color:var(--loss);font-weight:600}
 #scenarios td:nth-child(n+2),#scenarios th:nth-child(n+2){text-align:right;font-variant-numeric:tabular-nums}
 #scenarios tfoot th{background:var(--surface-2);color:var(--ink);font-size:.8125rem;white-space:normal}
 #scenarios tfoot td{font-weight:650;border-top:1px solid var(--line-strong)}
+
+/* ───────── 경보 기록 ───────── */
+#alert-log{padding:16px 18px;border:1px solid var(--line);border-radius:var(--r-lg);background:var(--surface)}
+#alert-log details{margin-top:10px}
+#alert-log details ul{margin:0;padding-left:1.1rem;font-size:.8125rem;color:var(--muted);font-variant-numeric:tabular-nums}

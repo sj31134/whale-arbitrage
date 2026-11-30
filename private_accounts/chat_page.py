@@ -328,7 +328,7 @@ def report_section(room, ledger, ordered, base, show_all=False):
 
 def manager_sections(directory, package, base, screen, *, ordered=None, research_update=True, position=None, frame="day",
                      include_reports=False, show_all=False):
-    from . import action_items, filing_calendar, crash_risk, crash_risk_page, live_valuation, research_page, tax_shelter, tournament_page
+    from . import action_items, alerts, filing_calendar, crash_risk, crash_risk_page, live_valuation, research_page, tax_shelter, tournament_page
     book = live_valuation.read(package)
     now = datetime.now(intel.KST)
     board = intel.board(directory, package, quote_book=book) if research_update else None
@@ -344,7 +344,7 @@ def manager_sections(directory, package, base, screen, *, ordered=None, research
     panel += history_panel.position_history(package, accounts, base, position, frame, manager=True, screen=screen)
     actions = action_items.panel(action_items.collect(package, limits=limits, base=base, now=now), now=now)
     filings = filing_calendar.panel(package, accounts, now=now)
-    panel = (actions + decision + banner + risks_bar + tax_bar + cockpit + filings
+    panel = (actions + alerts.panel(package) + decision + banner + risks_bar + tax_bar + cockpit + filings
              + '<div class="account-workspace">' + panel + "</div>")
     if board is not None:
         panel += daily_market_panel.batch_status(package)

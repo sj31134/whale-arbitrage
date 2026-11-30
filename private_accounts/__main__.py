@@ -42,6 +42,8 @@ def args_for(argv):
     commands.add_parser("setup-local", help="엑셀과 키 설정을 오프라인에서 연결")
     commands.add_parser("status", help="기관별 엑셀 계좌 및 API 등록 기록")
     commands.add_parser("evidence-collect", help="공개 DART 공시 후보 수집")
+    alert_cmd = commands.add_parser("alerts", help="현금 하한·편중 상한·미국 반도체 급락 경보를 점검해 기록")
+    alert_cmd.add_argument("--notify", action="store_true", help="새로 생긴 경보를 Mac 알림으로 표시")
     filings = commands.add_parser("filings", help="시장 전체 정기공시 목록과 제출기한 (보유 대조는 로컬에서만)")
     filings.add_argument("--refresh", action="store_true", help="DART에서 최근 13일 목록을 다시 받는다")
     commands.add_parser("evidence-import", help="원문 대조를 마친 공개 관측 JSON 가져오기")
@@ -133,6 +135,22 @@ def run(argv, directory, source_root=None):
             discovery.price_window(market, now, day)
     if args.cmd == "evidence-collect":
         print(evidence.collect(package))
+    elif args.cmd == "alerts":
+        # 함수 안에서 모듈 수준 이름을 가리지 않도록 별칭으로 가져온다.
+        from agents import intelligence as _intel
+        from . import alerts as _alerts, crash_risk as _risk, live_panel as _live, live_valuation as _quotes
+        from . import market_review as _review
+        book = _quotes.read(package)
+        accounts = _live.portfolio_accounts(directory, package, quote_book=book)
+        now = datetime.now(_intel.KST)
+        limits = _risk.cash_limits(directory, package, accounts, book, now=now)
+        try:
+            watch = _review.overnight_watch(package, now)
+        except Exception:
+            watch = None
+        raised = _alerts.record(package, _alerts.evaluate(limits, watch), now)
+        shown = _alerts.notify(raised) if args.notify else 0
+        print(f"경보 점검 완료 · 새 경보 {len(raised)}건 · Mac 알림 {shown}건")
     elif args.cmd == "filings":
         from . import filing_calendar
         if args.refresh:
