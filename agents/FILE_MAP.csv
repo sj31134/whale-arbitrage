@@ -846,3 +846,5 @@ equities,scripts/maintenance/install_market_schedule.command,,operations
 equities,tests/test_market_launchd.py,,tests
 shared,private_accounts/action_items.py,,shared
 shared,tests/test_action_items.py,,shared
+shared,private_accounts/filing_calendar.py,,shared
+shared,tests/test_filing_calendar.py,,shared

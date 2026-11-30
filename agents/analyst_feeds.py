@@ -140,6 +140,8 @@ def fetch(source):
                 end_de=today.strftime("%Y%m%d"),
                 pblntf_ty="A",
                 page_count=100,
+                # 시장 전체 목록의 다음 쪽만 고를 수 있다. 회사나 종목을 지정하는 값은 받지 않는다.
+                page_no=source["page_no"] if isinstance(source.get("page_no"), int) and 1 <= source["page_no"] <= 50 else 1,
             )
         )
     if source["kind"] == "atom":

@@ -91,6 +91,16 @@ def batch_items(package, now, base):
     return out
 
 
+def filing_items(package, now, base):
+    """공시 목록을 받은 적이 없거나 오래됐으면 알린다."""
+    from . import filing_calendar
+
+    if filing_calendar.is_stale(filing_calendar.read(package), now):
+        return [_item("참고", "공시 목록이 없거나 3일 넘게 지남", "터미널에서 python3 -m private_accounts filings --refresh 를 실행합니다.",
+                      f"{base}/desk/manager#filing-calendar", "공시 일정")]
+    return []
+
+
 def collect(package, *, limits=None, base="", now=None):
     from . import research_book
 
@@ -98,7 +108,8 @@ def collect(package, *, limits=None, base="", now=None):
     items = []
     for source in (lambda: limit_items(limits, base),
                    lambda: hypothesis_items(research_book.entries(package), now.date(), base),
-                   lambda: batch_items(package, now, base)):
+                   lambda: batch_items(package, now, base),
+                   lambda: filing_items(package, now, base)):
         try:
             items += source()
         except Exception:

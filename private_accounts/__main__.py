@@ -42,6 +42,8 @@ def args_for(argv):
     commands.add_parser("setup-local", help="엑셀과 키 설정을 오프라인에서 연결")
     commands.add_parser("status", help="기관별 엑셀 계좌 및 API 등록 기록")
     commands.add_parser("evidence-collect", help="공개 DART 공시 후보 수집")
+    filings = commands.add_parser("filings", help="시장 전체 정기공시 목록과 제출기한 (보유 대조는 로컬에서만)")
+    filings.add_argument("--refresh", action="store_true", help="DART에서 최근 13일 목록을 다시 받는다")
     commands.add_parser("evidence-import", help="원문 대조를 마친 공개 관측 JSON 가져오기")
     commands.add_parser("event-control", help="업종·규모 비교군 사전 고정")
     commands.add_parser("event-study", help="공개 주주제안 코호트 비용 후 비교 갱신")
@@ -131,6 +133,15 @@ def run(argv, directory, source_root=None):
             discovery.price_window(market, now, day)
     if args.cmd == "evidence-collect":
         print(evidence.collect(package))
+    elif args.cmd == "filings":
+        from . import filing_calendar
+        if args.refresh:
+            result = filing_calendar.collect(package)
+            print(f"정기공시 목록 {result['status']} · {result['rows']}건 · {result['pages']}쪽")
+        saved = filing_calendar.read(package)
+        print(f"저장된 목록 {len(saved.get('rows', []))}건 · 조회 {saved.get('checked', '기록 없음')}")
+        for row in filing_calendar.upcoming_deadlines(datetime.now().date()):
+            print(f"{row['due']} {row['name']} 제출기한 · {row['left']}일 남음")
     elif args.cmd == "evidence-import":
         raw = sys.stdin.read(1000001)
         if len(raw) > 1000000:
