@@ -37,15 +37,18 @@ def _limits_summary(limits):
 
 def _cash_form(limits, base, csrf):
     targets = limits.get("cash_targets", {})
+    api = (f'<section id="cash-statement"><h2>계좌별 예수금</h2>'
+           f'<form method="post" action="{e(base)}/desk/manager/cash-api">'
+           f'<input type="hidden" name="csrf" value="{e(csrf)}"><button>메리츠 원화 예수금 API 조회</button></form>')
     if not targets:
-        return ""
+        return api + "</section>"
     options = []
     for (provider, alias, currency), (status, _, _) in sorted(
             targets.items(), key=lambda item: (item[1][0] == "확인", item[0])):
         value = "|".join((provider, alias, currency))
         label = f"{store.PROVIDERS.get(provider, provider)} · {alias} · {currency} ({status})"
         options.append(f'<option value="{e(value)}">{e(label)}</option>')
-    return (f'<section id="cash-statement"><h2>계좌별 예수금 입력</h2>'
+    return (api + '<details><summary>별도 잔고 증빙 입력</summary>'
             f'<form method="post" action="{e(base)}/desk/manager/cash-statement" autocomplete="off">'
             f'<input type="hidden" name="csrf" value="{e(csrf)}">'
             '<label>계좌 · 통화 <select name="cash_key" required><option value="">선택</option>'
@@ -54,7 +57,7 @@ def _cash_form(limits, base, csrf):
             '<label>잔고 기준시각 (한국시간) <input name="as_of" type="datetime-local" step="1" required></label> '
             '<button type="submit">예수금 저장</button></form>'
             '<p>계좌 잔고 화면에서 선택한 통화의 금액과 기준시각을 확인해 입력하세요. '
-            '잔고가 0이면 0을 입력하세요.</p></section>')
+            '잔고가 0이면 0을 입력하세요.</p></details></section>')
 
 
 def _limits_panel(doc, limits):
@@ -113,7 +116,7 @@ def alert_strip(directory, package, base, limits=None):
     if not _current_ranking(doc, limits):
         return ('<section id="risk-alert-strip" data-watch><h2>폭락 리스크 점검</h2>'
                 + _public_alerts(doc, limits) + _limits_summary(limits)
-                + (f'<p><a href="{e(base)}/risks#cash-statement">계좌별 예수금 입력</a></p>'
+                + (f'<p><a href="{e(base)}/risks#cash-statement">계좌별 예수금 조회·증빙</a></p>'
                    if limits.get("cash_coverage", {}).get("missing_accounts") or limits.get("cash_coverage", {}).get("stale") else "")
                 + f'<p>현재 자료 기준 복합충격 순위 산정 대기 · <a href="{e(base)}/risks">한도·근거 확인</a></p></section>')
     top3 = doc["risks"][:3]

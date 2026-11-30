@@ -1,4 +1,4 @@
-"""Fetch public market-wide quotes. Only the native reader signs authenticated requests."""
+"""Public quotes, native exchange balance readers and the read-only Meritz deposit API."""
 import json
 import os
 import platform
@@ -87,3 +87,72 @@ def sync_rows(provider, alias):
             value = quantity * price if price is not None and price > 0 else None
             rows.append(holding(symbol, quantity, currency, value))
         return rows
+
+
+def meritz_deposit(pair):
+    """Fetch only today's KRW deposit for the account bound to this app key."""
+    import socket
+    import uuid
+    from urllib.parse import urlencode
+    from urllib.request import ProxyHandler, Request
+
+    base = "https://openapi.imeritz.com:9443"
+    opener = build_opener(ProxyHandler({}), NoRedirect())
+
+    def read(request):
+        try:
+            with opener.open(request, timeout=15) as response:
+                payload = response.read(65537)
+            if len(payload) > 65536:
+                raise ValueError
+            data = json.loads(payload)
+            if not isinstance(data, dict):
+                raise ValueError
+            return data
+        except HTTPError as exc:
+            raise ValueError(f"메리츠 인증·조회 거절 (HTTP {exc.code})") from None
+        except URLError as exc:
+            reason = "DNS 실패" if isinstance(exc.reason, socket.gaierror) else "연결 실패"
+            raise ValueError(f"메리츠 API {reason}") from None
+        except (OSError, ValueError):
+            raise ValueError("메리츠 응답 확인 실패") from None
+
+    auth = urlencode(dict(grant_type="client_credentials", client_id=pair["key"],
+                          client_secret=pair["secret"], scope="login")).encode("ascii")
+    token = read(Request(base + "/oauth2/token", data=auth)).get("access_token")
+    if not isinstance(token, str) or not token or not all(33 <= ord(c) <= 126 for c in token):
+        raise ValueError("메리츠 접근토큰 발급 실패")
+    reply = read(Request(base + "/accounts/v1/me/deposit", headers={
+        "Authorization": "Bearer " + token, "Content-Type": "application/json; charset=utf-8",
+        "mac_address": f"{uuid.getnode():012X}"}))
+    return meritz_deposit_value(reply)
+
+
+def meritz_deposit_value(reply):
+    data = reply.get("data")
+    value = data.get("tfam") if isinstance(data, dict) else None
+    if (reply.get("rsp_cd") != "5766" or reply.get("tr_cont") != "0"
+            or type(value) is not int or not 0 <= value < 10**19):
+        raise ValueError("메리츠 원화 예수금 확인 실패 · 이전 관측 유지")
+    return Decimal(value)
+
+
+def sync_meritz_deposit(package):
+    from datetime import datetime, timezone
+    from . import local_sources
+
+    _, accounts = local_sources.workbook_accounts(package / "accounts_stocks.xlsx")
+    groups = local_sources.credential_groups(package / ".local/credentials.env")
+    matches = []
+    for prefix, pair in groups.items():
+        if local_sources.PROVIDER_NAMES.get(prefix.partition("_")[0]) != "meritz":
+            continue
+        if local_sources.fields_ready(pair):
+            for key in local_sources.bindings(accounts, {prefix: pair}):
+                matches.append((key, pair))
+    if len(matches) != 1:
+        raise ValueError("메리츠 조회 키와 원장 계좌의 단일 연결을 확인하세요.")
+    (provider, alias), pair = matches[0]
+    amount = meritz_deposit(pair)
+    received = datetime.now(timezone.utc)
+    local_sources.save_cash_observation(package, (provider, alias, "KRW"), amount, received, received)

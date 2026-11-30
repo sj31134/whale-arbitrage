@@ -307,7 +307,8 @@ def bindings(accounts, groups):
             provider = matches.pop()
             status = "기관 약칭 확인 필요"
         else:
-            status = "조회 권한 확인 전" if provider in store.CRYPTO else "키 쌍 있음 · 국내 API 보류"
+            status = ("조회 권한 확인 전" if provider in store.CRYPTO else
+                      "원화 예수금 API 조회 대상" if provider == "meritz" else "키 쌍 있음 · 국내 API 보류")
         candidates = [(p, alias) for (p, alias), item in accounts.items() if p == provider and
                       (not subtype or subtype in (alias, item["label"].casefold()) or
                        (subtype == "general" and alias == "brokerage"))]

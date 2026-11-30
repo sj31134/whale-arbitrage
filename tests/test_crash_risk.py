@@ -443,3 +443,25 @@ def test_simultaneous_cash_updates_preserve_other_statements_and_blanks(tmp_path
     assert path.stat().st_mode & 0o777 == 0o600
     assert "kis,other,USD,," in path.read_text()
     assert local_sources.cash_observations(pkg, NOW) == {key: (NOW, Decimal(0)) for key in keys}
+
+
+def test_meritz_deposit_uses_current_krw_and_preserves_failure(tmp_path, monkeypatch):
+    from private_accounts import exchanges, local_sources
+    from decimal import Decimal
+    import pytest
+
+    key = ("meritz", "general", "KRW")
+    monkeypatch.setattr(local_sources, "workbook_accounts", lambda path: (None, {key[:2]: {"label": "일반"}}))
+    monkeypatch.setattr(local_sources, "credential_groups",
+                        lambda path: {"meritz_general": {"key": "dummy", "secret": "dummy"}})
+    reply = dict(rsp_cd="5766", tr_cont="0", data=dict(tfam=0, d2_aft_tfam=50, oder_able_cash_amt=70))
+    monkeypatch.setattr(exchanges, "meritz_deposit", lambda pair: exchanges.meritz_deposit_value(reply))
+    exchanges.sync_meritz_deposit(tmp_path)
+    ledger = tmp_path / ".local" / local_sources.CASH_FILE
+    saved = ledger.read_bytes()
+    assert exchanges.meritz_deposit_value(reply) == Decimal(0)
+    for invalid in (dict(tfam=None), dict(d2_aft_tfam=5), dict(tfam=True), dict(tfam=-1)):
+        reply["data"] = invalid
+        with pytest.raises(ValueError):
+            exchanges.sync_meritz_deposit(tmp_path)
+        assert ledger.read_bytes() == saved

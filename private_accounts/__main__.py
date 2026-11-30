@@ -93,6 +93,7 @@ def args_for(argv):
     capture = commands.add_parser("research-import", help="공식 화면에서 확인한 공개 관측 목록을 표준 입력으로 반영")
     capture.add_argument("source", choices=(*intelligence.feeds.CAPTURES, *public_variables.URLS, "market-cases", "market-structure", "stock-bars", "stock-opens"))
     capture.add_argument("--checked-at", required=True, type=store.timestamp)
+    commands.add_parser("cash-api", help="메리츠 계좌의 당일 원화 예수금을 조회해 로컬 원장에 반영")
     commands.add_parser("sync-all", help="등록된 모든 거래소·별칭 동기화")
     for name, providers in (("connect", store.CRYPTO), ("connect-env", store.CRYPTO), ("sync", store.CRYPTO), ("disconnect", store.CRYPTO),
                             ("import-csv", store.BROKERS), ("agent-view", tuple(store.PROVIDERS))):
@@ -250,6 +251,9 @@ def run(argv, directory, source_root=None):
         print("잔고 CSV 반영 완료")
     elif args.cmd == "sync":
         sync(directory, args.provider, args.account)
+    elif args.cmd == "cash-api":
+        exchanges.sync_meritz_deposit(package)
+        print("메리츠 원화 예수금 API 관측 저장 완료")
     elif args.cmd == "sync-all":
         with store.database(directory) as con:
             accounts = [(p, a) for p, a, active, _, _ in store.profiles(con) if active and p in store.CRYPTO]
