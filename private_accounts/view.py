@@ -142,7 +142,21 @@ def server(directory, port=8765, package=None, *, identity_key=None):
 
     build = dashboard_launcher.build_id(package) if identity_key is not None else None
     csrf = secrets.token_urlsafe(32)
-    gate = remote_gate(package)
+    remote_state = {"stamp": object(), "gate": None}
+
+    def current_gate():
+        """설정 파일이 바뀌면 다시 읽는다. 서버를 다시 띄우지 않아도 켜고 끌 수 있다."""
+        path = package / ".local" / REMOTE_FILE if package is not None else None
+        try:
+            info = path.lstat() if path is not None else None
+            stamp = (info.st_mtime_ns, info.st_size, info.st_mode) if info is not None else None
+        except OSError:
+            stamp = None
+        if stamp != remote_state["stamp"]:
+            remote_state["gate"] = remote_gate(package) if stamp is not None else None
+            remote_state["stamp"] = stamp
+        return remote_state["gate"]
+
     launcher_nonce = secrets.token_urlsafe(32)
     native_unavailable = threading.Event()
     desks = {route + "/desk/" + key: key for key in research_chat.NAMES}
@@ -170,6 +184,7 @@ def server(directory, port=8765, package=None, *, identity_key=None):
 
         def remote(self):
             """설정된 주소로, 허용한 로그인이 Tailscale Serve를 거쳐 온 요청만 인정한다."""
+            gate = current_gate()
             if gate is None or not self.forwarded():
                 return False
             host = self.headers.get("Host")
@@ -339,7 +354,7 @@ def server(directory, port=8765, package=None, *, identity_key=None):
             if not launcher and not self.allowed(self.path, expected):
                 self.send_error(404)
                 return
-            origin = f"http://127.0.0.1:{self.server.server_port}" if self.local() else "https://" + gate["host"]
+            origin = f"http://127.0.0.1:{self.server.server_port}" if self.local() else "https://" + current_gate()["host"]
             if self.headers.get("Origin") != origin or self.headers.get_content_type() != "application/x-www-form-urlencoded":
                 self.forbidden("대시보드를 연 Mac의 브라우저에서 최신 화면을 열고 다시 제출하세요.")
                 return

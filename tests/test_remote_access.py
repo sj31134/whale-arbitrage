@@ -116,3 +116,21 @@ def test_broken_settings_file_turns_remote_off_without_stopping_the_dashboard(tm
     assert view.remote_gate(package)["people"] == {"sj@github"}
     server, _ = view.server(tmp_path.resolve() / "private", port=0, package=package)
     server.server_close()
+
+
+def test_settings_changes_apply_without_restarting_the_server(tmp_path):
+    server, token = start(tmp_path)
+    try:
+        path = f"/{token}/live.js"
+        config = tmp_path.resolve() / "project" / "private_accounts" / ".local" / view.REMOTE_FILE
+        assert ask(server, path, via_proxy())[0] == 404
+        config.write_text(json.dumps({"host": HOST, "identities": [ME]}))
+        config.chmod(0o600)
+        assert ask(server, path, via_proxy())[0] == 200
+        config.write_text(json.dumps({"host": HOST, "identities": ["other@example.com"]}))
+        assert ask(server, path, via_proxy())[0] == 404
+        config.unlink()
+        assert ask(server, path, via_proxy())[0] == 404
+        assert ask(server, path, [("Host", f"127.0.0.1:{server.server_port}")])[0] == 200
+    finally:
+        server.shutdown()

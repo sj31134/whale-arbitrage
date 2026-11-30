@@ -145,7 +145,7 @@ def run(argv, directory, source_root=None):
             print(f"대시보드 포트 {port} · Tailscale 연결 명령: tailscale serve --bg {port}")
         except Exception:
             print("대시보드 포트를 확인하지 못했습니다. Mac 북마크 주소의 127.0.0.1 뒤 숫자를 쓰세요.")
-        print("설정을 바꾼 뒤에는 대시보드를 다시 열어야 반영됩니다.")
+        print("설정 파일을 고치면 바로 반영됩니다. 코드를 새로 받은 뒤에는 dashboard --open 으로 한 번 다시 실행하세요.")
     elif args.cmd == "alerts":
         # 함수 안에서 모듈 수준 이름을 가리지 않도록 별칭으로 가져온다.
         from agents import intelligence as _intel
