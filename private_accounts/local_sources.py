@@ -1,10 +1,12 @@
 """Offline sources for the private UI. No HTTP clients or environment exports."""
 import hashlib
 import csv
+import fcntl
 import io
 import os
 import re
 import stat
+import tempfile
 import zipfile
 from datetime import datetime, timezone
 from decimal import Decimal, localcontext
@@ -73,6 +75,48 @@ def cash_observations(package, now):
         if key not in observations or observed > observations[key][0]:
             observations[key] = observation
     return observations
+
+
+def save_cash_observation(package, key, amount, observed, now):
+    """Atomically update one statement while preserving other records and blank templates."""
+    provider, account, currency = key
+    value = store.number(amount)
+    if (provider not in store.PROVIDERS or not re.fullmatch(r"[a-zA-Z0-9_-]{1,32}", account)
+            or currency not in ("KRW", "USD") or observed.tzinfo is None or observed > now):
+        raise ValueError("예수금의 계좌·통화와 실제 기준시각을 확인하세요.")
+    path = package / ".local" / CASH_FILE
+    secure_directory(path.parent)
+    lock = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        previous = cash_observations(package, now).get(key)
+        if previous and previous[0] >= observed:
+            if previous == (observed, value):
+                return
+            raise ValueError("기존 예수금 기록 이후의 잔고 기준시각을 입력하세요.")
+        rows = []
+        if path.exists():
+            with open_private(path) as f, io.TextIOWrapper(f, encoding="utf-8-sig", newline="") as stream:
+                rows = list(csv.DictReader(stream, strict=True))
+        rows = [row for row in rows if tuple(row[k].strip() for k in CASH_FIELDS[:3]) != key
+                or row["balance"].strip() or row["as_of"].strip()]
+        rows.append(dict(zip(CASH_FIELDS, (*key, store.fixed(value), observed.isoformat()))))
+        with tempfile.NamedTemporaryFile(dir=path.parent, mode="w", newline="", encoding="utf-8", delete=False) as f:
+            tmp = f.name
+            try:
+                writer = csv.DictWriter(f, fieldnames=CASH_FIELDS)
+                writer.writeheader()
+                writer.writerows(rows)
+                f.flush()
+                if f.tell() > 512 * 1024:
+                    raise ValueError("예수금 원장 파일 크기 초과")
+                os.fsync(f.fileno())
+                os.replace(tmp, path)
+            finally:
+                if os.path.exists(tmp):
+                    os.unlink(tmp)
+    finally:
+        os.close(lock)
 
 
 def account_alias(label):

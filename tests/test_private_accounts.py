@@ -598,6 +598,28 @@ def test_launcher_hands_off_only_after_display_receives_public_feed(
     assert stopped_ports == stopped
 
 
+def test_public_launcher_reports_the_running_build(local, tmp_path, monkeypatch):
+    from private_accounts import dashboard_launcher
+
+    package = tmp_path / "project"
+    package.mkdir()
+    source = package / "renderer.py"
+    source.write_text("# initial version\n")
+    initial_build = dashboard_launcher.build_id(package)
+    mock = Mock(return_value=SimpleNamespace(server_port=8765))
+    monkeypatch.setattr(view, "ThreadingHTTPServer", mock)
+    server, private_url = view.server(local, 8765, package, identity_key=b"test")
+    handler = mock.call_args.args[1]
+    source.write_text("# updated version\n")
+    assert dashboard_launcher.build_id(package) != initial_build
+    with _request_socket(server, handler, "GET", "/start", "127.0.0.1:8765") as client:
+        response = http_client_response(client)
+        body = response.read().decode()
+        assert response.status == 200
+        assert f'<meta name="dashboard-build" content="{initial_build}">' in body
+        assert urlsplit(private_url).path not in body
+
+
 def test_public_launcher_only_opens_the_local_window(local, tmp_path, monkeypatch, listener):
     from contextlib import closing
     import re

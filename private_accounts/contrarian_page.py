@@ -143,6 +143,10 @@ def _price_evidence(row):
 def _value_panel(row):
     v = row.get("valuation")
     if not v:
+        if row.get("forward_review"):
+            return "<p>가격 관측 당시에는 검증된 가치평가가 없었습니다.</p>"
+        if row.get("market") and contrarian.initial_gate_failure(row):
+            return ""
         return f'<p>가치평가 근거 대기 · 가격 관측 당시 목표가·안전마진·권고비중 보류 · {e(row.get("review_status", ""))}</p>'
     ccy = row["currency"]
     prices = " / ".join(_fmt_px(row[k], ccy) for k in ("floor_price", "target_price", "bull_price"))
@@ -174,7 +178,12 @@ def _value_panel(row):
 
 def _candidate_card(rank, item, is_held, base):
     held_badge = ' <span class="badge-warn">내 보유 중</span>' if is_held else ""
-    if item.get("trap_shield_ok"):
+    first_filter = contrarian.initial_gate_failure(item)
+    if first_filter:
+        status = first_filter
+    elif item.get("forward_review"):
+        status = "마감 후 검토 · " + contrarian.VALUATION_GATE_LABELS[contrarian.valuation_gate(item["forward_review"])]
+    elif item.get("trap_shield_ok"):
         status = "가치·위험 관문 통과"
     elif item.get("valuation"):
         status = "가치·위험 관문 미달"

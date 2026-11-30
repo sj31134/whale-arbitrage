@@ -322,18 +322,20 @@ def manager_sections(directory, package, base, screen, *, ordered=None, research
                      include_reports=False, show_all=False):
     from . import crash_risk, crash_risk_page, live_valuation, research_page, tax_shelter, tournament_page
     book = live_valuation.read(package)
+    now = datetime.now(intel.KST)
     board = intel.board(directory, package, quote_book=book) if research_update else None
     accounts = board["accounts"] if board else live_panel.portfolio_accounts(directory, package, quote_book=book)
-    limits = crash_risk.cash_limits(directory, package, accounts, book)
-    banner = tournament_page.champion_banner(package, base)
+    limits = crash_risk.cash_limits(directory, package, accounts, book, now=now)
+    selection = tournament_page.current_board(package, now=now)
+    decision = daily_market_panel.decision_status(package, now=now, board=selection, limits=limits, base=base)
+    banner = tournament_page.champion_banner(package, base, selection)
     risks_bar = crash_risk_page.alert_strip(directory, package, base, limits=limits)
     tax_bar = tax_shelter.compact_strip(directory, package, base, quote_book=book, accounts=accounts)
     cockpit = research_page.action_cockpit(directory, package, base, quote_book=book, accounts=accounts, limits=limits)
     panel = live_panel.panel(directory, package, book, accounts, manager_base=base, limits=limits)
     panel += history_panel.position_history(package, accounts, base, position, frame, manager=True, screen=screen)
-    panel = banner + risks_bar + tax_bar + cockpit + '<div class="account-workspace">' + panel + "</div>"
+    panel = decision + banner + risks_bar + tax_bar + cockpit + '<div class="account-workspace">' + panel + "</div>"
     if board is not None:
-        panel = daily_market_panel.decision_status(package) + panel
         panel += daily_market_panel.batch_status(package)
         if ordered is None:
             ledger = reports.read(package)

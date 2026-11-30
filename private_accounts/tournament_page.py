@@ -1,11 +1,8 @@
 """Authenticated Knockout Tournament Arena & Executive Champion Summary View."""
 
-from datetime import datetime
 from html import escape
-from zoneinfo import ZoneInfo
 
-from agents import intelligence as intel
-from . import chat_page, discovery, tournament
+from . import chat_page, contrarian, tournament
 
 e = escape
 
@@ -19,15 +16,9 @@ def _card(title, badge, headline, body, links=""):
     )
 
 
-def _board(package):
-    board = tournament.read(package)
-    now = datetime.now(intel.KST)
-    target = {market: discovery.price_window(market, now)[0] for market in ("KR", "US")}
-    expired = any(now.astimezone(intel.KST if row["market"] == "KR" else ZoneInfo("America/New_York"))
-                  .date().isoformat() > row["valuation"]["valid_until"] for row in board.get("post_close_reviews", ()))
-    if "tracks" not in board.get("stocks", {}) or board.get("days") != target or expired:
-        return tournament.run_tournament(package, now=now, completed_days=target, persist=False)
-    return board
+def current_board(package, *, now=None):
+    """Read the current candidate inputs, report revisions and close windows without saving history."""
+    return tournament.run_tournament(package, now=now, persist=False)
 
 
 def _days(days):
@@ -36,6 +27,18 @@ def _days(days):
 
 def _label(leader):
     return f'{leader["name"]} ({leader["symbol"]})'
+
+
+def leader_review(board, key, leader):
+    if key == "contrarian":
+        return next((r for r in board.get("contrarian_evidence_updates", ())
+                     if (r["market"], r["symbol"]) == (leader.get("market"), leader["symbol"])), None)
+
+
+def review_breakdown(reviews):
+    return " · ".join(f'{label} {reviews[field]}건' for field, label in (
+        ("below_margin", "안전마진 미달"), ("missing_downside", "하방 검증 필요"),
+        ("other", "추가 선발 조건 검토"), ("still_missing", "후속 평가 대기")) if reviews.get(field))
 
 
 def _track_card(board, key, title):
@@ -50,11 +53,23 @@ def _track_card(board, key, title):
             links += (f'<p><a href="{e(value["filing_url"])}">실적 공시</a> · '
                       f'<a href="{e(url)}">{label}</a> · '
                       f'가치평가 기준 {e(value["as_of"])}</p>')
-        return _card(title, "트랙 1위", _label(leader), track["reason"], links)
+        badge = "마감 당시 트랙 1위"
+        update = leader_review(board, key, leader)
+        if update:
+            badge += " · 현재 근거 재검토"
+            links += f'<p><strong>현재 가치평가 사용 보류</strong> · {e(update["review_status"])}</p>'
+        return _card(title, badge, _label(leader), track["reason"], links)
     previous = board.get("last_track_results", {}).get(key)
     prior = (f' 직전 선발은 {_label(previous["leader"])} ({_days(previous["days"])})입니다.' if previous else "")
-    state = "선발 보류" if track["status"] != "no_qualifier" else "확인된 적격 후보 없음"
-    return _card(title, state, track["reason"], f'목표 거래일 종가 확인 {track["count"]}건.{prior}')
+    state = {"partial": "마감 당시 일부 근거 대기", "unavailable": "종가 자료 대기",
+             "no_qualifier": "확인된 적격 후보 없음"}.get(track["status"], "선발 결과 대기")
+    info = f'목표 거래일 종가 확인 {track["count"]}건.{prior}'
+    reviews = board.get("contrarian_review", {})
+    if key == "contrarian" and reviews.get("reviewed"):
+        state = "마감 후 재검토"
+        return _card(title, state, review_breakdown(reviews),
+                     f'마감 당시 {track["reason"]}. 이후 {reviews["reviewed"]}건의 가치평가를 확인했습니다. {info}')
+    return _card(title, state, track["reason"], info)
 
 
 def _post_close_reviews(board):
@@ -66,19 +81,20 @@ def _post_close_reviews(board):
         value = r["valuation"]
         scenario_url = value.get("scenario_url") or value["multiple_url"]
         rows.append(f'<tr><td>{e(r["name"])} ({e(r["symbol"])})</td><td>{e(r["price_as_of"])}</td>'
-                    f'<td>{float(r["price"]):,.2f} {e(r["currency"])}</td><td>{r["target_price"]:,.2f}</td>'
-                    f'<td>{r["margin_pct"]:+.1f}%</td><td><a href="{e(value["filing_url"])}">공시</a> · '
-                    f'<a href="{e(scenario_url)}">평가 근거</a></td></tr>')
+                    f'<td>{float(r["price"]):,.2f} {e(r["currency"])}</td><td>{r["floor_price"]:,.2f} / {r["target_price"]:,.2f}</td>'
+                    f'<td>{r["margin_pct"]:+.1f}%</td><td>{e(contrarian.VALUATION_GATE_LABELS[contrarian.valuation_gate(r)])}</td>'
+                    f'<td><a href="{e(value["filing_url"])}">공시</a> · '
+                    f'<a href="{e(scenario_url)}">평가 근거</a><br><small>게시 {e(value["published"])}</small></td></tr>')
     return ('<details open><summary>종가 이후 확인한 가치평가 ' + str(len(rows)) + '건</summary>'
             '<p>최근 완료 종가를 점검 시점에 알 수 있는 기준 시나리오와 비교했습니다. '
             '마감일 선발 이력은 당시 확인한 자료로 계산합니다.</p>'
             '<div class="comparison"><table><thead><tr><th>후보</th><th>종가 기준일</th><th>종가</th>'
-            '<th>기준 시나리오 주당가치</th><th>안전마진</th><th>원문</th></tr></thead><tbody>'
+            '<th>약세 / 기준 주당가치</th><th>안전마진</th><th>후속 판정</th><th>원문</th></tr></thead><tbody>'
             + ''.join(rows) + '</tbody></table></div></details>')
 
 
 def champion_banner(package, base, board=None):
-    board = board or _board(package)
+    board = board or current_board(package)
     st, sg, pt = board["stocks"], board["strategies"], board["patterns"]
     strategy = sg["champion"]
     return (
@@ -125,8 +141,8 @@ def _match_table(matches):
 
 def render(package, base, csrf, query, css):
     q = query or {}
-    board = _board(package)
-    logs = tournament.history(package)
+    board = current_board(package)
+    logs = board.get("history", [])
     st, sg, pt = board["stocks"], board["strategies"], board["patterns"]
     done_banner = "<p>트랙별 선발 상태를 갱신했습니다.</p>" if q.get("done") == "battled" else ""
 
@@ -135,6 +151,8 @@ def render(package, base, csrf, query, css):
         f'<td>{e(x["league"])}</td><td>{e(x["reason"])}</td></tr>'
         for x in st["eliminated_sample"]
     )
+    waiting_rows = "".join(f'<tr><td><code>{e(row["symbol"])}</code></td><td>{e(row["name"])}</td>'
+                           f'<td>{e(row["reason"])}</td></tr>' for row in st["waiting_candidates"])
     log_rows = []
     for row in logs[:25]:
         tracks = row.get("tracks")
@@ -173,9 +191,12 @@ def render(package, base, csrf, query, css):
         '<section id="stock-bracket"><h2>1. 종목 대진표</h2>'
         f'<p>검증 {st["pool_count"]}건 · 역발상 통과 {st["contrarian_pass_count"]}건 · {e(st["reason"])}</p>'
         + (_match_table(st["matches"]) if st["matches"] else "")
-        + f'<details><summary>1라운드 탈락 후보 {st["eliminated_count"]}건 탈락 사유 보기 (로그 보존)</summary>'
+        + f'<details><summary>마감 당시 선발 기준 미달 {st["eliminated_count"]}건</summary>'
         '<div class="comparison"><table><thead><tr><th>티커</th><th>종목명</th><th>트랙</th><th>1라운드 탈락 사유</th></tr></thead>'
-        f'<tbody>{elim_rows}</tbody></table></div></details></section>',
+        f'<tbody>{elim_rows}</tbody></table></div></details>'
+        + (f'<details><summary>마감 당시 근거 대기 {len(st["waiting_candidates"])}건</summary>'
+           '<div class="comparison"><table><thead><tr><th>티커</th><th>종목명</th><th>당시 부족한 근거</th></tr></thead>'
+           f'<tbody>{waiting_rows}</tbody></table></div></details>' if waiting_rows else "") + "</section>",
         '<section id="strategy-bracket"><h2>2. 사전 설정 전략 점수와 과거 비교 (/quant 워크포워드 '
         f'{sg["quant_stats"]["selected"]}/{sg["quant_stats"]["total"]} 통과 반영)</h2>'
         + _match_table(sg["matches"]) + '</section>',

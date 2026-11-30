@@ -67,7 +67,17 @@ def _confirmed_tick(package, info, since=None):
         now = datetime.now(timezone.utc)
         if started > now:
             return False
-        return started >= (since or now - timedelta(minutes=3)) or str(receipt["pid"]) == info.get("pid")
+        if str(receipt["pid"]) == info.get("pid"):
+            return True
+        # A launch can die after writing its initial receipt. Only a completed
+        # market check can vouch for a process that launchctl no longer lists.
+        if info.get("last exit code") not in (None, "0", "2"):
+            return False
+        finished = datetime.fromisoformat(receipt["finished_utc"])
+        codes = receipt.get("market_exit_codes", {})
+        return (started <= finished <= now and set(codes) == set(market_schedule.SLOTS)
+                and all(code in (0, 2) for code in codes.values())
+                and (started >= since if since else finished >= now - timedelta(minutes=3)))
     except (KeyError, TypeError, ValueError):
         return False
 
@@ -196,8 +206,9 @@ def supervise(package, domain):
                 state["registration_check"] = type(exc).__name__
                 registered = {}
             if _confirmed_tick(package, registered):
-                heartbeat("launchd 인계")
-                return 0
+                heartbeat("로그인 수집기 감시")
+                time.sleep(60)
+                continue
             heartbeat("회차 점검")
             # Each tick imports the current checkout, independently of the dashboard and AI session.
             result = subprocess.run([sys.executable, "-m", "private_accounts.market_launchd", "standalone-tick"],
@@ -210,7 +221,7 @@ def supervise(package, domain):
 
 
 def start(package, domain):
-    if worker_running(package) or _confirmed_tick(package, inspect(domain)):
+    if worker_running(package):
         return
     process = subprocess.Popen([sys.executable, "-m", "private_accounts.market_launchd", "supervise"],
                                start_new_session=True, cwd=package.parent, stdin=subprocess.DEVNULL,
@@ -220,7 +231,7 @@ def start(package, domain):
         if worker_running(package) and intelligence.private_json(package, WORKER, {}).get("pid") == process.pid:
             return
         if process.poll() is not None:
-            if worker_running(package) or _confirmed_tick(package, inspect(domain)):
+            if worker_running(package):
                 return
             break
         time.sleep(0.1)
@@ -241,6 +252,11 @@ def status(package, domain, *, service=_service):
     if info:
         print(f"서비스 {info.get('state', '미확인')} · 실행 횟수 {info.get('runs', '0')}"
               f" · 최근 종료 {info.get('last exit code', '미확인')}")
+        if not confirmed and info.get("last exit code") not in (None, "0", "2"):
+            if info.get("state") == "running":
+                print("직전 로그인 수집기 실행 실패 · 현재 실행의 시장 점검 기록 대기")
+            else:
+                print("최근 로그인 수집기 실행 실패 · 해당 실행의 시장 점검 완료 기록 없음")
     active = worker_running(package)
     if active:
         w = intelligence.private_json(package, WORKER, {})
@@ -253,7 +269,7 @@ def status(package, domain, *, service=_service):
                   f" · PID {receipt['pid']} · 부모 PID {receipt['ppid']} · 빌드 {receipt['build'][:12]}")
             for market, code in receipt["market_exit_codes"].items():
                 print(f"{market} 회차 상태 코드 {code}")
-    return 0 if info or active else 1
+    return 0 if confirmed or active else 1
 
 
 def main():
@@ -282,6 +298,8 @@ def main():
             directory = Path.home() / "Library/LaunchAgents"
         since = datetime.now(timezone.utc)
         install(package, directory, python=sys.executable, domain=domain)
+        # Monitor the registered job and run the scheduled slots if it fails.
+        start(package, domain)
         verify_registration(package, domain, since)
     return status(package, domain)
 

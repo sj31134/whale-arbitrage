@@ -60,26 +60,26 @@ def refresh(package, fetcher=None, *, selected=None):
     if fetcher:
         options["fetcher"] = fetcher
     results = market_prices.collect(cursors, **options)
-    now = datetime.now(timezone.utc)
-    observed = now.isoformat(timespec="microseconds")
     states = {}
     with connection(package, write=True) as db:
         for feed in selected:
             samples = [r for r in results if r[0] == feed]
-            issues, next_page, usable = ([] if samples else ["원천 응답 누락"]), cursors.get(feed, 1), False
+            issues, next_page = ([] if samples else ["원천 응답 누락"]), cursors.get(feed, 1)
             retry_page = None
+            last_receipt = None
             total_pages = next((r[2] for r in samples if r[2]), None)
             for _, page, pages, rows, status in samples:
                 received = len(rows)
-                rows = [dict(r, feed=feed, page=page, seen=observed) for r in rows
-                        if datetime.fromisoformat(r["at"]) <= now + timedelta(minutes=2)]
+                rows = [dict(r, feed=feed, page=page) for r in rows
+                        if datetime.fromisoformat(r["at"]) <= datetime.fromisoformat(r["seen"]) + timedelta(minutes=2)]
                 if rows and len(rows) != received:
                     issues.append("일부 기준시각 오류")
                 if rows:
                     db.executemany(UPSERT, rows)
                     from . import price_history
                     price_history.listing_openings(db, rows, market_prices.origin(feed,page))
-                    usable = True
+                    received_at = max(r["seen"] for r in rows)
+                    last_receipt = max(last_receipt or received_at, received_at)
                     if status != "수집 완료":
                         issues.append(status)
                     if feed == "etf":
@@ -95,22 +95,24 @@ def refresh(package, fetcher=None, *, selected=None):
                 if (feed == "etf" or page > 1) and (status != "수집 완료" or not rows or len(rows) != received):
                     # Repeat the same failed page once. A permanently bad row
                     # must not prevent the rest of the listing from rotating.
-                    if retry_pages.get(feed) != page:
-                        retry_page = next_page = page
+                    if retry_pages.get(feed) != page and retry_page is None:
+                        retry_page = page
                     elif total_pages:
                         next_page = page + 1 if page < total_pages else (1 if feed == "etf" or total_pages == 1 else 2)
-            status = ("일부 실패 · " if usable else "") + ", ".join(dict.fromkeys(issues)) if issues else "수집 완료"
+            if retry_page is not None:
+                next_page = retry_page
+            status = ("일부 실패 · " if last_receipt else "") + ", ".join(dict.fromkeys(issues)) if issues else "수집 완료"
             states[feed] = status
             current = db.execute("""INSERT INTO source VALUES (?,?,?,?,?) ON CONFLICT(feed) DO UPDATE SET
                        attempt=excluded.attempt, success=coalesce(excluded.success,source.success),
                        status=excluded.status,next_page=excluded.next_page WHERE excluded.attempt>=source.attempt""",
-                       (feed, attempt, observed if usable else None, status, next_page))
+                       (feed, attempt, last_receipt, status, next_page))
             if current.rowcount:
                 db.execute("DELETE FROM quote_page_retry WHERE feed=?", (feed,))
                 if retry_page is not None:
                     db.execute("INSERT INTO quote_page_retry VALUES (?,?)", (feed, retry_page))
-            elif usable:
-                db.execute("UPDATE source SET success=? WHERE feed=? AND coalesce(success,'')<?", (observed, feed, observed))
+            elif last_receipt:
+                db.execute("UPDATE source SET success=? WHERE feed=? AND coalesce(success,'')<?", (last_receipt, feed, last_receipt))
     return states
 
 
@@ -300,8 +302,62 @@ def read(package):
     return book
 
 
-def mark_account(book, provider, rows, pnl, balance_at, account=None, identifiers=None):
+def recent_receipt(source, now, window=timedelta(minutes=5)):
+    status = source.get("status", "")
+    if status != "수집 완료" and not status.startswith("일부 실패 · "):
+        return False
+    try:
+        received = datetime.fromisoformat(source["success"])
+        return now - window <= received <= now and (
+            not source.get("attempt") or datetime.fromisoformat(source["attempt"]) <= received)
+    except (KeyError, TypeError, ValueError):
+        return False
+
+
+def quote_state(book, quote, now):
+    at = datetime.fromisoformat(quote["at"])
+    venue = quote["venue"]
+    if quote["session"] in ("HALT", "SUSPENDED", "TRADING_HALT"):
+        return "거래 정지 · 마지막 시세"
+    if quote["session"] in ("CLOSE", "CLOSED", "END"):
+        if venue not in book.latest_market_at:
+            return "종가"
+        from .discovery import price_window
+        from .market_review import SCHEDULED_CLOSURES
+        market = "KR" if venue == "KRX" else "US"
+        zone = ZoneInfo("Asia/Seoul" if market == "KR" else "America/New_York")
+        day = at.astimezone(zone).date().isoformat()
+        year = str(now.astimezone(zone).year)
+        if not any(d.startswith(year) for d in SCHEDULED_CLOSURES[market]):
+            if day < book.latest_market_at[venue].astimezone(zone).date().isoformat():
+                return "종가 · 시장 최신 관측일보다 지연"
+            return "종가 · 거래일 달력 확인 전"
+        completed, intraday = price_window(market, now)
+        if day < completed:
+            return "종가 · 최근 완료 거래일보다 지연"
+        if intraday and day < intraday:
+            return "직전 종가 · 당일 장중 시세 대기"
+        if day == completed:
+            return "종가 · 최근 완료 거래일"
+        return "종가 · 원천 마감 표시"
+    window = timedelta(minutes=3)
+    if now - at <= window:
+        return "시세 반영"
+    seen = datetime.fromisoformat(quote["seen"]) if quote.get("seen") else None
+    if seen and now - window <= seen <= now:
+        age_minutes = int((now - at).total_seconds() // 60)
+        return f"최근 수신 · 가격 기준 {age_minutes}분 전"
+    source = book.sources.get(quote["feed"], {})
+    if (quote["feed"] in (*market_prices.KOREA, *market_prices.AMERICA, "etf")
+            and seen and recent_receipt(source, now)):
+        age_minutes = int((now - seen).total_seconds() // 60)
+        return f"시장 목록 수신 중 · 종목 수신 {age_minutes}분 전"
+    return "시세 수신 지연"
+
+
+def mark_account(book, provider, rows, pnl, balance_at, account=None, identifiers=None, *, now=None):
     # Multiple workbook lots share one market price; costs stay in their original valuation currency.
+    now = now or datetime.now(timezone.utc)
     groups = {}
     with localcontext() as ctx:
         ctx.prec = 100
@@ -351,26 +407,17 @@ def mark_account(book, provider, rows, pnl, balance_at, account=None, identifier
                 if price is not None:
                     value = qty * price
                     gain = value - cost if cost is not None else None
-                    if quote["session"] in ("HALT", "SUSPENDED", "TRADING_HALT"):
-                        state = "거래 정지 · 마지막 시세"
-                    elif quote["session"] in ("CLOSE", "CLOSED", "END"):
-                        state = "종가"
-                    elif (datetime.now(timezone.utc) - datetime.fromisoformat(at)).total_seconds() > 180:
-                        state = "시세 지연"
+                    state = quote_state(book, quote, now)
                     if quote["venue"] == "KRAKEN_X":
                         state += " · Kraken 토큰 자체 가격 · 조회시각 기준"
-                    if state == "종가" and quote["venue"] in book.latest_market_at:
-                        zone = ZoneInfo("Asia/Seoul" if quote["venue"] == "KRX" else "America/New_York")
-                        day = datetime.fromisoformat(at).astimezone(zone).date()
-                        if day < book.latest_market_at[quote["venue"]].astimezone(zone).date():
-                            state += " · 시장 최신 관측일보다 지연"
-                        elif datetime.now(zone).date() > day:
-                            state += " · 이후 개장 여부 미확인"
+                    source = book.sources.get(quote["feed"], {})
                     if quote.get("manual"):
                         state += " · 원문 확인분"
-                    elif book.sources.get(quote["feed"], {}).get("status") != "수집 완료":
+                    elif source.get("status") != "수집 완료" and not (
+                            recent_receipt(source, now) and quote.get("seen") and
+                            (source.get("attempt") or source["success"]) <= quote["seen"] <= source["success"]):
                         state += " · 저장값"
-                    if fx_at and datetime.now(timezone.utc) - datetime.fromisoformat(fx_at) > timedelta(days=1):
+                    if fx_at and now - datetime.fromisoformat(fx_at) > timedelta(days=1):
                         state += " · 환율 최신 여부 미확인"
                     if fx_at and fx_row and fx_row.get("manual"):
                         state += " · 원문 확인 환율"

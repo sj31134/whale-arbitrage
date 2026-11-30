@@ -6,7 +6,7 @@ dashboard surfaces the top correlated crash drivers without leaking balances.
 """
 
 from datetime import date, datetime, time, timedelta, timezone
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal, InvalidOperation, ROUND_CEILING
 import csv
 import json
 import math
@@ -138,7 +138,7 @@ def _cash_current(stamp, currency, now, windows=None):
     return bool(when and when >= cutoff)
 
 
-def _cash_evidence(accounts, package, now, windows, db, snapshots, supplemental):
+def _cash_evidence(accounts, package, now, windows, db, snapshots, supplemental, targets=None):
     """Reconcile explicit cash by account/currency while preserving quantity statement dates."""
     workbook = None
     prepared = []
@@ -180,6 +180,15 @@ def _cash_evidence(accounts, package, now, windows, db, snapshots, supplemental)
             times[ccy] = observed.isoformat()
             marks.append(dict(symbol=ccy, currency=ccy, qty=str(amount), value=str(amount), cash_as_of=times[ccy]))
         required.update(times)
+        if targets is not None and all(who):
+            for ccy in (required or {"KRW", "USD"}) & {"KRW", "USD"}:
+                stamp = times.get(ccy)
+                status = "미기재" if stamp is None else (
+                    "확인" if _cash_current(stamp, ccy, now, windows) else "기준시각 경과")
+                values = [_number(m.get("value")) for m in marks
+                          if m.get("currency") == ccy and store.fiat_cash(m.get("symbol", ""), ccy)]
+                amount = sum(values, Decimal(0)) if stamp and None not in values else None
+                targets[(*who, ccy)] = (status, _observed(stamp, now), amount)
         absent = required - times.keys()
         coverage["expected"] += len(required)
         coverage["missing"] += len(absent)
@@ -288,6 +297,25 @@ def cash_limits(directory, package, accounts=None, quote_book=None, now=None, *,
                             accounts=accounts, quote_book=quote_book)[0]
 
 
+def record_cash_statement(directory, package, fields, now=None):
+    now = now or datetime.now(intel.KST)
+    key = tuple(fields.get("cash_key", "").split("|"))
+    targets = cash_limits(directory, package, now=now)["cash_targets"]
+    if key not in targets:
+        raise ValueError("현재 계좌 원장에서 입력할 계좌와 통화를 선택하세요.")
+    try:
+        when = datetime.fromisoformat(fields.get("as_of", ""))
+    except ValueError:
+        raise ValueError("예수금을 확인한 날짜와 시각을 입력하세요.") from None
+    if when.tzinfo is None:
+        when = when.replace(tzinfo=intel.KST)
+    value = store.number(fields.get("balance", ""))
+    _, previous, amount = targets[key]
+    if previous and (when < previous or (when == previous and amount != value)):
+        raise ValueError("기존 예수금 기록 이후의 잔고 기준시각을 입력하세요.")
+    local_sources.save_cash_observation(package, key, value, when, now)
+
+
 def _market_windows(package, now, completed_days):
     saved_scan = intel.private_json(package, market_review.FILE, {}) if package and not completed_days else {}
     scanned_at = _observed(saved_scan.get("at"), now)
@@ -307,9 +335,10 @@ def _portfolio_check(directory, package, now, completed_days, *, accounts=None, 
     check = dict(checked=now.astimezone(intel.KST).isoformat(timespec="seconds"), cash_floor="미확인",
                  ai_cap="미확인", mode="확인 대기", reasons=[], total_krw=None, cash_krw=None,
                  currency_totals={}, account_totals={}, tier3_pct=None, price_dates={}, balance_dates=[],
-                 fx_at=None, usdt_at=None, cash_dates=[], cash_coverage={},
+                 fx_at=None, usdt_at=None, cash_dates=[], cash_coverage={}, cash_targets={}, cash_scenario=None,
                  market_days={m: w[0] for m, w in windows.items()})
     reasons = set()
+    missing_cash = None
     if directory is None:
         check["reasons"] = ["계좌 원장 미확인 · 현재 보유 및 예수금 자료를 갱신하세요."]
         return check, None
@@ -334,13 +363,17 @@ def _portfolio_check(directory, package, now, completed_days, *, accounts=None, 
             supplemental = local_sources.cash_observations(package, now)
             if any(key[:2] not in present for key in supplemental):
                 raise ValueError("예수금 입력의 계좌 원장이 없습니다.")
-            accounts, coverage, cash_times = _cash_evidence(accounts, package, now, windows, db, snapshots, supplemental)
+            targets = {}
+            accounts, coverage, cash_times = _cash_evidence(accounts, package, now, windows, db, snapshots,
+                                                           supplemental, targets)
             check["cash_coverage"] = coverage
+            check["cash_targets"] = targets
             if cash_times:
                 check["cash_dates"] = [cash_times[0], cash_times[-1]]
             if coverage["missing_accounts"]:
-                reasons.add(f"현금 기재 미확인 · {coverage['missing_accounts']}개 계좌의 예수금 입력이 필요합니다"
-                            f" (미기재 계좌·통화 {coverage['missing']}건). 실제 0도 입력하세요.")
+                missing_cash = (f"현금 기재 미확인 · {coverage['missing_accounts']}개 계좌의 예수금 입력이 필요합니다"
+                                f" (미기재 계좌·통화 {coverage['missing']}건). 실제 0도 입력하세요.")
+                reasons.add(missing_cash)
             if coverage["stale"]:
                 reasons.add("현금 기준시각 미확인 · 해당 정규장 개장 또는 마감 이후의 예수금 원장을 갱신하세요.")
         except (OSError, ValueError, csv.Error):
@@ -485,6 +518,11 @@ def _portfolio_check(directory, package, now, completed_days, *, accounts=None, 
     if not reasons and total_krw <= 0:
         reasons.add("평가 분모 미확인 · 양의 자산 평가액이 있는지 확인하세요.")
     if reasons:
+        if reasons == {missing_cash} and total_krw > 0:
+            # Solve (known_cash + x) / (known_total + x) >= 35% for unreported fiat.
+            gap = max(Decimal(0), (Decimal("0.35") * total_krw - cash_krw) / Decimal("0.65"))
+            check["cash_scenario"] = dict(invested_krw=total_krw - cash_krw,
+                                          needed_krw=gap.to_integral_value(rounding=ROUND_CEILING))
         check["reasons"] = sorted(reasons)
         return check, None
 

@@ -2,7 +2,7 @@
 
 from html import escape
 
-from . import evidence_pipeline, chat_page, crash_risk, visuals
+from . import evidence_pipeline, chat_page, crash_risk, store, visuals
 
 e = escape
 
@@ -24,11 +24,37 @@ def _limits_summary(limits):
     if limits.get("usdt_at"):
         dates.append("USDT/USD " + e(limits["usdt_at"]))
     reasons = "".join(f"<li>{e(reason)}</li>" for reason in limits["reasons"])
+    scenario = limits.get("cash_scenario")
+    partial = (f'<p>보유 원장 수량을 기준으로 평가한 비현금 자산 {scenario["invested_krw"]:,.0f}원. '
+               f'미기재 계좌의 실제 예수금 합계가 원화 환산 {scenario["needed_krw"]:,}원 이상이면 '
+               '현금 비중 35%를 충족합니다.</p>') if scenario else ""
     return (f'<p><b>{e(limits["mode"])}</b> · AI·반도체 상한 {e(limits["ai_cap"])} · '
             f'현금 하한 {e(limits["cash_floor"])} · 점검 {e(limits["checked"])}</p>'
             f'<p>시장별 완료일 KR {e(days["KR"])} · US {e(days["US"])}</p>'
             + ('<p>자료 기준일·시각 ' + ' · '.join(dates) + '</p>' if dates else '')
-            + (f'<ul>{reasons}</ul>' if reasons else ''))
+            + (f'<ul>{reasons}</ul>' if reasons else '') + partial)
+
+
+def _cash_form(limits, base, csrf):
+    targets = limits.get("cash_targets", {})
+    if not targets:
+        return ""
+    options = []
+    for (provider, alias, currency), (status, _, _) in sorted(
+            targets.items(), key=lambda item: (item[1][0] == "확인", item[0])):
+        value = "|".join((provider, alias, currency))
+        label = f"{store.PROVIDERS.get(provider, provider)} · {alias} · {currency} ({status})"
+        options.append(f'<option value="{e(value)}">{e(label)}</option>')
+    return (f'<section id="cash-statement"><h2>계좌별 예수금 입력</h2>'
+            f'<form method="post" action="{e(base)}/desk/manager/cash-statement" autocomplete="off">'
+            f'<input type="hidden" name="csrf" value="{e(csrf)}">'
+            '<label>계좌 · 통화 <select name="cash_key" required><option value="">선택</option>'
+            + "".join(options) + '</select></label> '
+            '<label>실제 예수금 <input name="balance" type="number" min="0" step="any" required></label> '
+            '<label>잔고 기준시각 (한국시간) <input name="as_of" type="datetime-local" step="1" required></label> '
+            '<button type="submit">예수금 저장</button></form>'
+            '<p>계좌 잔고 화면에서 선택한 통화의 금액과 기준시각을 확인해 입력하세요. '
+            '잔고가 0이면 0을 입력하세요.</p></section>')
 
 
 def _limits_panel(doc, limits):
@@ -87,6 +113,8 @@ def alert_strip(directory, package, base, limits=None):
     if not _current_ranking(doc, limits):
         return ('<section id="risk-alert-strip" data-watch><h2>폭락 리스크 점검</h2>'
                 + _public_alerts(doc, limits) + _limits_summary(limits)
+                + (f'<p><a href="{e(base)}/risks#cash-statement">계좌별 예수금 입력</a></p>'
+                   if limits.get("cash_coverage", {}).get("missing_accounts") or limits.get("cash_coverage", {}).get("stale") else "")
                 + f'<p>현재 자료 기준 복합충격 순위 산정 대기 · <a href="{e(base)}/risks">한도·근거 확인</a></p></section>')
     top3 = doc["risks"][:3]
     cards = []
@@ -116,7 +144,8 @@ def render(directory, package, base, csrf, query, css):
     doc = crash_risk.read(package)
     done_banner = (
         '<p class="badge-info">폭락 리스크 스캔을 갱신했습니다.</p>'
-        if q.get("done") == "refreshed" else ""
+        if q.get("done") == "refreshed" else
+        '<p class="badge-info">예수금을 저장하고 현재 한도를 다시 계산했습니다.</p>' if q.get("done") == "cash" else ""
     )
     header = (
         '<!doctype html><html lang="ko"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
@@ -129,7 +158,8 @@ def render(directory, package, base, csrf, query, css):
         '<button type="submit">오늘 폭락 리스크 재스캔</button></form></div>'
     )
     live_limits = crash_risk.cash_limits(directory, package)
-    evidence = _limits_panel(doc, live_limits) + _macro_panel(doc) + evidence_pipeline.factor_panel(package,directory)
+    evidence = (_limits_panel(doc, live_limits) + _cash_form(live_limits, base, csrf)
+                + _macro_panel(doc) + evidence_pipeline.factor_panel(package,directory))
     if not _current_ranking(doc, live_limits):
         return (header + '<style>' + css + '</style><main>' + chat_page.navigation(base, "risks")
                 + toolbar + done_banner + _public_alerts(doc, live_limits) + evidence

@@ -54,14 +54,15 @@ def test_two_different_track_leaders_and_regime_switch(tmp_path):
     stocks = board["stocks"]
     tracks = stocks["tracks"]
     assert stocks["champion"] is None and stocks["contrarian_pass_count"] == 2
-    assert stocks["eliminated_count"] == 2 and tracks["contrarian"]["leader"]["symbol"] == "AAA"
+    assert stocks["eliminated_count"] == 0 and tracks["contrarian"]["leader"]["symbol"] == "AAA"
+    assert {c["symbol"] for c in stocks["waiting_candidates"]} == {"OLD", "EXPIRED"}
     assert tracks["core"]["leader"]["symbol"] == "CCC"
     assert tracks["core"]["leader"]["score"] > tracks["contrarian"]["leader"]["score"]
     assert all(track["leader"]["price_as_of"] == DAY for track in tracks.values())
     assert board["strategies"]["champion"]["key"] == "variance-cap"
     assert "30분" in board["patterns"]["champion"]["rule"]
     assert "최대낙폭" in stocks["reason"]
-    text = tournament_page.champion_banner(tmp_path, "/test")
+    text = tournament_page.champion_banner(tmp_path, "/test", tournament_page.current_board(tmp_path, now=NOW))
     assert 'id="tournament-champions" data-watch' in text
     assert all(word in text for word in ["후보 AAA", "후보 CCC", DAY, "실적 공시", "종가 원문", "사전 가정", "통합 1위는 보류"])
     assert tournament.run_tournament(tmp_path, now=NOW)["battle_id"] == board["battle_id"]
@@ -120,6 +121,50 @@ def test_post_close_report_cannot_backfill_an_earlier_quote(tmp_path):
     assert [r["symbol"] for r in followups] == ["AAA"]
     assert followups[0]["price_as_of"] == DAY and followups[0]["valuation"]["report"] == "c" * 64
     assert "종가 이후 확인한 가치평가 1건" in tournament_page.champion_banner(tmp_path, "/test", board)
+
+
+def test_current_board_picks_up_new_reports_and_withdrawals_without_changing_the_saved_decision(tmp_path):
+    set_candidates(tmp_path)
+    ledger = {}
+    candidates = []
+    for symbol, price in (("NARROW", 190), ("DOWNSIDE", 70), ("FURTHER", 100)):
+        valued_candidate(ledger, symbol, 68)
+        candidates.append(dict(close_candidate(symbol, "US", 68), price=price, piotroski_3=3, gov_tier="G1"))
+    candidates.append(dict(close_candidate("REJECT", "US", 90), overheated=True))
+    intel.update_json(tmp_path, "contrarian_radar.json", {}, lambda _: dict(status="complete", candidates=candidates))
+    saved = tournament.run_tournament(tmp_path, now=NOW)
+    history = tournament.history(tmp_path)
+    assert saved["contrarian_review"]["still_missing"] == 3 and saved["stocks"]["eliminated_count"] == 1
+    after = "2026-11-28T04:00:00+09:00"
+    intel.update_json(tmp_path, reports.FILE, {}, lambda _: {key: dict(row, published=after, as_of=after)
+                                                            for key, row in ledger.items()})
+    updated = tournament_page.current_board(tmp_path, now=NOW)
+    assert updated["contrarian_review"] == dict(reviewed=3, below_margin=1, missing_downside=1, other=1, still_missing=0)
+    assert updated["stocks"]["tracks"] == saved["stocks"]["tracks"] and updated["battle_id"] == saved["battle_id"]
+    assert updated["stocks"]["champion"] is None
+    banner = tournament_page.champion_banner(tmp_path, "/test", updated)
+    assert "안전마진 미달 1건" in banner and "하방 검증 필요 1건" in banner and "추가 선발 조건 검토 1건" in banner
+    withdrawn = dict(ledger[sha256(b"NARROW").hexdigest()], status="판단 보류",
+                     published="2026-11-29T06:00:00+09:00", as_of="2026-11-29T06:00:00+09:00")
+    intel.update_json(tmp_path, reports.FILE, {}, lambda doc: dict(doc, **{"e" * 64: withdrawn}))
+    after_withdrawal = tournament_page.current_board(tmp_path, now=NOW)
+    assert after_withdrawal["contrarian_review"] == dict(reviewed=2, below_margin=0, missing_downside=1, other=1, still_missing=1)
+    assert tournament.read(tmp_path) == saved and tournament.history(tmp_path) == history
+
+
+def test_close_winner_withdrawn_afterward_retains_dated_rank_with_current_notice(tmp_path):
+    set_candidates(tmp_path)
+    saved = tournament.run_tournament(tmp_path, now=NOW)
+    changed = "2026-11-29T06:00:00+09:00"
+    old = reports.read(tmp_path)[sha256(b"AAA").hexdigest()]
+    intel.update_json(tmp_path, reports.FILE, {}, lambda doc:
+                      dict(doc, **{"e" * 64: dict(old, published=changed, as_of=changed, status="판단 보류")}))
+    board = tournament_page.current_board(tmp_path, now=NOW)
+    assert board["stocks"]["tracks"]["contrarian"] == saved["stocks"]["tracks"]["contrarian"]
+    assert board["battle_id"] == saved["battle_id"]
+    assert [(r["symbol"], r["review_status"]) for r in board["contrarian_evidence_updates"]] == [("AAA", "보고서 재검토")]
+    banner = tournament_page.champion_banner(tmp_path, "/test", board)
+    assert "마감 당시 트랙 1위 · 현재 근거 재검토" in banner and "현재 가치평가 사용 보류" in banner
 
 
 def test_tournament_http_route_csrf_and_manager_banner(tmp_path, dashboard_http):

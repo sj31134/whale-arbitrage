@@ -116,11 +116,13 @@ def _market_clock(venue, now, windows):
     return None, (close.date() - timedelta(days=1)).isoformat(), None, close
 
 
-def _cockpit_price(db, key, qb, now, windows):
+def _cockpit_price(db, key, qb, now, windows, *, completed_only=False):
     if not key:
         return None
     venue, symbol, ccy = key
     market, day, active, end = _market_clock(venue, now, windows)
+    if completed_only:
+        active = None
     quote_venue = "binance" if venue == "BINANCE_B" else venue
     raw = next((r for r in qb.index.get(normalize(symbol), ())
                 if (r["venue"], r["symbol"], r["currency"]) == (quote_venue, symbol, ccy)), None)
@@ -148,14 +150,15 @@ def _cockpit_price(db, key, qb, now, windows):
                    "KRAKEN_X": ("kraken_x",), "BINANCE_B": ("binance", "binance_stream",)}
         if venue not in allowed:
             return None
-        if raw and raw.get("feed") in allowed[venue]:
+        if not completed_only and raw and raw.get("feed") in allowed[venue]:
             at, seen = (crash_risk._observed(raw.get(k), now) for k in ("at", "seen"))
             price = crash_risk._number(raw.get("price"))
             if at and seen and now - timedelta(minutes=4) <= at <= seen and price and price > 0:
                 return dict(price=price, ccy=ccy, at=raw["at"],
                             source=market_prices.origin(raw["feed"], raw.get("page", 1)), basis="거래소 시세")
         # A continuously traded token needs a current quote for today's decision.
-        return None
+        if not completed_only:
+            return None
     if db:
         for bar in db.execute(f"""SELECT closing,source,seen FROM price_bar WHERE
                 (venue,symbol,currency,day)=(?,?,?,?) AND {price_history.VENUE_BARS} ORDER BY seen DESC""",
@@ -163,7 +166,8 @@ def _cockpit_price(db, key, qb, now, windows):
             seen = crash_risk._observed(bar["seen"], now)
             price = crash_risk._number(bar["closing"])
             if seen and end <= seen and bar["source"].startswith("https://") and price and price > 0:
-                return dict(price=price, ccy=ccy, at=day, source=bar["source"], basis="완료 종가")
+                return dict(price=price, ccy=ccy, at=day, source=bar["source"],
+                            basis="완료 종가" if market else "UTC 완료 일봉 종가")
     return None
 
 
@@ -295,6 +299,8 @@ def action_cockpit(directory, package, base, quote_book=None, accounts=None, *, 
                     if raw:
                         hist_key = (raw["venue"], raw["symbol"], raw["currency"])
                 quote = _cockpit_price(bars, hist_key, qb, now, windows)
+                last_close = (_cockpit_price(bars, hist_key, qb, now, windows, completed_only=True)
+                              if not quote and bars else None)
                 tech = _tech_snapshot(bars, hist_key, now, windows)
                 matched_idea = None
                 for k_try in (
@@ -310,7 +316,7 @@ def action_cockpit(directory, package, base, quote_book=None, accounts=None, *, 
                 if matched_idea and matched_idea["due"] < now.astimezone(intel.KST).date().isoformat():
                     hold_reason = "가설 재검토 기한 경과 · " + matched_idea["due"]
                 elif not quote:
-                    hold_reason = "현재 시세·완료 종가 확인 대기"
+                    hold_reason = "최신 체결가 갱신 대기" if last_close else "현재 시세·완료 종가 확인 대기"
                 elif matched_idea and matched_idea["a"]["currency"] != quote["ccy"]:
                     hold_reason = "시세·평가·가설 통화 대조 필요"
                 if matched_idea and not hold_reason:
@@ -324,7 +330,8 @@ def action_cockpit(directory, package, base, quote_book=None, accounts=None, *, 
                     provider=prov, alias=alias, symbol=m["symbol"], ccy=ccy,
                     price=m["price"], val=val, gain=gain, rate=m.get("rate"),
                     weight=m.get("weight_pct"), breakeven=cost_unit,
-                    idea=matched_idea, tech=tech, inst=inst, quote=quote, hold_reason=hold_reason, registered=registered,
+                    idea=matched_idea, tech=tech, inst=inst, quote=quote, last_close=last_close,
+                    hold_reason=hold_reason, registered=registered,
                     mark_at=m.get("at") or acc.get("as_of"),
                 ))
 
@@ -463,7 +470,8 @@ def action_cockpit(directory, package, base, quote_book=None, accounts=None, *, 
         if h["hold_reason"]:
             counts["watch"] += 1
             label = h["hold_reason"]
-            guide = "오늘 수치 판단 보류."
+            guide = ("최신 체결가로 현재 가격을 확인하세요."
+                     if label == "최신 체결가 갱신 대기" else "오늘 수치 판단 보류.")
             if not h["registered"]:
                 guide += (" 가설 미등록 주요 보유주 · 검증 시급." if h.get("weight") is not None
                           and Decimal(h["weight"]) >= 10 else " 가설 미등록.")
@@ -610,9 +618,10 @@ def action_cockpit(directory, package, base, quote_book=None, accounts=None, *, 
             else:
                 trim_general_krw += h["val"]
 
-        quote = h["quote"]
+        quote = h["quote"] or h["last_close"]
         if quote:
-            cur_vs_be = (f'{e(quote["basis"])} {_fmt_num(quote["price"], quote["ccy"])} {e(quote["ccy"])}'
+            reference = "참고 · 직전 " if h["last_close"] else ""
+            cur_vs_be = (f'{reference}{e(quote["basis"])} {_fmt_num(quote["price"], quote["ccy"])} {e(quote["ccy"])}'
                          f'<br><small>{e(stamp(quote["at"]))} · <a href="{e(quote["source"])}">원천</a></small>')
         else:
             cur_vs_be = "시세 미확인"
@@ -697,8 +706,10 @@ def action_cockpit(directory, package, base, quote_book=None, accounts=None, *, 
             f'<small><a href="{e(base)}/strategies#mistake-notes">미국장 오답노트</a></small></div>'
         )
 
-    trim_title = "2순위 현금화 검토" if cash_ready else "현금화 분류 보류"
-    trim_count = str(counts["trim"]) + "개 보유 행" if cash_ready else "미확인"
+    trim_title = "2순위 현금화 검토"
+    trim_count = (str(counts["trim"]) + "개 보유 행" if cash_ready else
+                  f'<a href="{e(base)}/risks#cash-statement">예수금 입력 후 판정</a>' if limits.get("cash_scenario")
+                  else f'<a href="{e(base)}/risks">한도 근거 확인</a>')
     core_title = "1순위 핵심 집중·보유" if cash_ready else "등록 가설 · 3관문 충족"
     semicore_title = "준코어 · 반등 추세 유예" if cash_ready else "등록 가설 · 준코어·추세 검토"
     holding_count = len(holdings)

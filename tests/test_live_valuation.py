@@ -280,3 +280,70 @@ def test_binance_usdt_to_usd_conversion_and_identifier_suggestions():
     assert marked["value"] == Decimal("19.96") and marked["gain"] == Decimal("3.96") and marked["state"] == "시세 반영"
     cands = live.suggest_identifiers(book, "kis", "메리금융지주", "KRW")
     assert cands == [("stock:KR:138040", "메리츠금융지주")]
+
+
+def test_last_close_and_receipt_age_use_market_session_and_each_rows_receipt():
+    # Friday was the US early close following Thanksgiving. Monday is still premarket.
+    now = datetime.fromisoformat("2026-11-30T05:10:00+00:00")
+    before = (now - timedelta(days=10)).isoformat()
+    row = dict(venue="NASDAQ", symbol="ALPHA", currency="USD", name="", english="", price="10",
+               at="2026-11-27T13:00:00-05:00", seen=now.isoformat(), session="CLOSE",
+               delay="0", feed="NASDAQ", page=2)
+    success = dict(feed="NASDAQ", status="일부 실패 · 일부 누락", success=now.isoformat())
+    def state(row, source, when=now):
+        book = live.QuoteBook([row], [source])
+        mark, = live.mark_account(book, "kis", [("ALPHA", row["currency"], "1", "8")], {}, before, now=when)
+        assert mark["at"] == row["at"] and mark["seen"] == row["seen"]
+        return mark["state"]
+    assert state(row, success) == "종가 · 최근 완료 거래일"
+    assert state(row, success, now + timedelta(hours=10)).startswith("직전 종가 · 당일 장중 시세 대기")
+    assert state(dict(row, at="2026-11-25T16:00:00-05:00"), success) == "종가 · 최근 완료 거래일보다 지연"
+    earlier = (now - timedelta(minutes=12)).isoformat()
+    open_row = dict(row, venue="KRX", currency="KRW", session="OPEN", at=earlier, feed="KOSPI")
+    success = dict(success, feed="KOSPI")
+    assert state(open_row, success) == "최근 수신 · 가격 기준 12분 전"
+    old = dict(open_row, seen=earlier)
+    assert state(old, success) == "시장 목록 수신 중 · 종목 수신 12분 전 · 저장값"
+    failed = dict(success, attempt=now.isoformat(), success=earlier, status="HTTP 429")
+    assert state(old, failed) == "시세 수신 지연 · 저장값"
+    assert not live.recent_receipt(dict(success, attempt=(now + timedelta(seconds=1)).isoformat()), now)
+    assert not live.recent_receipt(dict(success, success=(now + timedelta(seconds=1)).isoformat()), now)
+
+
+def test_public_listing_rotation_bounds_rate_limits_and_skips_closed_venues():
+    from urllib.error import HTTPError
+    from urllib.parse import parse_qs
+    when = datetime.now(timezone.utc).isoformat()
+    def fetch(src):
+        url = src["url"]
+        page = int(parse_qs(urlsplit(url).query)["page"][0])
+        if "KOSPI" in url and page == 4:
+            raise HTTPError(url, 429, "Rate limited", {}, None)
+        row = dict(itemCode="000001", symbolCode="ALPHA", closePrice="10", localTradedAt=when,
+                   marketStatus="CLOSE" if "NYSE" in url else "OPEN")
+        return json.dumps({"totalCount": 1800, "stocks": [row]}).encode()
+    selected = ("KOSPI", "KOSDAQ", "NYSE")
+    samples = market_prices.collect({feed: 2 for feed in selected}, fetch, selected=selected)
+    pages = {feed: [row[1] for row in samples if row[0] == feed] for feed in selected}
+    assert pages == {"KOSPI": [1, 2, 3, 4], "KOSDAQ": [1, 2, 3, 4], "NYSE": [1, 2]}
+    samples = market_prices.collect({"KOSDAQ": 10}, fetch, selected=("KOSDAQ",))
+    assert [r[1] for r in samples] == [1, *range(10, 10 + market_prices.ACTIVE_LISTING_PAGES)]
+
+
+def test_page_receipts_and_retry_survive_a_later_successful_page(tmp_path):
+    from urllib.parse import parse_qs
+    when = datetime.now(timezone.utc).isoformat()
+    def fetch(src):
+        page = int(parse_qs(urlsplit(src["url"]).query)["page"][0])
+        rows = [dict(itemCode=f"{page:06d}", closePrice="10", localTradedAt=when, marketStatus="OPEN")]
+        if page == 3:
+            rows.append({})
+        return json.dumps({"totalCount": 240, "stocks": rows}).encode()
+    for next_page in (3, 2):
+        assert live.refresh(tmp_path, fetch, selected=("KOSDAQ",)) == {"KOSDAQ": "일부 실패 · 일부 누락"}
+        with live.connection(tmp_path) as db:
+            source = db.execute("SELECT * FROM source").fetchone()
+            pages = dict(db.execute("SELECT page,seen FROM quote"))
+        assert pages[1] < pages[4] == source["success"]
+        assert source["attempt"] <= pages[1]
+        assert source["next_page"] == next_page

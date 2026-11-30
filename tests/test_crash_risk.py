@@ -3,12 +3,13 @@ from pathlib import Path
 import json
 import math
 import re
+from concurrent.futures import ThreadPoolExecutor
 from decimal import Decimal
 from zoneinfo import ZoneInfo
 from urllib.parse import unquote, urlencode, urlsplit
 
 from agents import intelligence as intel
-from private_accounts import crash_risk, crash_risk_page, live_valuation, price_history, store
+from private_accounts import crash_risk, crash_risk_page, live_valuation, local_sources, price_history, store
 
 
 NOW = datetime(2026, 11, 29, 11, 30, tzinfo=intel.KST)
@@ -89,6 +90,8 @@ def test_risks_http_route_csrf_and_visual_charts_across_pages(tmp_path, dashboar
     pkg = tmp_path.resolve() / "project"
     directory = tmp_path.resolve() / "vault"
     pkg.mkdir()
+    with store.database(directory, True) as db:
+        store.save(db, "kis", "fixture", NOW.isoformat(), [("005930", "KRW", "1", "65")])
     monkeypatch.setattr(crash_risk, "_default_get", _fake_macro_yahoo)
 
     with dashboard_http(directory, pkg) as (url, client):
@@ -104,6 +107,21 @@ def test_risks_http_route_csrf_and_visual_charts_across_pages(tmp_path, dashboar
         assert code == 200 and "포트폴리오 폭락 리스크 레이더" in page
         assert "복합충격 순위 산정을 보류" in page
         csrf = re.search(r'name="csrf" value="([^"]+)"', page)[1]
+        assert 'id="cash-statement"' in page and "kis|fixture|KRW" in page
+        assert "setInterval(" not in page
+        action = "/desk/manager/cash-statement"
+        fields = dict(csrf=csrf, cash_key="kis|fixture|KRW", balance="0",
+                      as_of=datetime.now(intel.KST).strftime("%Y-%m-%dT%H:%M:%S"))
+        assert req("POST", action, dict(fields, csrf="bad"))[0] == 403
+        assert req("POST", action, dict(fields, cash_key="kis|unused|KRW"))[0] == 400
+        assert req("POST", action, dict(fields, balance=""))[0] == 400
+        assert req("POST", action, dict(fields, as_of="2099-01-01T00:00"))[0] == 400
+        assert not (pkg / ".local" / local_sources.CASH_FILE).exists()
+        for _ in range(2):
+            code, _, location = req("POST", action, fields)
+            assert code == 303 and location.endswith("/risks?done=cash#cash-statement")
+        obs = local_sources.cash_observations(pkg, datetime.now(intel.KST))
+        assert obs["kis", "fixture", "KRW"] == (datetime.fromisoformat(fields["as_of"]).replace(tzinfo=intel.KST), 0)
         assert req("POST", "/desk/manager/risks-run", {"csrf": "bad"})[0] == 403
 
         st, _, loc = req("POST", "/desk/manager/risks-run", {"csrf": csrf})
@@ -394,3 +412,34 @@ def test_separate_cash_statement_updates_fiat_once_preserving_quantities_and_tim
                  f"kis,fixture,USD,0,{NOW.isoformat()}\nkis,fixture,USD,4,{NOW.isoformat()}"]:
         write_rows(line)
         assert limits()["total_krw"] is None
+
+
+def test_cash_only_gap_exposes_verified_subtotal_without_promoting_incomplete_limits(tmp_path):
+    pkg, directory = tmp_path / "project", tmp_path / "vault"
+    pkg.mkdir()
+    with store.database(directory, True) as db:
+        store.save(db, "kis", "fixture", NOW.isoformat(), [("005930", "KRW", "65", "65")])
+    assert crash_risk.cash_limits(directory, pkg, now=NOW)["cash_scenario"] is None
+    _bar(pkg, ("KRX", "005930", "KRW"), "2026-11-27", 1, NOW)
+    limits = crash_risk.cash_limits(directory, pkg, now=NOW)
+    assert limits["cash_scenario"] == dict(invested_krw=65, needed_krw=35)
+    assert limits["total_krw"] is None and limits["cash_floor"] == "미확인"
+    doc = crash_risk.refresh(pkg, directory, fetcher=_fake_macro_yahoo, now=NOW)
+    assert "cash_scenario" not in doc["limits"] and "cash_targets" not in doc["limits"]
+    crash_risk.record_cash_statement(directory, pkg, dict(cash_key="kis|fixture|KRW", balance="35",
+                                     as_of=NOW.isoformat()), NOW)
+    after = crash_risk.cash_limits(directory, pkg, now=NOW)
+    assert after["cash_scenario"] is None and after["cash_floor"] == "충족" and after["total_krw"] == 100
+
+
+def test_simultaneous_cash_updates_preserve_other_statements_and_blanks(tmp_path):
+    pkg = tmp_path / "project"
+    (pkg / ".local").mkdir(mode=0o700, parents=True)
+    path = pkg / ".local" / local_sources.CASH_FILE
+    path.write_text("provider,account,currency,balance,as_of\nkis,other,USD,,\n")
+    keys = [("kis", "fixture", "KRW"), ("kis", "fixture", "USD")]
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        list(pool.map(lambda key: local_sources.save_cash_observation(pkg, key, "0", NOW, NOW), keys))
+    assert path.stat().st_mode & 0o777 == 0o600
+    assert "kis,other,USD,," in path.read_text()
+    assert local_sources.cash_observations(pkg, NOW) == {key: (NOW, Decimal(0)) for key in keys}

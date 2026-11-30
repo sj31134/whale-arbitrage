@@ -80,7 +80,44 @@ def test_registration_requires_actual_current_launchd_tick(tmp_path):
     assert not job._confirmed_tick(tmp_path, {"pid": "512"}, installed)
     receipt.update(ppid=1)
     intelligence.update_json(tmp_path, job.RECEIPT, {}, lambda _: receipt)
+    with pytest.raises(RuntimeError, match="실행한 기록"):
+        job.verify_registration(tmp_path, "gui/501", installed, service=service, timeout=0)
+    receipt.update(finished_utc=datetime.now(timezone.utc).isoformat(), market_exit_codes={"KR": 0, "US": 2})
+    intelligence.update_json(tmp_path, job.RECEIPT, {}, lambda _: receipt)
     job.verify_registration(tmp_path, "gui/501", installed, service=service, timeout=0)
+    assert not job._confirmed_tick(tmp_path, {"runs": "2", "last exit code": "1"})
+
+
+def test_standby_takes_over_after_registered_service_fails(tmp_path, monkeypatch):
+    stamp = datetime.now(timezone.utc).isoformat()
+    receipt = {"owner": "launchd", "pid": 512, "ppid": 1, "started_utc": stamp,
+               "finished_utc": stamp, "market_exit_codes": {"KR": 0, "US": 0}}
+    intelligence.update_json(tmp_path, job.RECEIPT, {}, lambda _: receipt)
+    services = iter([{"last exit code": "0"}, {"last exit code": "1"}])
+    calls = []
+    phases = []
+    monkeypatch.setattr(job, "inspect", lambda _: next(services))
+    def collect(args, **kwargs):
+        calls.append(args[-1])
+        return CompletedProcess(args, 2)
+    def wait(_seconds):
+        phases.append(intelligence.private_json(tmp_path, job.WORKER, {})["phase"])
+        if len(phases) == 2:
+            raise KeyboardInterrupt
+    monkeypatch.setattr(job.subprocess, "run", collect)
+    monkeypatch.setattr(job.time, "sleep", wait)
+    with pytest.raises(KeyboardInterrupt):
+        job.supervise(tmp_path, "gui/501")
+    assert phases == ["로그인 수집기 감시", "다음 회차 대기"]
+    assert calls == ["standalone-tick"]
+    assert not job.worker_running(tmp_path)
+
+
+def test_registered_job_without_receipt_or_worker_reports_failure(tmp_path, monkeypatch):
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
+    service = Service()
+    service.loaded = tmp_path / job.FILE
+    assert job.status(tmp_path, "gui/501", service=service) == 1
 
 
 def test_launchd_tick_records_failure_and_runs_other_market(tmp_path, monkeypatch):

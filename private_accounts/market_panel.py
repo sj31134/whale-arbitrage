@@ -19,28 +19,56 @@ def when(stamp):
     return datetime.fromisoformat(stamp).astimezone(intel.KST).strftime("%m.%d %H:%M KST") if stamp else "기록 없음"
 
 
-def decision_status(package, *, now=None):
-    from . import discovery, market_analysis
+def decision_status(package, *, now=None, board=None, limits=None, base=None):
+    from . import discovery, market_analysis, tournament_page
     local = (now or datetime.now(intel.KST)).astimezone(intel.KST)
     state = intel.private_json(package, market_analysis.FILE, {})
     days = {market: discovery.price_window(market, local)[0] for market in ("KR", "US")}
     finished = state.get("finished")
-    title = '<section id="batch-decision" data-watch><h2>오늘 배치의 투자 판단</h2>'
-    if not finished or datetime.fromisoformat(finished).astimezone(intel.KST).date() != local.date() or state.get("days") != days:
+    title = '<section id="batch-decision" data-watch><h2>현재 트랙 선발과 계좌 점검</h2>'
+    current_batch = (finished and state.get("days") == days
+                     and datetime.fromisoformat(finished).astimezone(intel.KST).date() == local.date())
+    if (board is not None and board.get("days") != days) or (board is None and not current_batch):
         return title + f'<p>최근 실행 {e(when(finished))} · 현재 거래일 기준 재계산 대기</p></section>'
-    stages = state["stages"]
+    stages = state.get("stages", {}) if current_batch else {}
     bracket = stages.get("tournament", {})
     tracks = bracket.get("tracks", {})
     labels = {"complete": "후보 선발", "partial": "일부 근거 대기", "unavailable": "자료 대기",
               "no_qualifier": "검증 완료 · 적격 후보 없음"}
     selection = " · ".join(f'{label} {labels.get(tracks.get(key), "결과 대기")}'
                            for key, label in (("core", "코어"), ("contrarian", "역발상")))
-    if bracket.get("post_close_valuations"):
+    if board is not None:
+        rows = board["stocks"]["tracks"]
+        tracks = {key: row["status"] for key, row in rows.items()}
+        parts = []
+        for key, label in (("core", "코어"), ("contrarian", "역발상")):
+            track = rows[key]
+            leader = track.get("leader")
+            reviews = board.get("contrarian_review", {}) if key == "contrarian" else {}
+            if leader:
+                update = tournament_page.leader_review(board, key, leader)
+                parts.append(f'{label} 마감 당시 1위 · {leader["symbol"]} · {update["review_status"]}'
+                             if update else f'{label} 후보 선발 · {leader["symbol"]}')
+            elif reviews.get("reviewed"):
+                parts.append(f'{label} 마감 후 재검토 {reviews["reviewed"]}건 · '
+                             + tournament_page.review_breakdown(reviews))
+            else:
+                parts.append(f'{label} · {track.get("reason") or labels.get(track["status"], "결과 대기")}')
+        selection = " / ".join(parts)
+    elif bracket.get("post_close_valuations"):
         selection += (f' · 마감 당시 가치평가 대기 {bracket["close_missing_valuation"]}건'
                       f' · 마감 후 확인한 가치평가 {bracket["post_close_valuations"]}건')
-    risk = stages.get("risk", {})
+    risk = limits if limits is not None else stages.get("risk", {})
+    coverage = risk.get("cash_coverage", {})
+    missing = coverage.get("missing", 0)
     cash, cap = risk.get("cash_floor", "미확인"), risk.get("ai_cap", "미확인")
-    if risk.get("mode") == "기존 보유수량 기준 추정":
+    if missing and coverage.get("expected"):
+        expected = coverage["expected"]
+        action = (f"예수금 기재 {expected - missing}/{expected}건 · 계좌·통화별 예수금 {missing}건을 입력하면 "
+                  "현금 하한을 다시 계산합니다.")
+    elif coverage.get("stale"):
+        action = f'예수금 {coverage["stale"]}건의 기준시각이 지났습니다. 현재 잔액과 확인 시각을 갱신하세요.'
+    elif risk.get("mode") == "기존 보유수량 기준 추정":
         action = "예수금은 갱신됐습니다. 보유 수량의 기준시각이 오래돼 신규·추가매수 금액 산정을 보류합니다."
     elif cash == "미달":
         action = "현금이 운용 하한보다 적습니다. 신규 편입 전에 현금 확보 필요액을 확인하세요."
@@ -54,7 +82,11 @@ def decision_status(package, *, now=None):
         action = "선발 후보의 현재 호가와 기존 보유 중복을 확인한 후 편입 여부를 검토하세요."
     else:
         action = "두 트랙에서 신규 편입 후보를 확정하지 못했습니다."
-    return (title + f'<p><b>{e(action)}</b></p><p>{e(selection)}</p><small>계산 {e(when(finished))} · '
+    cash_link = (f' <a href="{e(base)}/risks#cash-statement">예수금 입력</a>'
+                 if base and (missing or coverage.get("stale")) else "")
+    checked = board.get("updated") if board is not None else finished
+    return (title + f'<p><b>{e(action)}</b>{cash_link}</p><p>{e(selection)}</p>'
+            f'<small>선발 점검 {e(when(checked))} · 마지막 배치 종료 {e(when(finished))} · '
             f'한국 종가 {e(days["KR"])} · 미국 종가 {e(days["US"])}</small></section>')
 
 
@@ -94,8 +126,11 @@ def batch_status(package, *, now=None):
         if receipt:
             quotes, screens = receipt.get("quotes", {}), receipt.get("screens", {})
             received = sum(status == "수집 완료" for status in quotes.values())
+            reused = len(receipt.get("quote_reused", {}))
+            partial = sum("일부" in status for status in quotes.values())
             out.append(f'<p>최근 배치 종료 {e(when(receipt.get("finished")))} · 완료 거래일 {e(receipt.get("target_day", "미확인"))}'
-                       f' · 시세 전체 수신 {received}/{len(quotes)} · 최근 수신본 재사용 {len(receipt.get("quote_reused", {}))}'
+                       f' · 시세 전체 수신 {received}/{len(quotes)} (이번 배치 직접 수신) · 최근 수신본 재사용 {reused}건'
+                       f' · 일부 페이지 수신 {partial}건'
                        f' · 해당일 스캔 보유 {len(receipt.get("screen_available", {}))}/{len(screens)}</p>')
             stages = receipt.get("analysis", {}).get("stages", {})
             for name, row in stages.items():
@@ -184,9 +219,15 @@ def render(package, base, selected="all"):
     for k,v in VIEWS.items():
         current = ' aria-current="page"' if k == selected else ''
         out.append(f'<a href="{e(base)}/desk/manager?screen={k}#market-desk"{current}>{v}</a>')
-    good = sum(v["status"] == "확인" for v in snap["sources"].values())
-    state = "자동 확인" if good and good == len(snap["sources"]) else "일부 수집" if good else "자동 수집 실패"
-    out.append(f'</nav><a class="signal-state" href="#signal-sources">{state} · 독립 확인 {len(snap["cases"])}건</a></div>'
+    states = {k: v for k, v in snap["sources"].items() if belongs(v)}
+    close_states = [v for v in states.values() if v["section"] != "spreads"]
+    count = sum(bool(v["rows"]) for v in close_states)
+    summary = f'완료일 자료 {count}/{len(close_states)}개 원천' if close_states else '완료일 원천 없음'
+    quote_count = sum(v["rows"] for v in states.values() if v["section"] == "spreads")
+    if selected == "XT":
+        summary = f'기준일 호가 관측 {quote_count}건'
+    case_count = sum(belongs(r) for r in snap["cases"])
+    out.append(f'</nav><a class="signal-state" href="#signal-sources">{summary} · 독립 확인 {case_count}건</a></div>'
                '<div class="signal-boards">')
     groups = [g for g in snap["groups"] if belongs(g)]
     extra, seen = [], set()
@@ -224,10 +265,11 @@ def render(package, base, selected="all"):
             out.append('<p>해당 거래일의 거래소별 차익·비차익 순매수 미확보.</p>')
         out.append('<p>공개 프로그램 집계로 개별 퀀트·HFT·AI 운용주체를 식별할 수 없습니다.</p></details>')
     out.append(cross_panel(package,snap,base))
-    states = snap["sources"]
-    out.append(f'<details id="signal-sources" class="signal-detail"><summary>자료 상태 <small>자동 {good}/{len(states)} · 독립 확인 {len(snap["cases"])}건</small></summary>')
+    good = sum(v["status"] == "확인" for v in states.values())
+    out.append(f'<details id="signal-sources" class="signal-detail"><summary>자료 상태 <small>{summary} · 최근 요청 성공 {good}/{len(states)}개 원천</small></summary>')
     for k,v in states.items():
-        out.append(f'<p>{e(k)} · {e(v["status"])} · 마지막 자동 성공 {when(v["success"])}</p>')
+        out.append(f'<p>{e(k)} · {e(v["day"] or "")} 자료 {v["rows"]}건 · 마지막 수신 {when(v["success"])}'
+                   f' · 최근 요청 {when(v["attempt"])} {e(v["status"])}</p>')
     html = "".join(out)+'</details></section>'
     revision = hashlib.sha256(html.encode()).hexdigest()[:16]
     return html.replace("data-watch ",f'data-watch data-revision="{revision}" ',1)

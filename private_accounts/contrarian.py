@@ -875,12 +875,34 @@ def _hold_valuation(row):
             row["scores"]["asymmetry"] = None
 
 
-def read(package, *, now=None):
+def initial_gate_failure(row):
+    if row.get("ex_tenbagger") or row.get("overheated"):
+        return "관측 가격의 과열·고점 배수 기준 미달"
+    if row.get("piotroski_3") in (1, 2) or row.get("gov_tier") == "G2":
+        return "Piotroski 3개 항목 또는 거버넌스 등급 기준 미달"
+    return ""
+
+
+def valuation_gate(review):
+    """Classify a verified valuation independently of the other ranking inputs."""
+    if review["margin_pct"] < 25.0:
+        return "below_margin"
+    if review["asymmetry"] is None:
+        return "missing_downside"
+    return "other"
+
+
+VALUATION_GATE_LABELS = {"below_margin": "안전마진 25% 미달", "missing_downside": "약세 가치가 종가 이상 · 이 모델로 손익비 산정 불가",
+                         "other": "안전마진·하방 확인 · 다른 선발 조건 별도 검토"}
+
+
+def read(package, *, now=None, ledger=None, at_close=False):
     if package is None:
         return {}
     doc = intel.private_json(package, FILE, {})
     moment = now or datetime.now(intel.KST)
-    ledger = reports.read(package)
+    if ledger is None:
+        ledger = reports.read(package)
     for row in doc.get("previous_candidates", []):
         _hold_valuation(row)
     for row in doc.get("candidates", []):
@@ -901,7 +923,7 @@ def read(package, *, now=None):
                                                  reviewed_at=moment.isoformat(timespec="seconds"))
             except (ArithmeticError, KeyError, TypeError, ValueError, OverflowError):
                 pass
-        if current and value and row.get("valuation_model") in contrarian_value.MODELS:
+        if (current or at_close) and value and row.get("valuation_model") in contrarian_value.MODELS:
             try:
                 at_price = valuation_cutoff(row["market"], row["price_as_of"], moment)
                 historical = contrarian_value.valuation(ledger, row["market"], row["symbol"], row["currency"], at_price)

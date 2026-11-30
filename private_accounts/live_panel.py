@@ -306,16 +306,16 @@ def panel(directory, package, book=None, accounts=None, *, manager_base=None, de
         accounts = portfolio_accounts(directory, package, quote_book=book)
     good = sum(r["status"] == "수집 완료" for r in book.sources.values())
     stock_feeds = (*market_prices.KOREA,*market_prices.AMERICA)
-    recent = set()
     now = datetime.now(intel.KST)
-    for feed in stock_feeds:
-        state = book.sources.get(feed,{})
-        if state.get("status") == "수집 완료" and state.get("success") and (now-datetime.fromisoformat(state["success"])).total_seconds() <= 300:
-            recent.add(feed)
-    if recent == set(stock_feeds):
+    recent = [book.sources[feed] for feed in stock_feeds
+              if live_valuation.recent_receipt(book.sources.get(feed, {}), now)]
+    partial = sum(state["status"] != "수집 완료" for state in recent)
+    if len(recent) == len(stock_feeds) and not partial:
         badge,tone = "국내·미국 주식 시세 수집 중","ok"
     elif recent:
         badge,tone = f"주식 원천 {len(recent)}/{len(stock_feeds)} 최근 수신","pending"
+        if partial:
+            badge += f" · {partial}곳 일부 누락"
     else:
         badge,tone = ("주식 시세 갱신 대기 · 저장값 표시" if book.sources else "주식 시세 연결 대기"),"pending"
     if limits is None:

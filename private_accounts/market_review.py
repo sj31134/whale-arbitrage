@@ -122,10 +122,23 @@ def run_scan(package, days, *, collector=scan.collect, retry_of=None):
 
 
 def retry_pending(directory, package):
+    from .discovery import price_window
+
     state = intel.private_json(package,FILE,{})
-    if not state or datetime.fromisoformat(state["at"]).astimezone(intel.KST).date() != datetime.now(intel.KST).date():
+    now = datetime.now(intel.KST)
+    if not state or datetime.fromisoformat(state["at"]).astimezone(intel.KST).date() != now.date():
         return
     pending = {key for key,r in state["feeds"].items() if r["status"] != "확인"}
+    for market, venues in (("KR", market_prices.KOREA), ("US", market_prices.AMERICA)):
+        completed, intraday = price_window(market, now)
+        target = state["days"][market]
+        if intraday or completed > target:
+            # The live ranking page has advanced beyond the saved close.
+            for venue in pending.intersection(venues):
+                feed = state["feeds"][venue]
+                if (feed.get("success") and feed["rows"] and
+                        all(r.get("market") == market and r.get("day") == target for r in feed["rows"])):
+                    pending.remove(venue)
     if pending:
         run_scan(package,state["days"],collector=lambda days:scan.collect(days,selected=pending), retry_of=state["at"])
     crosscheck(directory,package)
@@ -265,16 +278,28 @@ def snapshot(package):
     if not at:
         return {}
     target = {**days, "XT":datetime.fromisoformat(at).astimezone(timezone.utc).date().isoformat()}
-    feeds, spreads, program = {}, [], []
+    feeds, sources, spreads, program = {}, {}, [], []
     for key, f in state["feeds"].items():
-        if f["section"] == "program":
-            program.extend(r for r in f["rows"] if r["day"] == days["KR"])
+        section = f["section"]
+        if section == "program":
+            market = "KR"
+            rows = [r for r in f["rows"] if r["day"] == days["KR"]]
+            program.extend(rows)
         else:
             rows = [r for r in f["rows"] if r["day"] == target.get(r["market"])]
-            if f["section"] == "spreads":
+            if section == "spreads":
+                market = "XT"
                 spreads.extend(rows)
             else:
                 feeds[key] = dict(f, rows=rows)
+                if key in market_prices.KOREA or key in scan.SECTORS["KR"] or key in scan.STOCKS["KR"]:
+                    market = "KR"
+                elif key in market_prices.AMERICA or key in scan.SECTORS["US"] or key in scan.STOCKS["US"]:
+                    market = "US"
+                else:
+                    market = f["rows"][0].get("market") if f["rows"] else None
+        sources[key] = dict(status=f.get("status"), success=f.get("success"), attempt=f.get("attempt"),
+                            market=market, day=target.get(market), rows=len(rows), section=section)
     cases = [r for r in intel.private_json(package,CASES,{}).values() if r["day"] == target.get(r["market"])]
     spreads.extend(r for r in cases if "spread_bps" in r)
     quote_groups = {}
@@ -294,7 +319,7 @@ def snapshot(package):
     return dict(at=checked_at, scan_at=at, days=days, groups=scan.rankings(feeds), cases=cases, program=program,
                 structure=sorted(structure,key=lambda r:r["published"],reverse=True),
                 spreads=sorted(spreads,key=lambda r:(r["market"],r["venue"],r["observed"],-r["spread_bps"])),
-                sources={k:{i:f.get(i) for i in ("status","success","attempt")} for k,f in state["feeds"].items()})
+                sources=sources)
 
 
 def crosscheck(directory, package):

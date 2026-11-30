@@ -46,6 +46,27 @@ def test_batch_decision_expires_at_next_close_and_distinguishes_missing_funds(tm
     assert "재계산 대기" in html and "코어 후보 선발" not in html
 
 
+def test_manager_decision_uses_current_reviews_and_cash_on_the_same_close(tmp_path):
+    now = datetime(2026, 11, 30, 14, 0, tzinfo=intel.KST)
+    days = dict(KR="2026-11-27", US="2026-11-27")
+    intel.update_json(tmp_path, "market_analysis_state.json", {}, lambda _: {
+        "finished": now.replace(hour=8).isoformat(), "days": days, "stages": {
+            "risk": {"cash_floor": "충족", "ai_cap": "충족"},
+            "tournament": {"tracks": {"core": "unavailable", "contrarian": "partial"}}}})
+    board = {"days": days, "updated": now.isoformat(), "stocks": {"tracks": {
+        "core": {"status": "complete", "leader": {"symbol": "TEST"}},
+        "contrarian": {"status": "partial", "leader": None}}},
+        "contrarian_review": {"reviewed": 4, "below_margin": 2, "missing_downside": 2, "still_missing": 0}}
+    limits = {"cash_coverage": {"expected": 10, "missing": 9}, "cash_floor": "미확인", "ai_cap": "미확인"}
+    page = market_panel.decision_status(tmp_path, now=now, board=board, limits=limits, base="/test")
+    for phrase in ("코어 후보 선발 · TEST", "안전마진 미달 2건", "하방 검증 필요 2건", "예수금 기재 1/10건",
+                   '/test/risks#cash-statement', '11.30 14:00', '11.30 08:00'):
+        assert phrase in page
+    assert "일부 근거 대기" not in page
+    after_close = market_panel.decision_status(tmp_path, now=now.replace(hour=17), board=board, limits=limits)
+    assert "재계산 대기" in after_close and "TEST" not in after_close
+
+
 def case(**changes):
     base = dict(market="US", day=DAY, symbol="DEMO", kind="종목", evidence="관련 보도", source=SOURCE,
                 name="공개 테스트", issue="공시 대기", flow="확인 대기", trend="주간 확인 대기",
@@ -89,6 +110,7 @@ def test_cases_are_dated_and_portfolio_is_local(tmp_path,monkeypatch):
     review.import_cases(package,"market-cases",AT,[case()])
     snapshot = review.snapshot(package)
     assert snapshot["sources"]["demo"]["success"] and snapshot["sources"]["demo"]["status"] == "연결 실패"
+    assert snapshot["sources"]["demo"]["rows"] == 1
     assert len(snapshot["cases"]) == 1
     q = case(bid="100",ask="101",venue="Cboe BZX",observed="2025-05-20T15:45:00-04:00")
     del q["change_pct"]
@@ -109,9 +131,33 @@ def test_cases_are_dated_and_portfolio_is_local(tmp_path,monkeypatch):
     matches = intel.private_json(package,review.MATCHES,{})["matched"]
     assert matches and {r["relation"] for r in matches} == {"기초주식"}
     assert "테스트 전용" in market_panel.render(package,"/test","US")
+    html = market_panel.render(package, "/test", "US")
+    assert "완료일 자료 1/1개 원천" in html and "최근 요청 성공 0/1개 원천" in html and "연결 실패" in html
     assert "signal-num up" not in market_panel.render(package,"/test","KR")
     review.run_scan(package,{"KR":"2025-05-21","US":"2025-05-21"},collector=lambda _:{"demo":dict(section="moves",rows=[],status="연결 실패")})
     assert not review.snapshot(package)["cases"] and not review.snapshot(package)["groups"]
+    assert "완료일 자료 0/1개 원천" in market_panel.render(package, "/test", "US")
+
+
+def test_retry_skips_retained_live_listings_after_market_open(tmp_path, monkeypatch):
+    from private_accounts import discovery
+
+    at = datetime.now(timezone.utc).isoformat()
+    good = dict(section="moves", status="해당 기준일·유효 관측 없음", success=at, attempt=at,
+                rows=[dict(day=DAY, market="KR")])
+    old = dict(good, rows=[dict(day="2025-05-19", market="KR")])
+    feeds = {"KOSPI": good, "KOSDAQ": old, "프로그램 KOSPI": dict(good, section="program", status="HTTP 410")}
+    intel.update_json(tmp_path, review.FILE, {}, lambda _: dict(days=DAYS, at=at, feeds=feeds))
+    monkeypatch.setattr(discovery, "price_window", lambda market, _: (DAY, "2025-05-21" if market == "KR" else None))
+    attempted = set()
+    def collect(days, selected):
+        attempted.update(selected)
+        return {}
+    monkeypatch.setattr(scan, "collect", collect)
+    monkeypatch.setattr(review, "crosscheck", lambda *_: None)
+    review.retry_pending(tmp_path, tmp_path)
+    assert attempted == {"KOSDAQ", "프로그램 KOSPI"}
+    assert intel.private_json(tmp_path, review.FILE, {})["feeds"]["KOSPI"] == good
 
 
 def test_market_structure_uses_publication_time_and_selected_market(tmp_path):

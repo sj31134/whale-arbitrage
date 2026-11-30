@@ -6,14 +6,15 @@ import socket
 import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from urllib.error import HTTPError, URLError
+from urllib.parse import urlsplit
 
 from . import analyst_feeds as feeds
 
-# Each venue refreshes its leading page and walks one further page per cycle.
 PAGE = 60
+ACTIVE_LISTING_PAGES = 10
 KOREA = ("KOSPI", "KOSDAQ")
 AMERICA = ("NASDAQ", "NYSE", "AMEX")
 # Broad Korean index ETF sample. The list is independent of personal accounts.
@@ -176,6 +177,14 @@ def collect(cursors, fetcher=feeds.fetch, *, selected=None):
     if selected is not None:
         jobs = [job for job in jobs if job[0] in selected]
 
+    def receive(feed, url):
+        raw = fetcher({"kind": "quotes", "url": url})
+        observed = datetime.now(timezone.utc).isoformat(timespec="microseconds")
+        rows, pages = parse(feed, raw)
+        for row in rows:
+            row["seen"] = observed
+        return rows, pages, raw
+
     def run(job):
         feed, page = job
         url = endpoint(feed, page)
@@ -195,7 +204,7 @@ def collect(cursors, fetcher=feeds.fetch, *, selected=None):
                 for code in codes[(page-1)*size:page*size]:
                     basic = "https://m.stock.naver.com/api/stock/" + code + "/basic"
                     try:
-                        batch, _ = parse(feed, fetcher({"kind": "quotes", "url": basic}))
+                        batch, _, _ = receive(feed, basic)
                         rows.extend(row for row in batch if row["symbol"] == code)
                     except (OSError, KeyError, ValueError, TypeError):
                         continue
@@ -203,8 +212,7 @@ def collect(cursors, fetcher=feeds.fetch, *, selected=None):
                     raise ValueError("no usable ETF quotes")
                 state = "수집 완료" if len(rows) == len(codes[(page-1)*size:page*size]) else "일부 누락"
                 return feed, page, pages, rows, state
-            raw = fetcher({"kind": "quotes", "url": url})
-            rows, pages = parse(feed, raw)
+            rows, pages, raw = receive(feed, url)
             status = "수집 완료"
             if feed in KOREA + AMERICA and len(rows) < len(json.loads(raw)["stocks"]):
                 status = "일부 누락"
@@ -217,7 +225,42 @@ def collect(cursors, fetcher=feeds.fetch, *, selected=None):
             status = "응답·형식 오류"
         return feed, page, None, [], status
     with ThreadPoolExecutor(max_workers=4) as pool:
-        return list(pool.map(run, jobs))
+        results = list(pool.map(run, jobs))
+        rotation = {}
+        requested = set(jobs)
+        now = datetime.now(timezone.utc)
+        oldest, newest = now - timedelta(minutes=30), now + timedelta(minutes=2)
+        for feed, page, pages, rows, _ in results:
+            if (feed not in KOREA + AMERICA or page != 1 or not pages
+                    or not any(row["session"] in ("OPEN", "TRADING")
+                               and oldest <= datetime.fromisoformat(row["at"]) <= newest
+                               for row in rows)):
+                continue
+            start = max(2, cursors.get(feed, 2))
+            if start > pages:
+                start = 2
+            stop = min(start + ACTIVE_LISTING_PAGES, pages + 1)
+            if (feed, start) in requested:
+                start += 1
+            rotation[feed] = iter(range(start, stop))
+        # One extra page per active venue per wave. Stop expanding the affected
+        # host on a rate limit or server outage, retaining the ordinary poll.
+        wave = results
+        blocked = set()
+        while rotation:
+            for feed, page, _, _, status in wave:
+                if status in ("HTTP 403", "HTTP 429", "DNS 실패", "연결 실패") or status.startswith("HTTP 5"):
+                    blocked.add(urlsplit(endpoint(feed, page)).netloc)
+            jobs = []
+            for feed in tuple(rotation):
+                page = next(rotation[feed], None)
+                if page is None or urlsplit(endpoint(feed, page)).netloc in blocked:
+                    del rotation[feed]
+                else:
+                    jobs.append((feed, page))
+            wave = list(pool.map(run, jobs))
+            results.extend(wave)
+    return results
 
 
 def stream_rows(feed, raw):

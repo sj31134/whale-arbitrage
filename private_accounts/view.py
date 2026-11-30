@@ -93,6 +93,7 @@ def server(directory, port=8765, package=None, *, identity_key=None):
     for action in journal_actions:
         posts[route + "/desk/manager/" + action] = ("manager", action)
     posts[route + "/desk/manager/reconcile"] = ("manager", "reconcile")
+    posts[route + "/desk/manager/cash-statement"] = ("manager", "cash-statement")
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args):
@@ -121,6 +122,7 @@ def server(directory, port=8765, package=None, *, identity_key=None):
                 paired = '<details><summary>이 브라우저에서 바로 열기</summary>' + paired + '</details>'
             self.reply(200, (
                 '<!doctype html><html lang="ko"><meta charset="utf-8">'
+                f'<meta name="dashboard-build" content="{build}">'
                 '<meta name="viewport" content="width=device-width,initial-scale=1">'
                 '<title>투자 대시보드 열기</title><style>'
                 'body{margin:0;min-height:100vh;display:grid;place-items:center;background:#eff2ef;'
@@ -307,6 +309,8 @@ def server(directory, port=8765, package=None, *, identity_key=None):
                             tournament.run_tournament(package)
                         elif action == "risks-run":
                             crash_risk.refresh(package, directory)
+                        elif action == "cash-statement":
+                            crash_risk.record_cash_statement(directory, package, fields)
                         elif action == "variable":
                             desk_variables.save(package, room, fields)
                         elif action == "feedback":
@@ -333,8 +337,9 @@ def server(directory, port=8765, package=None, *, identity_key=None):
                             else:
                                 research_book.mark(package, fields, opening=action == "start")
                     except ValueError as exc:
+                        back = route + "/risks#cash-statement" if action == "cash-statement" else f"{route}/desk/{room}"
                         self.reply(400, (f'<html lang="ko"><meta charset="utf-8"><p>{escape(str(exc))}</p>'
-                                         f'<a href="{route}/desk/{room}">담당 화면으로 돌아가기</a></html>').encode())
+                                         f'<a href="{back}">입력 화면으로 돌아가기</a></html>').encode())
                         return
                 else:
                     intelligence.manage(directory, package, fields)
@@ -363,6 +368,8 @@ def server(directory, port=8765, package=None, *, identity_key=None):
                     target = route + "/tournament?done=battled"
                 if action == "risks-run":
                     target = route + "/risks?done=refreshed"
+                if action == "cash-statement":
+                    target = route + "/risks?done=cash#cash-statement"
                 if action == "reconcile":
                     target = route + "/portfolio#performance"
                 if action in journal_actions:

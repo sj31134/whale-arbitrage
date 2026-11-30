@@ -134,25 +134,26 @@ def _stock_tournament(radar, disc, regime, days, now, ledger):
     contrarian_cands, contrarian_track = _source_track(radar, days, now)
     core_cands, core_track = _source_track(disc, days, now)
     eliminated = []
+    waiting_candidates = []
     survivors = []
     missing_value = 0
     missing_downside = 0
     rejected = 0
     for c in contrarian_cands:
-        if c.get("ex_tenbagger") or c.get("overheated"):
-            reason = "관측 가격의 과열·고점 배수 기준 미달"
-        elif c.get("piotroski_3") in (1, 2) or c.get("gov_tier") == "G2":
-            reason = "Piotroski 3개 항목 또는 거버넌스 등급 기준 미달"
+        first_filter = contrarian.initial_gate_failure(c)
+        if first_filter:
+            reason = first_filter
         elif not _verified_value(c, ledger, now):
             missing_value += 1
-            eliminated.append(dict(symbol=c["symbol"], name=c["name"], league="역발상", reason="독립 가치평가의 공시·산정 근거 미확인"))
+            waiting_candidates.append(dict(symbol=c["symbol"], market=c["market"], name=c["name"],
+                                           reason="마감 당시 독립 가치평가 근거 대기"))
             continue
         elif c["margin_pct"] < 25.0:
             reason = "독립 가치평가의 안전마진 25% 미달"
         elif c.get("asymmetry") is None:
             reason = "약세 시나리오에서 하락폭을 확인할 수 없어 손익비 산정 보류"
             missing_downside += 1
-            eliminated.append(dict(symbol=c["symbol"], name=c["name"], league="역발상", reason=reason))
+            waiting_candidates.append(dict(symbol=c["symbol"], market=c["market"], name=c["name"], reason=reason))
             continue
         elif not c.get("trap_shield_ok"):
             reason = "독립 가치평가·안전마진 또는 역발상 선별 관문 미달"
@@ -239,12 +240,18 @@ def _stock_tournament(radar, disc, regime, days, now, ledger):
         status = "complete"
     else:
         status = "partial"
+    if all(t["leader"] for t in tracks.values()):
+        comparison = "두 트랙의 같은 기간 비용 차감 수익률과 최대낙폭을 대조한 결과가 없어 통합 1위는 보류합니다."
+    elif any(t["leader"] for t in tracks.values()):
+        comparison = "한 트랙에서만 1위를 선발했습니다."
+    else:
+        comparison = "두 트랙 모두 선발한 후보가 없습니다."
     return dict(pool_count=len(contrarian_cands) + len(core_cands), status=status, champion=None,
-                reason="두 트랙의 같은 기간 비용 차감 수익률과 최대낙폭을 대조한 결과가 없어 통합 1위는 보류합니다.",
+                reason=comparison,
                 tracks=tracks, source_days={m: days[m] for m in days
                     if any(c["market"] == m for c in contrarian_cands + core_cands)},
                 contrarian_pass_count=len(survivors), matches=matches,
-                eliminated_sample=eliminated[:10], eliminated_count=len(eliminated))
+                eliminated_sample=eliminated, eliminated_count=len(eliminated), waiting_candidates=waiting_candidates)
 
 
 def _strategy_tournament(package, regime):
@@ -372,15 +379,28 @@ def run_tournament(package=None, *, now=None, completed_days=None, persist=True)
     if close.get("target_days") == days:
         disc = close
     regime = _live_regime_phase(disc, days)
-    radar = contrarian.read(package, now=now) or {}
     ledger = reports.read(package) if package is not None else {}
+    radar = contrarian.read(package, now=now, ledger=ledger, at_close=True) or {}
     stocks = _stock_tournament(radar, disc, regime, days, now, ledger)
     updates = []
+    waiting = {(c["market"], c["symbol"]) for c in stocks["waiting_candidates"]}
+    review_counts = dict(reviewed=0, below_margin=0, missing_downside=0, other=0)
+    evidence_updates = []
     for candidate in radar.get("candidates", ()):
+        if (candidate.get("valuation") and candidate["review_status"] != "원문 검증"
+                and _has_session_close(candidate, days, now)):
+            evidence_updates.append({k: candidate[k] for k in ("market", "symbol", "name", "review_status")})
         review = candidate.get("forward_review")
         if review and _has_session_close(candidate, days, now):
-            updates.append(dict(symbol=candidate["symbol"], market=candidate["market"], name=candidate["name"],
+            gate = contrarian.valuation_gate(review)
+            updates.append(dict(symbol=candidate["symbol"], market=candidate["market"], name=candidate["name"], gate=gate,
                                 price=candidate["price"], price_source=candidate["price_source"], **review))
+            key = (candidate["market"], candidate["symbol"])
+            if key in waiting:
+                waiting.remove(key)
+                review_counts["reviewed"] += 1
+                review_counts[gate] += 1
+    review_counts["still_missing"] = len(waiting)
     strategies = _strategy_tournament(package, regime)
     patterns = _pattern_tournament(package)
     result = dict(days=days, stocks=stocks, strategies=strategies, patterns=patterns)
@@ -388,7 +408,8 @@ def run_tournament(package=None, *, now=None, completed_days=None, persist=True)
     confirmed = any(t["leader"] for t in tracks.values())
     digest_src = json.dumps(dict(days=days, tracks=tracks, regime=regime["label"]), sort_keys=True, ensure_ascii=False)
     battle_id = hashlib.sha256(digest_src.encode()).hexdigest()[:12] if confirmed else None
-    board = dict(updated=stamp, battle_id=battle_id, regime=regime, post_close_reviews=updates, **result)
+    board = dict(updated=stamp, battle_id=battle_id, regime=regime, post_close_reviews=updates,
+                 contrarian_review=review_counts, contrarian_evidence_updates=evidence_updates, **result)
     if package is None:
         return board
 
@@ -411,7 +432,16 @@ def run_tournament(package=None, *, now=None, completed_days=None, persist=True)
         return dict(board, last_track_results=last, history=items[:100])
 
     if not persist:
-        return merge(read(package))
+        saved = read(package)
+        items = [row for row in saved.get("history", legacy) if row.get("updated", "") <= stamp]
+        last = {}
+        for row in items:
+            for track, data in (row.get("tracks") or {}).items():
+                if data.get("leader") and track not in last:
+                    last[track] = dict(days=row["days"], leader=data["leader"], battle_id=row["battle_id"])
+        if saved.get("updated", "") <= stamp:
+            last = {**saved.get("last_track_results", {}), **last}
+        return dict(board, last_track_results=last, history=items)
     intel.update_json(package, FILE, {}, merge)
     return read(package)
 

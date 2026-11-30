@@ -578,6 +578,15 @@ def test_cockpit_reprices_active_idea_and_withholds_unverified_or_expired_quote(
     for changes in (dict(at=(now - timedelta(hours=1)).isoformat()), dict(currency="KRW"),
                     dict(seen=(now + timedelta(seconds=1)).isoformat()), dict(feed="NYSE")):
         assert "오늘 수치 판단 보류" in render("80", now, **changes)
+    with page.live_valuation.connection(package, write=True) as db:
+        page.price_history.install(db)
+        page.price_history.persist(db, mark["instrument"], "https://example.org/official-close",
+                                   [("2024-01-02", "87", "87", "87", "87")], now.isoformat())
+    stale = render("80", now, at=(now - timedelta(hours=1)).isoformat())
+    assert "참고 · 직전 완료 종가 87.00 USD" in stale and "https://example.org/official-close" in stale
+    assert "2024-01-02" in stale and "최신 체결가 갱신 대기" in stale
+    assert all(label not in stale for label in ("팔지 말고 집중할 대장주", "현금 버퍼 최우선 재원", "시세 미확인"))
+    assert "참고 · 직전" not in render("80", now)
     assert book.entries(package)[0]["a"]["entry"] == "80"
 
 
