@@ -188,7 +188,12 @@ def _candidate_card(rank, item, is_held, base):
     )
 
 
-def _sns_form(base, csrf, notes):
+def _sns_form(base, csrf, notes, candidates, entering=False):
+    symbols = {(market, symbol): data[0] for market, universe in (("KR", discovery.KR_UNIVERSE), ("US", discovery.US_UNIVERSE))
+               for symbol, data in universe.items()}
+    symbols.update({(r["market"], r["symbol"]): r["name"] for r in candidates})
+    picker = chat_page.selection("instrument", "관측 종목", ((f"{market}:{symbol}", f"{name} · {market}:{symbol}")
+                                 for (market, symbol), name in sorted(symbols.items())), prompt="종목 선택")
     opts = "".join(f"<option>{e(t)}</option>" for t in discovery.SNS_TONES)
     recent = "".join(
         f'<div class="row"><span class="badge-muted">{e(n["market"])}:{e(n["symbol"])}</span> '
@@ -196,14 +201,16 @@ def _sns_form(base, csrf, notes):
         f'<small>{e(n["recorded"][:16].replace("T", " "))} · {chat_page.source_link(n["url"])}</small></div>'
         for n in notes[:8]
     )
+    if not entering:
+        return ('<details id="sns-radar"><summary>SNS 관측 근거</summary>' + recent
+                + f'<a class="chip" href="{e(base)}/discover?entry=sns#sns-radar">새 원문 등록</a></details>')
     return (
-        '<details id="sns-radar"><summary>X(트위터)·SNS 이슈 및 감성 직접 검증·등록 (루머·과열 필터)</summary>'
+        '<details open id="sns-radar"><summary>X(트위터)·SNS 이슈 및 감성 직접 검증·등록 (루머·과열 필터)</summary>'
         "<p>X나 커뮤니티에서 급속도로 퍼지는 종목 이슈·호재·루머가 있다면 원문 링크와 분위기를 기록하세요. "
         "다음 대장주 분석 때 공식 공시·수급과 교차해 가점 또는 과열 경고를 즉시 반영합니다.</p>"
         f'<form class="research-form" method="post" action="{e(base)}/desk/manager/discover-sns">'
         f'<input type="hidden" name="csrf" value="{e(csrf)}">'
-        '<label>시장<select name="market"><option value="KR">한국 (KR)</option><option value="US">미국 (US)</option></select></label>'
-        '<label>종목코드·티커<input name="symbol" required maxlength="12" placeholder="012450 또는 PLTR"></label>'
+        + picker +
         f'<label>SNS 감성 판정<select name="tone">{opts}</select></label>'
         '<label>핵심 주장·분위기 요약<input name="summary" required maxlength="240" placeholder="예: 유럽 대규모 추가 수주설 확산"></label>'
         '<label>X·게시물 원문 URL<input name="url" type="url" required placeholder="https://x.com/..."></label>'
@@ -391,7 +398,7 @@ def render(directory, package, base, csrf, query, css):
     if prior_rows:
         links = "".join(f'<li>{e(r["name"])} · {e(r.get("price_as_of") or "원천 시각 미확인")}</li>' for r in prior_rows)
         out.append(f'<details><summary>이전 수집 결과 {len(prior_rows)}건</summary><ul>{links}</ul></details>')
-    out.append(_sns_form(base, csrf, discovery.sns_notes(package)))
+    out.append(_sns_form(base, csrf, discovery.sns_notes(package), all_cands, query.get("entry") == "sns"))
 
     # Daily tracking history summary
     hist = doc.get("history", {})

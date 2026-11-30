@@ -151,7 +151,7 @@ def selected_panel(package, key):
         return head + "<p>공개 원천 또는 독립 종가 대조를 기다립니다.</p></section>"
 
 
-def playbook_section(base, package=None, csrf="", done=None):
+def playbook_section(base, package=None, csrf="", done=None, enter_note=False):
     cards = []
     for idx, item in enumerate(REGIME_PLAYBOOK, 1):
         cards.append(
@@ -192,7 +192,7 @@ def playbook_section(base, package=None, csrf="", done=None):
         + "</div></section>"
         + charter_section(base)
         + us_postmortem_section()
-        + mistake_note_section(package, base, csrf)
+        + mistake_note_section(package, base, csrf, enter_note)
         + postmortem_section()
     )
 
@@ -253,7 +253,7 @@ def us_postmortem_section():
     )
 
 
-def mistake_note_section(package, base, csrf):
+def mistake_note_section(package, base, csrf, enter_note=False):
     custom = user_mistake_notes(package)
     all_notes = list(custom) + list(MISTAKE_NOTEBOOK)
     rows = "".join(
@@ -264,17 +264,18 @@ def mistake_note_section(package, base, csrf):
         f'<td><span class="badge-pass">시스템 반영</span> <b>{escape(n["system_patch"])}</b></td></tr>'
         for n in all_notes
     )
-    form_html = ""
-    if csrf:
+    form_html = f'<a class="chip" href="{escape(base)}/strategies?entry=note#mistake-notes">새 오답 기록</a>' if csrf else ""
+    if csrf and enter_note:
         form_html = (
-            '<details><summary>새 실전 오답노트 직접 기록·누적하기 (틀린 예측 → 원인 → 재발방지 규칙)</summary>'
+            '<details open><summary>새 실전 오답노트 직접 기록·누적하기 (틀린 예측 → 원인 → 재발방지 규칙)</summary>'
             f'<form class="research-form" method="post" action="{escape(base)}/desk/manager/mistake-note">'
             f'<input type="hidden" name="csrf" value="{escape(csrf)}">'
             '<label>대상 시장<select name="market"><option value="US">미국 주식 (US)</option>'
             '<option value="US·RWA">미국·RWA 토큰 (US·RWA)</option><option value="KRX">한국 주식 (KRX)</option>'
             '<option value="CRYPTO">코인 (CRYPTO)</option><option value="ALL">전 자산 공통 (ALL)</option></select></label>'
-            '<label>오답 유형 분류<input name="category" required maxlength="60" placeholder="예: 개별토큰 선행지표 과신 / 조기 매도"></label>'
-            '<label>① 무엇을 잘못 예측·실행했나 (틀린 가정·행동)<textarea name="mistake" rows="2" required maxlength="260" placeholder="예: 프리마켓 개별토큰 +4%만 보고 본주 강세를 확신함"></textarea></label>'
+            + chat_page.selection("category", "오답 유형 분류",
+                                  ((c, c) for c in sorted({r["category"] for r in all_notes})), prompt="유형 선택")
+            + '<label>① 무엇을 잘못 예측·실행했나 (틀린 가정·행동)<textarea name="mistake" rows="2" required maxlength="260" placeholder="예: 프리마켓 개별토큰 +4%만 보고 본주 강세를 확신함"></textarea></label>'
             '<label>② 왜 틀렸나 (시장 미시구조·금리·수급 근본 원인)<textarea name="why_wrong" rows="2" required maxlength="320" placeholder="예: 휴장 중 선물 헤지 부재로 소액 리테일 매수에 과장됐고 개장 후 금리 반등에 차익실현 출회"></textarea></label>'
             '<label>③ 다음부터 적용할 재발 방지 시스템 규칙<textarea name="system_patch" rows="2" required maxlength="260" placeholder="예: 지수 토큰(SPYx·QQQx)과 개별 토큰 괴리가 1.35배 벌어지면 추격 금지"></textarea></label>'
             '<button>오답노트 영구 기록</button></form></details>'
@@ -377,7 +378,7 @@ def render(package, base, csrf, css, query=None):
         '<div class="strategy-row"><h1>전략 관리</h1>',
         form(base, csrf, "strategy-run", {}, "공개 일봉으로 재계산"),
         "</div>",
-        playbook_section(base, package=package, csrf=csrf, done=q.get("done")),
+        playbook_section(base, package=package, csrf=csrf, done=q.get("done"), enter_note=q.get("entry") == "note"),
     ]
     with registry.database(package) as db:
         refresh = db.execute(

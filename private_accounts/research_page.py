@@ -773,121 +773,217 @@ def manager_panel(package, base):
             + feed_health(package) + "</section>")
 
 
-def field(key, label, kind="text", attrs="", val=""):
-    v_attr = f' value="{e(val)}"' if val != "" else ""
-    return f'<label>{e(label)}<input name="{key}" type="{kind}" required{v_attr} {attrs}></label>'
-
-
-def price(key, label, val=""):
-    return field(key, label, "number", 'min="0" step="any"', val=val)
-
-
 def form(base, csrf, action, key):
     return (f'<form class="research-form" method="post" action="{e(base)}/desk/manager/{action}">'
             f'<input type="hidden" name="csrf" value="{e(csrf)}">'
             f'<input type="hidden" name="idea" value="{e(key)}">')
 
 
-def obs_field(val=""):
-    return field("observed", "두 가격의 공통 기준시각 (KST)", "datetime-local", 'step="1"', val=val)
+def instrument_id(quote):
+    return "|".join(quote[k] for k in ("venue", "symbol", "currency"))
 
 
-def new_form(ledger, base, csrf, query=None, package=None):
+def instrument_label(quote):
+    return f'{quote.get("name") or quote["symbol"]} ({quote["venue"]}:{quote["symbol"]}) · {quote["currency"]}'
+
+
+def catalog(package):
+    quotes = live_valuation.read(package)
+    return {instrument_id(r): r for group in quotes.rows_by_venue.values() for r in group
+            if (r.get("feed") in market_prices.SOURCES or r.get("feed") == "upbit_sample")
+            and (crash_risk._number(r.get("price")) or 0) > 0}
+
+
+def linked_quote(quotes, asset, currency):
+    if not asset or not currency:
+        return None
+    identity = re.search(r"\(([^():|]+):([^():|]+)\)(?: · [A-Z]{3,5})?$", asset)
+    if identity:
+        return quotes.get("|".join((*identity.groups(), currency)))
+    matches = [r for r in quotes.values() if r["currency"] == currency and
+               asset in (instrument_label(r), r["symbol"], r.get("name"),
+                         f'{r.get("name")} ({r["symbol"]})', f'{r.get("name")} ({r["venue"]}:{r["symbol"]})')]
+    return matches[0] if len(matches) == 1 else None
+
+
+def hidden_values(fields):
+    return "".join(f'<input type="hidden" name="{e(k)}" value="{e(str(v))}">' for k, v in fields.items())
+
+
+def new_form(ledger, base, csrf, query=None, package=None, quotes=None, history=()):
+    q = query or {}
+    quotes = catalog(package) if quotes is None else quotes
+    target = (quotes.get(q["instrument"]) if "instrument" in q else
+              linked_quote(quotes, q.get("asset", ""), q.get("currency", "")))
+    picker = chat_page.selection
+    target_key = instrument_id(target) if target else ""
+    venues = sorted({r["venue"] for r in quotes.values()})
+    venue = q.get("venue") or (target["venue"] if target else "")
+    if venue not in venues:
+        venue = ""
+    selector = ('<form action="#create">' + hidden_values({"open": "create"})
+                + picker("venue", "거래소", ((v, v) for v in venues), venue, prompt="거래소 선택")
+                + '<button>종목 목록 보기</button></form>')
+    if not quotes:
+        selector += "<p>선택할 공개 시세가 없습니다.</p>"
+    if venue:
+        options = sorted(((k, instrument_label(r)) for k, r in quotes.items() if r["venue"] == venue),
+                         key=lambda pair: pair[1])
+        selector += ('<form action="#create">' + hidden_values({"open": "create", "venue": venue})
+                     + picker("instrument", "분석 종목", options, target_key, prompt="종목 선택")
+                     + '<button>종목 불러오기</button></form>')
+    if not target or target["venue"] != venue:
+        preview = ""
+        if all(q.get(k) for k in ("entry", "bear", "base", "bull")):
+            try:
+                scenario = dict(q, fees=q.get("fees", "0"), slip=q.get("slip", "0"))
+                preview = (f'<h3>{e(q.get("asset", ""))} · 자동 채움 시나리오 3관문 사전 시뮬레이션</h3>'
+                           + gate_cards(book.metrics(scenario)))
+            except (ValueError, ArithmeticError):
+                pass
+        return selector + preview + "<p>저장된 시세에서 분석 종목을 선택하세요.</p>"
+    ccy = target["currency"]
+    at = datetime.fromisoformat(target["at"])
+    bench_options = sorted(((k, instrument_label(r)) for k, r in quotes.items() if k != target_key
+                            and r["currency"] == ccy and datetime.fromisoformat(r["at"]) == at),
+                           key=lambda pair: pair[1])
+    preferred = "069500" if ccy == "KRW" else "SPY" if ccy == "USD" else ""
+    default = next((k for k, _ in bench_options if quotes[k]["symbol"] == preferred
+                    and quotes[k]["venue"] in ("KRX", *market_prices.AMERICA)), "")
+    ref_key = q.get("reference", default)
+    if ref_key not in dict(bench_options):
+        ref_key = ""
+    from_link = bool(q.get("asset") and target is linked_quote(quotes, q["asset"], ccy))
+    incoming = {k: q[k] for k in ("asset", "entry", "bear", "base", "bull", "catalyst", "invalidate", "due")
+                if q.get(k) and from_link}
+    selector += f'<p>{e(instrument_label(target))} · 관측가 {e(str(target["price"]))} · {e(stamp(target["at"]))}</p>'
+    today = datetime.now(intel.KST).date()
+    px = Decimal(str(target["price"]))
+    target_label = instrument_label(target)
+    presets = [r["a"] for r in history if linked_quote(quotes, r["a"]["asset"], r["a"]["currency"]) is target]
+    if incoming.get("entry") and crash_risk._number(incoming["entry"]) == px and all(
+            crash_risk._number(incoming.get(k)) and crash_risk._number(incoming[k]) > 0 for k in ("bear", "base", "bull")):
+        presets.insert(0, incoming)
+    scenario_fields = []
+    scenario = {}
+    for key, label, multiplier in (("bear", "약세", "0.90"), ("base", "기준", "1.26"), ("bull", "강세", "1.48")):
+        values = {str(p[key]): "기존 가설·후보" for p in presets if p.get(key)}
+        values.setdefault(format(px * Decimal(multiplier), "f"), f"보유 가설 가정 · 진입가 × {multiplier}")
+        discovery_multiplier = {"bear": "0.92", "base": "1.25", "bull": "1.475"}[key]
+        values.setdefault(format(px * Decimal(discovery_multiplier), "f"),
+                          f"발굴 기본 가정 · 진입가 × {discovery_multiplier}")
+        selected = q.get("set_" + key)
+        scenario[key] = selected if selected in values else next(iter(values))
+        scenario_fields.append(picker("set_" + key, f"{label} 시나리오 가격",
+                                     ((v, f"{v} · {desc}") for v, desc in values.items()), scenario[key]))
+    fees, slip = ("28", "12") if ccy == "KRW" else ("10", "10")
+    scenario.update(entry=str(px), fees=fees, slip=slip)
+    state = dict(instrument=target_key, currency=ccy, **incoming)
+    for key, label, default in (("fees", "왕복 수수료·세금 (bp)", fees), ("slip", "왕복 슬리피지 (bp)", slip)):
+        values = dict.fromkeys([default, *(p[key] for p in presets if p.get(key)), "10", ("28" if key == "fees" else "12")])
+        selected = q.get("set_" + key, default)
+        scenario[key] = selected if selected in values else default
+        scenario_fields.append(picker("set_" + key, label, ((v, v) for v in values), scenario[key]))
+    selector += ('<form action="#create">' + hidden_values(dict(state, reference=ref_key, report=q.get("report", "")))
+                 + "".join(scenario_fields) + '<button>시나리오 계산</button></form>'
+                 + '<h3>자동 채움 시나리오 3관문 사전 시뮬레이션</h3>' + gate_cards(book.metrics(scenario)))
+    state.update({"set_" + k: scenario[k] for k in ("bear", "base", "bull", "fees", "slip")})
+    if not bench_options:
+        return selector + "<p>같은 통화·동일 관측시각의 비교 가격을 기다리고 있습니다.</p>"
+    selector += ('<form action="#create">' + hidden_values(state)
+                 + picker("reference", "비교 대상", bench_options, ref_key, prompt="같은 시각의 비교 대상 선택")
+                 + '<button>비교 대상 적용</button></form>')
+    ref = quotes.get(ref_key)
+    if not ref:
+        return selector
     eligible = sorted((r for r in ledger.values() if r["sources"]), key=lambda r: r["as_of"], reverse=True)
     if not eligible:
-        return "<p>원문 근거가 있는 분야 보고서를 게시하면 가설을 등록할 수 있습니다.</p>"
-    q = query or {}
-    ccy = (q.get("currency") or "KRW").strip().upper()[:3]
-    qb = live_valuation.read(package) if package is not None else None
-    if ccy == "USD":
-        def_bench = q.get("benchmark") or "SPDR S&P 500 ETF (SPY)"
-        spy_q = qb.match("kis", "SPY", "USD", ("stock:US:SPY",)) if qb else None
-        def_bpx = q.get("benchmark_entry") or (str(spy_q["price"]) if spy_q else "")
-        def_bsrc = q.get("benchmark_source") or "https://stockanalysis.com/etf/spy/"
-        def_fees, def_slip = q.get("fees") or "10", q.get("slip") or "10"
-    else:
-        def_bench = q.get("benchmark") or "KODEX 200 (069500)"
-        k200_q = qb.match("kis", "069500", "KRW", ("stock:KR:069500",)) if qb else None
-        def_bpx = q.get("benchmark_entry") or (str(k200_q["price"]) if k200_q else "")
-        def_bsrc = q.get("benchmark_source") or "https://m.stock.naver.com/domestic/stock/069500/total"
-        def_fees, def_slip = q.get("fees") or "28", q.get("slip") or "12"
-    now_kst = datetime.now(intel.KST)
-    def_obs = q.get("observed") or now_kst.strftime("%Y-%m-%dT%H:%M:%S")
-    def_due = q.get("due") or (now_kst.date() + timedelta(days=180)).isoformat()
-
-    preferred_desk = "equities" if ccy in ("KRW", "USD") else ""
-    selected_rid = next((r["id"] for r in eligible if r.get("desk") == preferred_desk), eligible[0]["id"])
-    choices = "".join(
-        f'<option value="{e(r["id"])}"{" selected" if r["id"] == selected_rid else ""}>'
-        f'{e(stamp(r["as_of"]))} · [{e(r["desk"])}] {e(r["title"])}</option>'
-        for r in eligible
-    )
-
-    preview_html = ""
-    if all(q.get(k) for k in ("entry", "bear", "base", "bull")):
-        try:
-            cand_a = dict(
-                entry=str(Decimal(q["entry"])),
-                bear=str(Decimal(q["bear"])),
-                base=str(Decimal(q["base"])),
-                bull=str(Decimal(q["bull"])),
-                fees=str(Decimal(def_fees)),
-                slip=str(Decimal(def_slip)),
-            )
-            cand_m = book.metrics(cand_a)
-            preview_html = (
-                '<div class="rebalance-bar"><b>자동 채움 시나리오 3관문 사전 시뮬레이션</b> · '
-                '아래 목표가·약세가를 수정한 뒤 저장하면 내 가설 연구장에 확정 등록됩니다.'
-                + gate_cards(cand_m)
-                + price_gauge(cand_a, cand_m)
-                + "</div>"
-            )
-        except Exception:
-            preview_html = ""
-
-    cat_val = e(q.get("catalyst", ""))
-    inv_val = e(q.get("invalidate", ""))
-    return (
-        preview_html
-        + form(base, csrf, "idea", secrets.token_hex(16))
-        + '<label>근거 보고서<select name="report">' + choices + "</select></label>"
-        + field("asset", "평가 대상 (종목명·코드)", val=q.get("asset", ""))
-        + field("currency", "평가통화 (KRW / USD)", attrs='placeholder="KRW" maxlength="3"', val=ccy)
-        + field("benchmark", "같은 통화 비교지수·대안 (자동 채움)", val=def_bench)
-        + obs_field(val=def_obs)
-        + price("entry", "대상 진입 기준가격", val=q.get("entry", ""))
-        + price("benchmark_entry", "비교지수 현재값", val=def_bpx)
-        + field("price_source", "대상 가격 원문 URL", "url", val=q.get("price_source", ""))
-        + field("benchmark_source", "비교지수 원문 URL", "url", val=def_bsrc)
-        + price("bear", "약세 시나리오 가격 · 확률 20%", val=q.get("bear", ""))
-        + price("base", "기준 내재가치 목표가 · 확률 50%", val=q.get("base", ""))
-        + price("bull", "강세 시나리오 목표가 · 확률 30%", val=q.get("bull", ""))
-        + price("fees", "왕복 수수료·세금 (bp · 100bp=1%, 국내 기본 28)", val=def_fees)
-        + price("slip", "왕복 슬리피지 (bp · 100bp=1%, 기본 12)", val=def_slip)
-        + f'<label>예상 촉매와 핵심 투자 근거<textarea name="catalyst" rows="2" required placeholder="실적·수주·해자 근거">{cat_val}</textarea></label>'
-        + f'<label>가설을 철회할 관측 조건 (손절 기준)<textarea name="invalidate" rows="2" required placeholder="수주 취소, 점유율 훼손 등">{inv_val}</textarea></label>'
-        + '<details><summary>현금흐름 경로와 중간 점검 등록</summary>'
-        + "".join(f'<label>{e(label)}<input name="{key}" type="{("date" if key=="checkpoint" else "text")}" maxlength="300"></label>'
-                  for key,label in evidence.CHAIN.items() if key != "factor")
-        + '<label>공통 위험 요인<select name="factor"><option value=""></option>'
-        + "".join(f'<option>{e(f)}</option>' for f in (*evidence.FACTORS,"기타")) + '</select></label></details>'
-        + field("due", "평가 만기 예정일 (기본 +6개월)", "date", val=def_due)
-        + '<button>가설과 최초 가정 저장</button></form>'
-    )
+        return selector + "<p>원문 근거가 있는 분야 보고서를 게시하면 가설을 등록할 수 있습니다.</p>"
+    chosen_report = next((r for r in eligible if r["id"] == q.get("report")), eligible[0])
+    selector += ('<form action="#create">' + hidden_values(dict(state, reference=ref_key))
+                 + picker("report", "근거 보고서", ((r["id"], r["title"]) for r in eligible), chosen_report["id"])
+                 + '<button>보고서 적용</button></form>')
+    fixed = dict(asset=target_label, currency=ccy, entry=str(px), observed=target["at"],
+                 benchmark=instrument_label(ref), benchmark_entry=ref["price"],
+                 price_source=market_prices.origin(target["feed"], target.get("page", 1)),
+                 benchmark_source=market_prices.origin(ref["feed"], ref.get("page", 1)))
+    if (ref["venue"], ref["symbol"], ccy) == ("KRX", "069500", "KRW"):
+        fixed["benchmark"] = "KODEX 200 (069500)"
+    selector += f'<p>대상 가격 원문 {chat_page.source_link(fixed["price_source"])}</p>'
+    output = [selector, form(base, csrf, "idea", secrets.token_hex(16)), hidden_values(fixed),
+              f'<p>비교 대상 {e(fixed["benchmark"])} · {e(str(ref["price"]))} · {chat_page.source_link(fixed["benchmark_source"])}</p>',
+              hidden_values({"report": chosen_report["id"]}),
+              hidden_values({k: v for k, v in scenario.items() if k != "entry"})]
+    for key, label, fallback in (("catalyst", "예상 촉매와 근거", "conclusion"), ("invalidate", "철회 조건", "revisit")):
+        values = list(dict.fromkeys([p[key] for p in presets if p.get(key)] +
+                                    [chosen_report[fallback][:300]]))
+        output.append(picker(key, label, ((v, v) for v in values), prompt="해당 종목에 적용할 근거 선택"))
+    dates = [(today + timedelta(days=n)).isoformat() for n in (7, 14, 30, 90, 180, 365)]
+    if incoming.get("due") and incoming["due"] > today.isoformat():
+        dates.append(incoming["due"])
+    output.append(picker("due", "평가 예정일", ((v, v) for v in dict.fromkeys(dates)), incoming.get("due") or dates[4]))
+    chains = [(r["id"], r["a"]["chain"]) for r in history if r["a"].get("chain")
+              and linked_quote(quotes, r["a"]["asset"], r["a"]["currency"]) is target]
+    output.append('<details><summary>현금흐름 경로와 중간 점검</summary>')
+    output.append(picker("chain_template", "경로 등록 방식", [("none", "미등록"), ("new", "근거 문구 선택")] +
+                         [(key, f'{c["payer"]} · {c["margin_path"]} · {c["factor"]}') for key, c in chains]))
+    snippets = [src["label"] for src in chosen_report["sources"]]
+    for key in ("conclusion", "downside", "revisit"):
+        snippets.extend(t.strip() for t in chosen_report[key].splitlines() if 0 < len(t.strip()) <= 300)
+    for key, label in evidence.CHAIN.items():
+        if key == "checkpoint":
+            continue
+        values = ((*evidence.FACTORS, "기타") if key == "factor" else
+                  dict.fromkeys([*(c[key] for _, c in chains), *snippets]))
+        choices = "".join(f'<option value="{e(v)}">{e(v)}</option>' for v in values)
+        output.append(f'<label>{e(label)}<select name="chain_{key}"><option value="">선택</option>{choices}</select></label>')
+    output.append(picker("chain_day", "경로 중간 점검일", ((v, v) for v in dates)) + "</details>")
+    output.append('<button>가설과 최초 가정 저장</button></form>')
+    return "".join(output)
 
 
-def outcome_form(row, base, csrf):
-    if not row["start"]:
-        return ('<details><summary>등록 이후 가격으로 모의 추적 시작</summary>' + form(base, csrf, "start", row["id"])
-                + obs_field() + price("exit", "대상 추적 시작가격") + price("benchmark_exit", "비교지수 시작값")
-                + field("source", "가격 원문", "url") + field("benchmark_source", "비교지수 원문", "url")
-                + '<button>시작 관측 확정</button></form></details>')
-    opts = "".join(f"<option>{e(v)}</option>" for v in book.VERDICTS)
-    return ('<details><summary>관측 결과로 평가 종료</summary>' + form(base, csrf, "assess", row["id"])
-            + obs_field() + price("exit", "대상 평가가격") + price("benchmark_exit", "비교지수 평가값")
-            + field("source", "평가가격 원문", "url") + field("benchmark_source", "비교지수 평가값 원문", "url")
-            + f'<label>판정<select name="verdict">{opts}</select></label>' + field("reason", "관측 근거·조기 종료 사유")
-            + '<button>결과 확정</button></form></details>')
+def outcome_form(row, base, csrf, quotes, report):
+    a = row["a"]
+    opening = not row["start"]
+    label = "모의 추적 시작" if opening else "관측 결과로 평가 종료"
+    target = linked_quote(quotes, a["asset"], a["currency"])
+    ref = linked_quote(quotes, a["benchmark"], a["currency"])
+    if ref is None and a["benchmark"] in ("KODEX 200 (069500)", "SPDR S&P 500 ETF (SPY)"):
+        ref = linked_quote(quotes, "069500" if a["currency"] == "KRW" else "SPY", a["currency"])
+    previous = row["created"] if opening else row["start"]["observed"]
+    if (not target or not ref or datetime.fromisoformat(target["at"]) != datetime.fromisoformat(ref["at"])
+            or datetime.fromisoformat(target["at"]) <= datetime.fromisoformat(previous)):
+        return f'<p>{label} · 등록 이후 두 종목의 동일 시각 관측 대기</p>'
+    values = dict(exit=target["price"], benchmark_exit=ref["price"], observed=target["at"],
+                  source=market_prices.origin(target["feed"], target.get("page", 1)),
+                  benchmark_source=market_prices.origin(ref["feed"], ref.get("page", 1)))
+    controls = ""
+    if not opening:
+        reasons = [a["catalyst"], a["invalidate"]]
+        if report:
+            reasons += [report[k][:800] for k in ("conclusion", "revisit")]
+        controls = (chat_page.selection("verdict", "판정", ((v, v) for v in book.VERDICTS), prompt="선택")
+                    + chat_page.selection("reason", "판단 근거", ((v, v) for v in dict.fromkeys(reasons)), prompt="선택"))
+    return (f'<details><summary>{label}</summary>' + form(base, csrf, "start" if opening else "assess", row["id"])
+            + hidden_values(values) + f'<p>{e(stamp(target["at"]))} · 대상 {e(str(target["price"]))} · '
+            f'비교 {e(str(ref["price"]))}</p>' + controls + f'<button>{label}</button></form></details>')
+
+
+def checkpoint_form(row, base, csrf, observations):
+    today = datetime.now(intel.KST).date()
+    due = date.fromisoformat(row["due"])
+    if due < today or not observations:
+        return "<p>중간 점검 · 평가기한 내 선택 가능한 공개 근거 대기</p>"
+    dates = sorted({min(today + timedelta(days=n), due).isoformat() for n in (0, 7, 14, 30, 90, 180)})
+    a = row["a"]
+    return ('<details><summary>중간 점검 기록</summary>' + form(base, csrf, "checkpoint", row["id"])
+            + hidden_values({"submission": secrets.token_hex(16)})
+            + chat_page.selection("observation", "관측 원문", ((k, f'{r["subject"]} · {r["value"]} {r["unit"]} · {r["first_public"]}')
+                                  for k, r in observations.items()), prompt="관측 선택")
+            + chat_page.selection("decision", "판정", ((v, v) for v in ("유지", "재검토", "철회")), prompt="판정 선택")
+            + chat_page.selection("reason", "대조한 가정", ((a[k], a[k]) for k in ("catalyst", "invalidate")), prompt="가정 선택")
+            + chat_page.selection("next_check", "다음 점검일", ((v, v) for v in dates))
+            + '<button>점검 기록 저장</button></form></details>')
 
 
 def price_gauge(a, m):
@@ -941,7 +1037,7 @@ def gate_cards(m):
     return f'<div class="gate-grid">{cards}</div>'
 
 
-def show(row, ledger, base, csrf):
+def show(row, ledger, base, csrf, quotes, observations):
     a, result = row["a"], row["result"]
     m = book.metrics(a)
     report = ledger.get(row["report"])
@@ -961,12 +1057,7 @@ def show(row, ledger, base, csrf):
         out.append("<strong>참조 보고서 확인 필요</strong>")
     out.append(f'<p><a href="{e(base)}/hold-replay?idea={e(row["id"])}">이 가설의 홀드 판단 복기</a></p>')
     if not result:
-        out.append('<details><summary>중간 점검 기록</summary>'+form(base,csrf,"checkpoint",row["id"])
-                   + f'<input type="hidden" name="submission" value="{secrets.token_hex(16)}">'
-                   + field("actual","실적 또는 경보 관측값") + field("as_of","원문 공개시각 (시간대 포함 ISO)")
-                   + field("source","근거 원문","url") + '<label>판정<select name="decision"><option>유지</option><option>재검토</option><option>철회</option></select></label>'
-                   + field("reason","판단 이유") + field("next_check","다음 점검일","date")
-                   + '<button>점검 기록 저장</button></form></details>')
+        out.append(checkpoint_form(row, base, csrf, observations))
     payoff = f'{m["payoff"]:.2f}배' if m["payoff"] is not None else "산정 보류"
     gate = "세 수치 기준 충족" if m["qualifies"] else "미충족 또는 산정 보류"
     out.append(gate_cards(m) + price_gauge(a, m))
@@ -992,7 +1083,7 @@ def show(row, ledger, base, csrf):
                    f'<p>{e(result["reason"])} · 대상 {e(result["exit"])} {chat_page.source_link(result["source"])} · '
                    f'지수 {e(result["benchmark_exit"])} {chat_page.source_link(result["benchmark_source"])}</p>')
     else:
-        out.append(outcome_form(row, base, csrf))
+        out.append(outcome_form(row, base, csrf, quotes, report))
     return "".join(out) + "</article>"
 
 
@@ -1039,17 +1130,19 @@ def archive_controls(package, base, csrf):
         recovery = (start("recover") + '<label>독립 복구할 스냅샷<select name="snapshot_id">'
                     + "".join(f'<option>{s}</option>' for s in saved)
                     + "</select></label><button>복구본 생성 및 검증</button></form>")
-    today = datetime.now(intel.KST).date()
+    days = sorted(intel.private_json(package, chat_page.daily_review.FILE, {}), reverse=True)
     return ('<details id="archives"><summary>연구 백업과 공개 수급 노트</summary>'
             '<p>연구 스냅샷에는 가설·모의 결과·게시 보고서가 들어갑니다. '
             '복구 시 별도 폴더에 사본을 만들고 보고서 연결을 검사합니다.</p>'
             + start("snapshot") + '<button>연구 스냅샷 저장</button></form>' + recovery
-            + start("market-note") + f'<label>공개 수급 노트 날짜<input type="date" name="day" value="{today}" required></label>'
+            + start("market-note") + chat_page.selection("day", "공개 수급 노트 날짜", ((d, d) for d in days), prompt="저장된 검토일 선택") +
             '<button>로컬 Markdown 저장</button></form><small>공개 노트 폴더 · private_accounts/.local/market-notes</small></details>')
 
 
 def render(package, base, csrf, css, done=None, query=None):
     q = query or {}
+    quotes = catalog(package)
+    observations = evidence.read(package).get("observations", {})
     ledger = reports.read(package)
     rows = book.entries(package)
     today = datetime.now(intel.KST).date().isoformat()
@@ -1079,7 +1172,7 @@ def render(package, base, csrf, css, done=None, query=None):
         f'<div class="kpi-box info"><small>검증 완료 (지수 초과)</small><strong>{len(closed)}건 ({wins}건)</strong></div>'
         '</div>'
     )
-    open_attr = " open" if (q.get("open") == "create" or q.get("asset")) else ""
+    open_attr = " open" if (q.get("open") == "create" or q.get("asset") or q.get("instrument")) else ""
     out = [f'<!doctype html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" '
            f'content="width=device-width,initial-scale=1"><title>가설 연구장</title><style>{css}</style></head><body>'
            '<header><div><strong>Whale Tracking</strong><small>로컬 투자 관리 · 가설 연구장</small></div></header>',
@@ -1091,10 +1184,10 @@ def render(package, base, csrf, css, done=None, query=None):
            f'<details id="create"{open_attr}><summary>새 투자 가설 등록 (비교지수·수수료 자동 채움 지원)</summary>'
            '<p>기대수익률 12%는 입력한 평가기간 기준입니다. 약세 손실과 기준 이익이 있는 경우 '
            '확률가중 손익비 3배를 검사하며 안전마진 기준은 20%입니다. 등록한 가정은 결과와 함께 보존합니다.</p>',
-           new_form(ledger, base, csrf, query=q, package=package), "</details>", comparison(rows)]
+           new_form(ledger, base, csrf, query=q, package=package, history=rows, quotes=quotes), "</details>", comparison(rows)]
     for name, group in groups:
         out.append(f"<section><h2>{name} · {len(group)}건</h2>")
-        out.extend(show(r, ledger, base, csrf) for r in group)
+        out.extend(show(r, ledger, base, csrf, quotes, observations) for r in group)
         out.append("</section>")
     messages = {"snapshot": "연구 스냅샷을 저장하고 연결을 검증했습니다.",
                 "recover": "운영 원장과 별도로 복구 사본을 검증했습니다.",

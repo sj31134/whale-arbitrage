@@ -239,7 +239,7 @@ def report(base, pid, n, bars, r, key, digest):
     return "".join(out)
 
 
-def market_screen_panel(package, key, symbol, choices=None):
+def market_screen_panel(package, key, symbol, choices=None, position=None, screen_venue=""):
     index = intelligence.private_json(package, "equity_screen_index.json", {}) if package else {}
     stamp = index.get("run", "")
     if not re.fullmatch(r"[0-9]{8}T[0-9]{6}", stamp):
@@ -285,11 +285,20 @@ def market_screen_panel(package, key, symbol, choices=None):
     if supplemental:
         out.append(f'<p>국내 결측일 교차검증 · {escape(index["gap_day"])} 일봉을 확인한 '
                    f'{supplemental["total"]:,}개로 별도 재실험 · 기준 통과 {supplemental["passed"]:,}개</p>')
-    out.append('<form action="#market-sma"><label>공개 종목코드 <input name="screen_symbol" maxlength="32" '
-               'placeholder="코드 또는 티커"></label> <button>검증 결과 조회</button></form>')
     symbol = symbol.strip().upper()
     select = "SELECT venue,symbol,detail FROM result WHERE "
     with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as db:
+        venues = [v for v, in db.execute("SELECT DISTINCT venue FROM result ORDER BY venue")]
+        position_field = f'<input type="hidden" name="position" value="{escape(position)}">' if position in (choices or {}) else ""
+        market_picker = chat_page.selection("screen_venue", "검증 시장", ((v, v) for v in venues),
+                                            screen_venue, prompt="거래소 선택")
+        out.append('<form action="#market-sma">' + position_field + market_picker + '<button>종목 목록 보기</button></form>')
+        if screen_venue in venues:
+            codes = db.execute("SELECT DISTINCT symbol FROM result WHERE venue=? ORDER BY symbol", (screen_venue,))
+            picker = chat_page.selection("screen_symbol", "공개 종목", ((v, v) for v, in codes),
+                                         symbol, prompt="검증 결과가 있는 종목 선택")
+            venue_field = f'<input type="hidden" name="screen_venue" value="{escape(screen_venue)}">'
+            out.append('<form action="#market-sma">' + position_field + venue_field + picker + '<button>검증 결과 조회</button></form>')
         if choices:
             out.append('<details id="portfolio-sma"><summary>내 보유 종목과 대조</summary><table><tr>'
                        '<th>종목</th><th>이번 검증</th><th>학습에서 고른 선</th></tr>')
@@ -308,7 +317,9 @@ def market_screen_panel(package, key, symbol, choices=None):
                     out.append(f'<tr><td><a href="?position={escape(pid)}#market-sma">{escape(mark["symbol"])}</a>'
                                f'</td><td>{label}</td><td>{period}</td></tr>')
             out.append('</table></details>')
-        if symbol:
+        if symbol and screen_venue:
+            hits = db.execute(select + "venue=? AND symbol=?", (screen_venue, symbol)).fetchall()
+        elif symbol:
             hits = db.execute(select + "symbol=? ORDER BY venue", (symbol,)).fetchall()
         elif key:
             hits = db.execute(select + "(venue,symbol,currency)=(?,?,?)", key).fetchall()
@@ -419,7 +430,7 @@ def render(directory, package, base, query, css):
                 if key and key[0] in VENUES:
                     sessions = price_history.known_sessions(db, key[0])
                     rows, source, sources = history_for_research(db, key, sessions)
-    out.append(market_screen_panel(package, key, query.get("screen_symbol", ""), choices))
+    out.append(market_screen_panel(package, key, query.get("screen_symbol", ""), choices, pid, query.get("screen_venue", "")))
     if key:
         from .strategy_page import selected_panel
         out.append(selected_panel(package,key))

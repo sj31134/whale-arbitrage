@@ -210,7 +210,7 @@ def server(directory, port=8765, package=None, *, identity_key=None):
                 elif room:
                     data = chat_page.render(directory, package, route, csrf, room, monitor.CSS,
                                             query.get("all") == "1", query.get("feedback") == "1",
-                                            query.get("legacy") == "1", query.get("screen","all"),query.get("position"),query.get("frame","day"))
+                                            query.get("legacy") == "1", query.get("screen","all"),query.get("position"),query.get("frame","day"),filters=query)
                 elif strategies:
                     data = strategy_page.render(package,route,csrf,monitor.CSS,query=query)
                 elif discover:
@@ -258,7 +258,12 @@ def server(directory, port=8765, package=None, *, identity_key=None):
                 if not 0 < length <= (20000 if room else 12000) or self.headers.get("Transfer-Encoding"):
                     raise ValueError
                 args = parse_qs(self.rfile.read(length).decode(), keep_blank_values=True,
-                                max_num_fields=32 if action == "idea" else 24 if action == "contrarian-plan" else 16)
+                                max_num_fields=32 if action == "idea" else 24 if action == "contrarian-plan" else 24 if not room else 16)
+                if not room and args.get("action") == ["tags"] and "tag_picker" in args:
+                    tags = args.pop("selected_tag", [])
+                    if "tags" in args or len(tags) > 12 or any("," in tag for tag in tags):
+                        raise ValueError
+                    args["tags"] = [",".join(tags)]
                 if any(len(v) != 1 for v in args.values()):
                     raise ValueError
                 fields = {k:v[0] for k,v in args.items()}
@@ -289,6 +294,8 @@ def server(directory, port=8765, package=None, *, identity_key=None):
                             discovery.refresh(package)
                             tournament.run_tournament(package)
                         elif action == "discover-sns":
+                            if "instrument" in fields:
+                                fields["market"], _, fields["symbol"] = fields["instrument"].partition(":")
                             discovery.record_sns_note(package, fields)
                             discovery.refresh(package)
                             tournament.run_tournament(package)
@@ -326,6 +333,13 @@ def server(directory, port=8765, package=None, *, identity_key=None):
                         elif action == "reconcile":
                             account_performance.save(package, fields)
                         elif action == "checkpoint":
+                            if fields.get("observation"):
+                                from . import evidence_pipeline
+                                observation = evidence_pipeline.read(package).get("observations", {}).get(fields["observation"])
+                                if not observation:
+                                    raise ValueError("저장된 공개 관측을 선택하세요.")
+                                fields.update(actual=observation["value"], source=observation["url"],
+                                              as_of=observation["first_public"])
                             research_book.save_checkpoint(package,fields)
                         elif action in ("idea", "start", "assess"):
                             observed = datetime.fromisoformat(fields.get("observed", ""))
@@ -333,6 +347,17 @@ def server(directory, port=8765, package=None, *, identity_key=None):
                                 observed = observed.replace(tzinfo=intelligence.KST)
                             fields["observed"] = observed.isoformat()
                             if action == "idea":
+                                template = fields.get("chain_template")
+                                if template == "new":
+                                    from . import evidence_pipeline
+                                    fields.update({k: fields.get("chain_" + k, "") for k in evidence_pipeline.CHAIN})
+                                    fields["checkpoint"] = fields.get("chain_day", "")
+                                elif template and template != "none":
+                                    source = next((r["a"].get("chain") for r in research_book.entries(package)
+                                                   if r["id"] == template), None)
+                                    if not source:
+                                        raise ValueError("저장된 현금흐름 경로를 선택하세요.")
+                                    fields.update(source, checkpoint=fields.get("chain_day", ""))
                                 research_book.record(package, fields)
                             else:
                                 research_book.mark(package, fields, opening=action == "start")

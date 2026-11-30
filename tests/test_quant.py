@@ -122,6 +122,10 @@ def test_market_screen_cutoff_and_authenticated_lookup(tmp_path):
     equity_screen.run(package, path, {"KR":day,"US":day}, cutoff, None, 1)
     assert intelligence.private_json(package, "equity_screen_index.json", {})["markets"]["KR"]["total"] == 1
     assert "PUBLIC · NYSE" in quant_page.market_screen_panel(package, None, "PUBLIC")
+    picker = quant_page.market_screen_panel(package, None, "PUBLIC", screen_venue="NYSE")
+    assert '<option value="PUBLIC" selected>PUBLIC</option>' in picker
+    assert '<option value="123456"' not in picker and '<input name="screen_symbol"' not in picker
+    assert "PUBLIC · NYSE" not in quant_page.market_screen_panel(package, None, "PUBLIC", screen_venue="KRX")
     export = equity_screen.public_csv(package).decode("utf-8-sig")
     assert len(export.splitlines()) == 3 and "NYSE:PUBLIC" in export and "KRX:123456" in export
     assert "표본에서 확인되지" in quant_page.market_screen_panel(package, None, "UNKNOWN")

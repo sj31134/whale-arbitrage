@@ -13,6 +13,17 @@ def e(value):
     return escape(str(value), quote=True)
 
 
+def selection(name, label, options, selected="", *, prompt=None):
+    """Render a native picker with escaped data-backed values and labels."""
+    choices = []
+    if prompt is not None:
+        choices.append(f'<option value="">{e(prompt)}</option>')
+    for value, title in options:
+        chosen = " selected" if str(value) == str(selected) else ""
+        choices.append(f'<option value="{e(value)}"{chosen}>{e(title)}</option>')
+    return f'<label>{e(label)}<select name="{e(name)}" required>{"".join(choices)}</select></label>'
+
+
 def navigation(base, active):
     core_items = [
         ("manager", "★ 홈 상황판", f"{base}/desk/manager"),
@@ -173,7 +184,7 @@ def variable_status(room, rows, categories):
     if not by_asset:
         labels = " · ".join(label for label, _ in desk_variables.FIELDS[room].values())
         return (f'<p class="empty-chat">확보한 분야 변수가 없습니다.</p><p>{e(labels)}</p>'
-                '<a href="#variable-form">첫 변수 등록</a>')
+                f'<a href="?entry=variable#variable-form">첫 변수 등록</a>')
     pairs = desk_variables.depth_funding_dates(rows, "asset") if room == "crypto" else {}
     out = []
     for asset, recorded in sorted(by_asset.items()):
@@ -348,7 +359,7 @@ def manager_sections(directory, package, base, screen, *, ordered=None, research
     return panel + daily_market_panel.render(package, base, screen)
 
 
-def render(directory, package, base, csrf, room, css, show_all=False, feedback_open=False, show_legacy=False, screen="all", position=None, frame="day"):
+def render(directory, package, base, csrf, room, css, show_all=False, feedback_open=False, show_legacy=False, screen="all", position=None, frame="day", filters=None):
     ledger = reports.read(package)
     ordered = sorted(ledger.values(), key=lambda r: (r["as_of"], r["published"]), reverse=True)
     manager = room == research.MANAGER
@@ -420,7 +431,22 @@ def render(directory, package, base, csrf, room, css, show_all=False, feedback_o
             f'<b>가설 재검토 조건</b><p>{e(spec["review"])}</p></details>'
             '<h3>대상별 변수 점검</h3>'
         )
-        out.append('<div id="desk-variables" data-watch>' + variable_status(room, variables, board["categories"]))
+        filters = filters or {}
+        selectors = (("subject", "대상", "asset"), ("variable_key", "관측 변수", "key"),
+                     ("variable_category", "정보 범주", "cid"))
+        controls = []
+        displayed = variables
+        for name, label, attr in selectors:
+            values = sorted({row[attr] for row in variables if row.get(attr)})
+            labels = ({k: v[0] for k, v in desk_variables.FIELDS[room].items()} if attr == "key"
+                      else {k: v["title"] for k, v in ctx["inputs"].items()} if attr == "cid" else {})
+            options = [("all", "전체"), *((v, labels.get(v, v)) for v in values)]
+            selected = filters.get(name, "all")
+            controls.append(selection(name, label, options, selected))
+            if selected != "all":
+                displayed = [row for row in displayed if row.get(attr) == selected]
+        out.append('<form action="#desk-variables">' + "".join(controls) + '<button>변수 조회</button></form>')
+        out.append('<div id="desk-variables" data-watch>' + variable_status(room, displayed, board["categories"]))
         if room == "crypto":
             from agents import public_variables
             states = intel.private_json(package, public_variables.CACHE, {})
@@ -463,35 +489,41 @@ def render(directory, package, base, csrf, room, css, show_all=False, feedback_o
                     f'<div class="row">{e(s["name"])}<small>{e(s["status"])} · {e(stamp)}</small></div>'
                 )
             out.append("</details>")
-        out.append("<details><summary>분야 변수 기록·추가</summary>")
-        for row in variables:
+        out.append('<details open><summary>분야 변수 기록·추가</summary>' if filters.get("entry") == "variable" else
+                   '<details><summary>분야 변수 기록·추가</summary>')
+        for row in displayed:
             if row.get("key"):
                 continue
             out.append(
                 f'<div class="row">{e(row["asset"])} {e(row["title"])} · {e(row["value"])}'
                 f'<small>{e(row["as_of"])} · {e(row["analysis"])}</small></div>'
             )
-        out.append(
-            f'<form id="variable-form" method="post" action="{e(url)}/variable">'
-            f'<input type="hidden" name="csrf" value="{e(csrf)}">'
-            '<label>분야 변수<select name="variable">'
-            + "".join(
-                f'<option value="{key}">{e(label)}</option>'
-                for key, (label, _) in desk_variables.FIELDS[room].items()
-            )
-            + "</select></label>"
-        )
-        for key, label, kind, limit in (
-            ("subject", "대상 자산·시장", "text", 90),
-            ("as_of", "관측 기준일", "date", 10),
-            ("value", "관측값", "text", 100),
-            ("unit", "단위", "text", 40),
-            ("basis", "측정 기간·비교 기준", "text", 180),
-            ("origin", "공개 원문 주소", "url", 600),
-        ):
+        if filters.get("entry") != "variable":
+            out.append(f'<a href="{e(url)}?entry=variable#variable-form">새 관측 원문 등록</a></details>')
+        else:
             out.append(
-                f'<label>{label}<input type="{kind}" name="{key}" maxlength="{limit}" required></label>'
+                f'<form id="variable-form" method="post" action="{e(url)}/variable">'
+                f'<input type="hidden" name="csrf" value="{e(csrf)}">'
+                '<label>분야 변수<select name="variable">'
+                + "".join(
+                    f'<option value="{key}">{e(label)}</option>'
+                    for key, (label, _) in desk_variables.FIELDS[room].items()
+                )
+                + "</select></label>"
             )
-        out.append('<button type="submit">변수 저장</button></form></details>')
+            subjects = sorted({r["asset"] for r in variables if r.get("asset")} |
+                              {h["symbol"] for h in ctx["holdings"]} | {v["title"] for v in ctx["inputs"].values()})
+            out.append(selection("subject", "관측 대상 자산·시장", ((v, v) for v in subjects), prompt="대상 선택"))
+            for key, label, kind, limit in (
+                ("as_of", "관측 기준일", "date", 10),
+                ("value", "관측값", "text", 100),
+                ("unit", "단위", "text", 40),
+                ("basis", "측정 기간·비교 기준", "text", 180),
+                ("origin", "공개 원문 주소", "url", 600),
+            ):
+                out.append(
+                    f'<label>{label}<input type="{kind}" name="{key}" maxlength="{limit}" required></label>'
+                )
+            out.append('<button type="submit">변수 저장</button></form></details>')
     out.append("</aside></div></main></body></html>")
     return "".join(out).encode()

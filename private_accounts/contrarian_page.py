@@ -189,14 +189,7 @@ def _candidate_card(rank, item, is_held, base):
         status = "가치·위험 관문 미달"
     else:
         status = "가치평가 대기"
-    pid = (item.get("valuation") or {}).get("report", "")
-    params = dict(pb_market=item["market"], pb_symbol=item["symbol"], pb_name=item["name"],
-                  pb_arch=item["archetype"], pb_solvency=item.get("solvency_tier", ""),
-                  pb_gov=item["gov_tier"], pb_fscore=str(item["piotroski_3"]), pb_entry=str(item["price"]),
-                  pb_report=pid, pb_horizon=f'{item["catalyst_months"]}개월', pb_catalyst=item["catalyst_12m"],
-                  pb_tstop=item["time_stop"], pb_crowd=item["crowd_fear"], pb_insight=item["moat_essence"],
-                  pb_kill=item["kill_switch"], pb_url=item["source_url"])
-    builder = e(base + "/contrarian?" + urlencode(params) + "#playbook-builder")
+    builder = e(base + "/contrarian?" + urlencode({"candidate": candidate_id(item)}) + "#playbook-builder")
     research = ""
     if (item.get("trap_shield_ok") and item["floor_price"] < item["price"] < item["target_price"] < item["bull_price"]):
         href = _research_prefill(base, name=item["name"], symbol=item["symbol"], ccy=item["currency"],
@@ -221,31 +214,48 @@ def _candidate_card(rank, item, is_held, base):
     )
 
 
-def _builder_section(base, csrf, query, saved):
-    q = query or {}
+def candidate_id(item):
+    return item["market"] + ":" + item["symbol"]
 
-    def inp(label, name, key, default="", attrs="required"):
-        return f'<label>{label}<input name="{name}" {attrs} value="{e(q.get(key, default))}"></label>'
 
-    def select(label, name, key, options, default):
-        selected = q.get(key, default)
-        choices = "".join(f'<option value="{e(k)}"{" selected" if k == selected else ""}>{e(v)}</option>' for k, v in options)
-        return f'<label>{label}<select name="{name}">{choices}</select></label>'
+def candidate_fields(item):
+    pid = (item.get("valuation") or {}).get("report", "")
+    return dict(pb_market=item["market"], pb_symbol=item["symbol"], pb_name=item["name"],
+                  pb_arch=item["archetype"], pb_solvency=item.get("solvency_tier", ""),
+                  pb_gov=item["gov_tier"], pb_fscore=str(item["piotroski_3"]), pb_entry=str(item["price"]),
+                  pb_report=pid, pb_horizon=f'{item["catalyst_months"]}개월', pb_catalyst=item["catalyst_12m"],
+                  pb_tstop=item["time_stop"], pb_crowd=item["crowd_fear"], pb_insight=item["moat_essence"],
+                  pb_kill=item["kill_switch"], pb_url=item["source_url"])
 
-    fields = [
-        select("시장", "market", "pb_market", (("KR", "국내"), ("US", "미국")), "KR"),
-        inp("종목코드", "symbol", "pb_symbol"), inp("종목명", "name", "pb_name"),
-        select("유형", "archetype", "pb_arch", ((k, v["badge"]) for k, v in contrarian.ARCHETYPES.items()), ""),
-        select("재무 등급", "solvency", "pb_solvency", ((k, v["label"]) for k, v in contrarian.SOLVENCY_TIERS.items()), "net_cash"),
-        select("거버넌스", "gov_tier", "pb_gov", ((k, k) for k in contrarian.GOVERNANCE_TIERS), "G1"),
-        select("Piotroski", "piotroski_3", "pb_fscore", ((str(k), f"{k}/3") for k in range(1, 4)), "2"),
-        inp("진입 기준가", "entry", "pb_entry", attrs='type="number" step="any" min="0" required'),
-        inp("주식 가치평가 보고서 ID (선택)", "valuation_report", "pb_report", attrs='maxlength="64"'),
-        inp("검토 기한", "horizon", "pb_horizon", "6~12개월"),
-        inp("촉매·일정", "catalyst_12m", "pb_catalyst"), inp("시간 경과에 따른 재검토 조건", "time_stop", "pb_tstop"),
-        inp("시장 시각", "crowd_view", "pb_crowd"), inp("가치 가설", "variant_insight", "pb_insight"),
-        inp("철회 조건", "kill_switch", "pb_kill"), inp("공개 근거 URL", "url", "pb_url", attrs='type="url" required'),
-    ]
+
+def _builder_section(base, csrf, query, saved, candidates):
+    selected_id = query.get("candidate") or (query.get("pb_market", "") + ":" + query.get("pb_symbol", ""))
+    items = {candidate_id(r): r for r in candidates}
+    item = items.get(selected_id)
+    picker = chat_page.selection
+    choose = ('<form action="#playbook-builder">'
+              + picker("candidate", "관찰 후보", ((k, f'{r["name"]} · {k}') for k, r in items.items()),
+                       selected_id, prompt="종목 선택") + '<button>후보 불러오기</button></form>')
+    fields = []
+    if item:
+        q = candidate_fields(item)
+        for label, name, key in (
+                ("시장", "market", "pb_market"), ("종목", "symbol", "pb_symbol"), ("종목명", "name", "pb_name"),
+                ("유형", "archetype", "pb_arch"), ("재무 등급", "solvency", "pb_solvency"),
+                ("거버넌스", "gov_tier", "pb_gov"), ("Piotroski", "piotroski_3", "pb_fscore"),
+                ("기준가", "entry", "pb_entry"), ("검토 기한", "horizon", "pb_horizon"),
+                ("촉매", "catalyst_12m", "pb_catalyst"), ("재검토 조건", "time_stop", "pb_tstop"),
+                ("시장 시각", "crowd_view", "pb_crowd"), ("가치 가설", "variant_insight", "pb_insight"),
+                ("철회 조건", "kill_switch", "pb_kill"), ("공개 근거", "url", "pb_url")):
+            if name == "horizon":
+                horizons = sorted({int(r["catalyst_months"]) for r in items.values()})
+                fields.append(picker(name, label, ((f"{m}개월", f"{m}개월") for m in horizons), q[key]))
+            elif name == "archetype":
+                fields.append(picker(name, label, ((k, v["badge"]) for k, v in contrarian.ARCHETYPES.items()), q[key]))
+            elif q[key]:
+                fields.append(f'<input type="hidden" name="{name}" value="{e(q[key])}">'
+                              f'<p><b>{label}</b> · {e(q[key])}</p>')
+        fields.append(f'<input type="hidden" name="valuation_report" value="{e(q["pb_report"])}">')
     cards = []
     for row in saved:
         status = "저장 당시 가치·재무 관문 통과" if row.get("passes") else "관찰 계획"
@@ -256,9 +266,11 @@ def _builder_section(base, csrf, query, saved):
         )
     return (
         '<section id="playbook-builder"><details open><summary>관찰 계획 작성</summary>'
-        '<p>보고서 ID를 비워두면 최근 종목별 주식 보고서의 공시와 비교배수를 검사합니다. 자료가 부족하면 관찰 계획으로 저장합니다.</p>'
-        f'<form method="post" action="{e(base)}/desk/manager/contrarian-plan">'
-        f'<input type="hidden" name="csrf" value="{e(csrf)}">' + "".join(fields) + '<button>관찰 계획 저장</button></form></details>'
+        + choose
+        + (f'<form method="post" action="{e(base)}/desk/manager/contrarian-plan">'
+           f'<input type="hidden" name="csrf" value="{e(csrf)}">' + "".join(fields)
+           + '<button>관찰 계획 저장</button></form>' if item else '<p>시세와 근거가 확보된 후보를 선택하세요.</p>')
+        + '</details>'
         + '<div id="my-playbooks">' + ("".join(cards) or "<p>저장한 계획이 없습니다.</p>") + "</div></section>"
     )
 
@@ -379,7 +391,7 @@ def render(directory, package, base, csrf, query, css):
         out.append("</div>")
     out.append("</section>")
 
-    out.append(_builder_section(base, csrf, query, saved_plans))
+    out.append(_builder_section(base, csrf, query, saved_plans, all_cands))
     out.append('<details><summary>전략 연구와 과거 사례</summary>' + _archetype_section() + _validation_section() + '</details>')
     out.append("</main></body></html>")
     return "".join(out).encode()

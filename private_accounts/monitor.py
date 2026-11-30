@@ -258,12 +258,23 @@ def position_detail(p, categories, route, csrf, quote_book=None):
         '<label>주 담당<select name="role">' + options(ROLES, p["role"] or "auto") + "</select></label>",
         "담당 배정",
     )
-    controls += save(
-        "tags",
-        "연결어 저장",
-        hint + f'<small>시세 연결 형식 · stock:KR:국내코드 / stock:US:미국티커 / token:XT:토큰티커. 기초주식 연결은 underlying:US:티커.</small><label>공개 티커·CIK·주제 (쉼표로 구분)<input name="tags" maxlength="500" value="{e(", ".join(p["tags"]))}"></label>',
-        "원천 식별자",
-    )
+    tag_choices = {tag: tag for tag in p["tags"]}
+    if quote_book is not None:
+        for venue, rows in quote_book.rows_by_venue.items():
+            prefix = ("stock:KR:" if venue == "KRX" else "stock:US:" if venue in live_valuation.market_prices.AMERICA
+                      else "token:XT:" if venue == "KRAKEN_X" else "")
+            if prefix:
+                for row in rows:
+                    identifier = prefix + row["symbol"]
+                    tag_choices[identifier] = f'{row.get("name") or row["symbol"]} · {identifier}'
+                    if prefix == "stock:US:":
+                        underlying = "underlying:US:" + row["symbol"]
+                        tag_choices[underlying] = f'기초주식 · {row["symbol"]}'
+    tag_options = "".join(f'<option value="{e(k)}"{" selected" if k in p["tags"] else ""}>{e(v)}</option>'
+                          for k, v in sorted(tag_choices.items()))
+    controls += save("tags", "연결어 저장", hint + '<input type="hidden" name="tag_picker" value="1">'
+                     '<label>원천 식별자 · 복수 선택<select multiple name="selected_tag">'
+                     + tag_options + '</select></label>', "원천 식별자")
     controls += save(
         "evidence",
         "근거 저장",

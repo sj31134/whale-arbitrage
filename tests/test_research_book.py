@@ -196,7 +196,10 @@ def test_voc_prefill_crypto_form_url_and_networth_banner(journal, tmp_path):
     assert "한화에어로스페이스 (012450)" in prefilled
 
     crypto_desk = chat_page.render(tmp_path.resolve() / "empty-vault", package, "/tok", "csrf-tok", "crypto", "").decode()
-    assert 'action="/tok/desk/crypto/variable"' in crypto_desk
+    assert "?entry=variable#variable-form" in crypto_desk
+    entry = chat_page.render(tmp_path.resolve() / "empty-vault", package, "/tok", "csrf-tok", "crypto", "",
+                             filters={"entry": "variable"}).decode()
+    assert 'action="/tok/desk/crypto/variable"' in entry
 
     qb = live_valuation.QuoteBook(
         rows=[
@@ -630,3 +633,46 @@ def test_cash_chain_checkpoint_is_immutable_and_requires_public_evidence(journal
         book.save_checkpoint(package, dict(check, decision="유지"))
     with pytest.raises(ValueError):
         book.save_checkpoint(package, dict(check, submission="c"*32, source="https://localhost/data"))
+
+
+def test_choose_quotes_and_save_hypothesis_without_typing(journal, tmp_path, dashboard_http):
+    import re
+    from html import unescape
+    from urllib.parse import urlencode, urlsplit
+    from private_accounts import live_valuation
+
+    package, clock, f = journal
+    as_of = clock.instant.isoformat()
+    rows = [("SELECT", "선택 <종목>", "USD", "80", as_of), ("SPY", "지수", "USD", "100", as_of),
+            ("OLD", "이전 관측", "USD", "3", f["observed"]), ("OTHER", "타 통화", "KRW", "5", as_of)]
+    with live_valuation.connection(package, write=True) as db:
+        for code, name, ccy, px, at in rows:
+            db.execute(live_valuation.UPSERT, dict(venue="AMEX", symbol=code, currency=ccy, name=name,
+                       english="", price=px, at=at, session="CLOSE", delay="", feed="AMEX", page=1, seen=at))
+    with dashboard_http(tmp_path / "empty", package) as (url, client):
+        address = urlsplit(url)
+        client.request("GET", address.path + "/research?" + urlencode({"instrument": "AMEX|SELECT|USD"}))
+        response = client.getresponse()
+        html = response.read().decode()
+        assert response.status == 200
+        reference = re.search(r'<select name="reference".*?</select>', html, re.S)[0]
+        assert "AMEX|SPY|USD" in reference and "OTHER" not in reference and "OLD" not in reference
+        form = re.search(r'<form [^>]*action="([^"]*/manager/idea)">(.*?)</form>', html, re.S)
+        body = form[2]
+        assert "<textarea" not in body and not re.search(r'<input (?!type="hidden")', body)
+        fields = {k: unescape(v) for k, v in re.findall(r'<input type="hidden" name="([^"]+)" value="([^"]*)">', body)}
+        for key, options in re.findall(r'<select name="([^"]+)"[^>]*>(.*?)</select>', body, re.S):
+            choices = re.findall(r'<option value="([^"]*)"( selected)?>', options)
+            if key in ("catalyst", "invalidate"):
+                choices = [(v, flag) for v, flag in choices if v]
+            fields[key] = unescape(next((v for v, selected in choices if selected), choices[0][0]))
+        client.request("POST", form[1], urlencode(fields), {
+            "Origin": "http://" + address.netloc, "Content-Type": "application/x-www-form-urlencoded"})
+        response = client.getresponse()
+        response.read()
+        assert response.status == 303
+    saved, = book.entries(package)
+    assert saved["report"] == f["report"]
+    assert saved["a"]["asset"] == "선택 <종목> (AMEX:SELECT) · USD"
+    assert saved["a"]["entry"] == "80" and saved["a"]["benchmark_entry"] == "100"
+    assert datetime.fromisoformat(saved["a"]["observed"]) == clock.instant
