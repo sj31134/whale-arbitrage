@@ -149,7 +149,7 @@ def render(directory, package, base, csrf, query, css):
     )
     header = (
         '<!doctype html><html lang="ko"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
-        '<meta name="referrer" content="no-referrer"><title>폭락 리스크 레이더 · Whale Tracking</title>'
+        '<title>폭락 리스크 레이더 · Whale Tracking</title>'
     )
     toolbar = (
         '<div class="spread"><div><h1>포트폴리오 폭락 리스크 레이더</h1>'

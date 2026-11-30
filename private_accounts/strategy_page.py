@@ -366,7 +366,7 @@ def render(package, base, csrf, css, query=None):
     q = query or {}
     html = [
         '<!doctype html><html lang="ko"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">',
-        '<meta name="referrer" content="no-referrer"><title>전략 관리</title><style>',
+        '<title>전략 관리</title><style>',
         css,
         ".strategy-row{display:flex;align-items:center;justify-content:space-between;gap:1em;flex-wrap:wrap}"
         ".strategy-list details{padding:12px 0;border-bottom:1px solid #ccd5d9}.strategy-list summary{cursor:pointer}"

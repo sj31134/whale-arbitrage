@@ -173,7 +173,7 @@ def render(package, base, csrf, query, css):
 
     body = [
         '<!doctype html><html lang="ko"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">',
-        '<meta name="referrer" content="no-referrer"><title>트랙별 종목 선발 · Whale Tracking</title><style>',
+        '<title>트랙별 종목 선발 · Whale Tracking</title><style>',
         css,
         '.spread{display:flex;justify-content:space-between;align-items:center;gap:.8rem;flex-wrap:wrap}'
         '.era-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:14px;margin:12px 0}'

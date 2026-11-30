@@ -173,22 +173,38 @@ def test_tournament_http_route_csrf_and_manager_banner(tmp_path, dashboard_http)
     with dashboard_http(directory, pkg) as (url, client):
         u = urlsplit(url)
 
-        def req(method, path, fields=None):
-            headers = {"Origin": "http://" + u.netloc, "Content-Type": "application/x-www-form-urlencoded"}
+        def req(method, path, fields=None, origin=None):
+            headers = {} if origin is None else {
+                "Origin": origin, "Content-Type": "application/x-www-form-urlencoded"}
             client.request(method, u.path + path, urlencode(fields) if fields else None, headers)
             resp = client.getresponse()
+            assert resp.getheader("Referrer-Policy") == "same-origin"
             return resp.status, resp.read().decode(), resp.getheader("Location")
+
+        for path in ("/tournament", "/strategies", "/risks"):
+            code, html, _ = req("GET", path)
+            assert code == 200 and '<form method="post"' in html
+            # Local forms inherit the response policy. A no-referrer meta makes
+            # the browser send Origin: null even when posting to the same page origin.
+            assert not re.search(r"""<meta\b[^>]*\bname=["']referrer["']""", html, re.I)
 
         code, page, _ = req("GET", "/tournament")
         assert code == 200 and "종목·전략·패턴 토너먼트" in page
-        csrf = re.search(r'name="csrf" value="([^"]+)"', page)[1]
-        assert req("POST", "/desk/manager/tournament-run", {"csrf": "invalid"})[0] == 403
+        action, csrf = re.search(r'<form method="post" action="([^"]+)">'
+                                 r'<input type="hidden" name="csrf" value="([^"]+)">', page).groups()
+        assert action == u.path + "/desk/manager/tournament-run"
+        path = action[len(u.path):]
+        local_origin = "http://" + u.netloc
+        assert req("POST", path, {"csrf": "invalid"}, local_origin)[0] == 403
+        # Origin is rejected at the headers, before the server reads a form body.
+        assert req("POST", path, origin="null")[0] == 403
 
-        st, _, loc = req("POST", "/desk/manager/tournament-run", {"csrf": csrf})
+        st, _, loc = req("POST", path, {"csrf": csrf}, local_origin)
         assert st == 303 and loc.endswith("/tournament?done=battled")
 
-        code2, page2, _ = req("GET", "/tournament?done=battled")
-        assert code2 == 200 and "목표 거래일의 공개 완료 종가" in page2 and not tournament.history(pkg)
+        code2, page2, _ = req("GET", loc[len(u.path):])
+        assert code2 == 200 and "트랙별 선발 상태를 갱신했습니다" in page2 and not tournament.history(pkg)
+        assert "목표 거래일의 공개 완료 종가" in page2
 
         code_mgr, page_mgr, _ = req("GET", "/desk/manager")
         assert code_mgr == 200 and 'id="tournament-champions"' in page_mgr and "트랙별 종목 선발" in page_mgr
