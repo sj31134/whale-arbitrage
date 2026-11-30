@@ -1,5 +1,6 @@
 """History of completed public bars and private valuations observed on this Mac."""
 
+import csv
 import json
 from bisect import bisect_right
 from concurrent.futures import ThreadPoolExecutor
@@ -224,9 +225,105 @@ def refresh_etn(package, fetcher, now, *, retry=False):
     return {"status": status, "checked": True, "day": target, "bars": len(bars), "rejected": rejected}
 
 
+def corroborated_etn_bar(db, symbol, snapshot):
+    if not snapshot:
+        return None
+    bar, observed, _ = snapshot
+    # The public KRX auction for the 2026 examination closed at 16:30 KST.
+    if observed.date().isoformat() == "2026-11-19":
+        return None
+    row = db.execute("""SELECT opening,high,low,closing FROM price_bar
+                        WHERE venue IN ('KR_REFERENCE','KRX') AND symbol=? AND currency='KRW'
+                        AND source=? AND day=? ORDER BY seen DESC LIMIT 1""",
+                     (symbol, daily_bars.naver_endpoint(symbol), bar[0])).fetchone()
+    if row and tuple(row) == bar[1:]:
+        return bar
+    return None
+
+
+def refresh_kr_equity_csv(package, fetcher, now):
+    """One public market snapshot can fill the failed domestic stock jobs together."""
+    stamp = now.isoformat()
+    with live_valuation.connection(package, write=True) as db:
+        prev = db.execute("SELECT attempt,status FROM bar_source WHERE name='kr_equity_csv'").fetchone()
+        if prev and now - datetime.fromisoformat(prev["attempt"]) < timedelta(
+                minutes=10 if prev["status"] == "조회 중" else 60):
+            return {"checked": False, "status": prev["status"]}
+        boards = dict(db.execute("""SELECT q.symbol,j.feed FROM bar_job j JOIN quote q USING(venue,symbol,currency)
+            WHERE j.venue='KRX' AND j.currency='KRW' AND j.feed IN ('KOSPI','KOSDAQ')
+            AND j.status IS NOT NULL AND j.status NOT IN ('수집 완료','조회 중') AND upper(q.name) NOT LIKE '%ETN%'"""))
+        if not boards:
+            return {"checked": False, "status": "국내 확정시세 보완 대상 없음"}
+        db.execute("""INSERT INTO bar_source VALUES('kr_equity_csv',?,NULL,'조회 중') ON CONFLICT(name)
+                      DO UPDATE SET attempt=excluded.attempt,status=excluded.status""", (stamp,))
+    bars, rejected, day = {}, 0, None
+    try:
+        raw = fetcher(dict(kind="quotes", url=daily_bars.KR_EQUITY_CSV))
+        day, bars, rejected = daily_bars.kr_equity_csv(raw, boards, now)
+        status = "일부 일봉 오류" if rejected else "수집 완료" if bars else "해당일 유효 대상 없음"
+    except (daily_bars.BarSourceError, analyst_feeds.SourceUnavailable) as err:
+        status = str(err)
+    except HTTPError as err:
+        status = f"HTTP {err.code}"
+    except (OSError, IncompleteRead) as err:
+        status = analyst_feeds.network_status(err)
+    except (csv.Error, KeyError, TypeError, ValueError):
+        status = "국내 확정시세 CSV 응답 확인 필요"
+    with live_valuation.connection(package, write=True) as db:
+        for symbol, bar in bars.items():
+            persist(db, ("KRX", symbol, "KRW"), daily_bars.KR_EQUITY_CSV, [bar], stamp)
+        db.execute("""UPDATE bar_source SET status=?,success=coalesce(?,success)
+                      WHERE name='kr_equity_csv' AND attempt=?""", (status, stamp if bars else None, stamp))
+    return {"checked": True, "status": status, "day": day.isoformat() if day else None,
+            "bars": len(bars), "rejected": rejected}
+
+
+def refresh_kr_equity_history(package, fetcher, now, csv_day):
+    """Rotate through failed stock jobs, requesting one archive per new market CSV."""
+    stamp = now.isoformat()
+    with live_valuation.connection(package, write=True) as db:
+        item = db.execute("""SELECT j.symbol,b.day,b.opening,b.high,b.low,b.closing
+            FROM bar_job j JOIN quote q USING(venue,symbol,currency)
+            JOIN price_bar b USING(venue,symbol,currency)
+            LEFT JOIN bar_source s ON s.name='kr_equity_history:'||j.symbol
+            WHERE j.venue='KRX' AND j.currency='KRW' AND j.feed IN ('KOSPI','KOSDAQ')
+            AND j.status NOT IN ('수집 완료','조회 중') AND upper(q.name) NOT LIKE '%ETN%'
+            AND b.source=? AND b.day=? AND (s.attempt IS NULL OR s.attempt<?)
+            ORDER BY s.attempt,j.symbol LIMIT 1""",
+            (daily_bars.KR_EQUITY_CSV, csv_day, (now - timedelta(days=1)).isoformat())).fetchone()
+        if not item:
+            return {"checked": False, "status": "시장별 확정시세와 대조할 미완 종목 없음"}
+        symbol, *anchor = item
+        source_name = "kr_equity_history:" + symbol
+        db.execute("""INSERT INTO bar_source VALUES(?,?,NULL,'조회 중') ON CONFLICT(name)
+                      DO UPDATE SET attempt=excluded.attempt,status=excluded.status""", (source_name, stamp))
+    bars, rejected = [], 0
+    try:
+        url = daily_bars.kr_history_url(symbol)
+        raw = fetcher(dict(kind="quotes", url=url))
+        bars, rejected = daily_bars.kr_equity_history(raw, symbol, tuple(anchor), now)
+        status = "일부 일봉 오류" if rejected else "수집 완료"
+    except (daily_bars.BarSourceError, analyst_feeds.SourceUnavailable) as err:
+        status = str(err)
+    except HTTPError as err:
+        status = f"HTTP {err.code}"
+    except (OSError, IncompleteRead) as err:
+        status = analyst_feeds.network_status(err)
+    except (KeyError, IndexError, TypeError, ValueError):
+        status = "국내 종목 이력 원문 확인 필요"
+    with live_valuation.connection(package, write=True) as db:
+        if bars:
+            persist(db, ("KRX", symbol, "KRW"), url, bars, stamp)
+        db.execute("""UPDATE bar_source SET status=?,success=coalesce(?,success)
+                      WHERE name=? AND attempt=?""", (status, stamp if bars else None, source_name, stamp))
+    return {"checked": True, "status": status, "bars": len(bars), "rejected": rejected,
+            "last_day": bars[-1][0] if bars else None}
+
+
 def refresh(package, fetcher=analyst_feeds.fetch, *, limit=24, now=None, retry_failed=False):
     if limit < 1:
         raise ValueError("일봉 작업 수는 1 이상이어야 합니다")
+    live_clock = now is None
     now = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
     stamp = now.isoformat()
     lease = (now + max(timedelta(minutes=10), timedelta(seconds=10 * limit))).isoformat()
@@ -301,6 +398,8 @@ def refresh(package, fetcher=analyst_feeds.fetch, *, limit=24, now=None, retry_f
                 (kr_day,),
             )
         }
+        etns = {r[0] for r in db.execute("""SELECT symbol FROM quote WHERE venue='KRX' AND currency='KRW'
+                                           AND upper(name) LIKE '%ETN%'""")} if any(j[0] == "KRX" for j in jobs) else set()
         # Benchmark sessions were observed by the regular-market collector. A stale
         # alternate archive must not close a live retry just because it has prices.
         prior_sessions = {}
@@ -314,6 +413,7 @@ def refresh(package, fetcher=analyst_feeds.fetch, *, limit=24, now=None, retry_f
         try:
             url = daily_bars.endpoint(job)
             raw = fetcher(dict(kind="quotes", url=url))
+            received_at = datetime.now(timezone.utc) if live_clock else now
             activity = []
             rejected = []
             if job[0] == "BINANCE_B":
@@ -321,7 +421,7 @@ def refresh(package, fetcher=analyst_feeds.fetch, *, limit=24, now=None, retry_f
                 bars = [bar for bar, _ in activity]
             else:
                 bars = daily_bars.read_bars(job, raw, now, rejected=rejected)
-            trade = research_quotes.regular_trade(job, raw, now)
+            trade = research_quotes.regular_trade(job, raw, received_at)
             status = "수집 완료" if bars else "완료 거래일 자료 없음"
             if rejected:
                 status = f"OHLC 형식·범위 오류 {len(rejected)}일 ({min(rejected)}~{max(rejected)})"
@@ -349,6 +449,16 @@ def refresh(package, fetcher=analyst_feeds.fetch, *, limit=24, now=None, retry_f
         if primary[1] or job[0] not in ("KRX", *daily_bars.US):
             return primary
         if primary[2].startswith(("HTTP 404", "Yahoo", "완료 거래일 자료 없음", "OHLC 형식")):
+            try:
+                if job[0] == "KRX" and job[1] in etns:
+                    url = daily_bars.etn_snapshot_url(job[1])
+                    snapshot = daily_bars.etn_snapshot(job[1], fetcher(dict(kind="quotes", url=url)), now)
+                    with live_valuation.connection(package) as db:
+                        bar = corroborated_etn_bar(db, job[1], snapshot)
+                    if bar:
+                        return url, [bar], f"ETN 정규장 종가 교차확인 {bar[0]} · 과거 일봉 보완 대기", [], primary[4]
+            except (OSError, IncompleteRead, ValueError, KeyError, IndexError, TypeError):
+                pass
             try:
                 url = daily_bars.listed_history_url(job)
                 bars, rejected = daily_bars.listed_history(job, fetcher(dict(kind="quotes", url=url)), now)
@@ -415,6 +525,9 @@ def refresh(package, fetcher=analyst_feeds.fetch, *, limit=24, now=None, retry_f
             (UNLISTED_TOKEN,),
         ).fetchone()
     counts["etn"] = refresh_etn(package, fetcher, now, retry=retry_failed)
+    counts["kr_equity_csv"] = refresh_kr_equity_csv(package, fetcher, now)
+    if counts["kr_equity_csv"].get("bars"):
+        counts["kr_equity_history"] = refresh_kr_equity_history(package, fetcher, now, counts["kr_equity_csv"]["day"])
     return counts
 
 

@@ -7,7 +7,7 @@ from decimal import Decimal, InvalidOperation
 
 from agents import intelligence as intel
 from agents.equities import daily_bars
-from . import live_valuation, research_book
+from . import live_valuation
 
 
 TABLE = """CREATE TABLE IF NOT EXISTS krx_regular_trade (
@@ -67,6 +67,8 @@ def save_trade(db, row):
 
 def start(package, idea_id, session):
     """Start one explicitly selected idea. Only prices from the public cache are joined."""
+    from . import research_book
+
     day = date.fromisoformat(session)
     if day.weekday() >= 5 or day > datetime.now(intel.KST).date():
         return "거래일 관측 대기"

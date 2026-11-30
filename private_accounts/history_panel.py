@@ -6,10 +6,29 @@ from html import escape
 from urllib.parse import urlencode
 
 from agents import intelligence
-from agents.equities.daily_bars import BSTOCKS, VENUES
+from agents.equities.daily_bars import BSTOCKS, US, VENUES
 from . import live_panel, live_valuation, price_history, store
 
 MODES = {"day": "일봉", "week": "주봉", "month": "월봉", "ma": "120일선", "year": "1년"}
+
+
+def observed_history(venue, rows, sessions):
+    if not rows:
+        return "단일 원천에서 확인한 일봉 0개"
+    observed = f"단일 원천 관측 {rows[0]['day']} ~ {rows[-1]['day']} · {len(rows)}거래일"
+    if venue not in ("KRX", *US):
+        return observed
+    end = max(rows[-1]["day"], max(sessions, default=rows[-1]["day"]))
+    last = date.fromisoformat(end)
+    try:
+        start = last.replace(year=last.year - 2)
+    except ValueError:
+        start = date(last.year - 2, 2, 28)
+    benchmark = {day for day in sessions if start.isoformat() < day <= end}
+    if benchmark:
+        matched = len(benchmark.intersection(r["day"] for r in rows))
+        observed += f" · {end} 기준 최근 2년의 시장 비교 거래일 {len(benchmark)}일 중 {matched}일 관측"
+    return observed + " · 2년 전체 거래일 확보 여부 미확인"
 
 
 def _signed_pct(val):
@@ -262,7 +281,7 @@ def position_history(
             )
         out.append(
             "</table></div></details>"
-            f'<small><a rel="noreferrer" target="_blank" href="{escape(source)}">가격 원문</a> · {len(rows)}개 일봉 · '
+            f'<small><a rel="noreferrer" target="_blank" href="{escape(source)}">가격 원문</a> · {observed_history(key[0], rows, sessions)} · '
             "현지 거래일 기준 · 배당·수수료·환율 제외 · 주봉과 월봉은 확보된 일봉 범위</small>"
         )
     else:
@@ -271,7 +290,8 @@ def position_history(
             if not key
             else (
                 state["status"]
-                if state and state["status"]
+                if state and state["status"] and state["status"] != "수집 완료"
+                else "거래장 일치 일봉 미확인" if state and state["status"] == "수집 완료"
                 else "공개 상장목록 수집 순서 대기"
             )
         )
@@ -283,9 +303,10 @@ def position_history(
         out.append(
             f'<div class="history-empty"><b>{escape(reason)}</b><p>거래소와 종목이 일치하는 완료 일봉을 확보하면 차트가 표시됩니다.</p>{link}</div>'
         )
-    if state and state["status"] and state["status"] != "수집 완료":
+    if state and state["status"]:
+        request_status = "성공" if state["status"] == "수집 완료" else state["status"]
         out.append(
-            f"<small>자동 일봉 · {escape(state['status'])} · 마지막 성공 {live_panel.time(state['success'])}</small>"
+            f"<small>자동 일봉 원천 요청 {escape(request_status)} · 마지막 요청 성공 {live_panel.time(state['success'])}</small>"
         )
     with live_valuation.connection(package, account_history=True) as db:
         if db is not None:

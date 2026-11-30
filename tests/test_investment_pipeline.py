@@ -313,6 +313,18 @@ def test_new_sec_sample_preserves_legacy_filing_and_its_check_time(local):
         first["url"]: first_check, second["url"]: second_check}
 
 
+def test_dart_search_receipt_stores_only_published_date(local):
+    _, package = local
+    row = dict(company="ALPHA", title="[기재정정]분기보고서", day="2025.01.02",
+               url="https://dart.fss.or.kr/dsaf001/main.do?rcpNo=20250102000012")
+    checked = "2025-01-02T12:00:00+09:00"
+    assert intel.import_capture(package, "dart_recent", checked, [row]) == 1
+    record, = intel.private_json(package, intel.CAPTURE_FILE, {})["dart_recent"]["items"]
+    assert record["as_of"] == "2025-01-02" and record["origin"] == row["url"]
+    with pytest.raises(ValueError):
+        intel.import_capture(package, "dart_recent", checked, [dict(row, time="25:00")])
+
+
 def test_official_dart_rss_preserves_periodic_receipts_separately_from_api(local):
     from private_accounts import evidence_pipeline
     directory, package = local

@@ -29,14 +29,20 @@ def decision_status(package, *, now=None):
     if not finished or datetime.fromisoformat(finished).astimezone(intel.KST).date() != local.date() or state.get("days") != days:
         return title + f'<p>최근 실행 {e(when(finished))} · 현재 거래일 기준 재계산 대기</p></section>'
     stages = state["stages"]
-    tracks = stages.get("tournament", {}).get("tracks", {})
+    bracket = stages.get("tournament", {})
+    tracks = bracket.get("tracks", {})
     labels = {"complete": "후보 선발", "partial": "일부 근거 대기", "unavailable": "자료 대기",
               "no_qualifier": "검증 완료 · 적격 후보 없음"}
     selection = " · ".join(f'{label} {labels.get(tracks.get(key), "결과 대기")}'
                            for key, label in (("core", "코어"), ("contrarian", "역발상")))
+    if bracket.get("post_close_valuations"):
+        selection += (f' · 마감 당시 가치평가 대기 {bracket["close_missing_valuation"]}건'
+                      f' · 마감 후 확인한 가치평가 {bracket["post_close_valuations"]}건')
     risk = stages.get("risk", {})
     cash, cap = risk.get("cash_floor", "미확인"), risk.get("ai_cap", "미확인")
-    if cash == "미달":
+    if risk.get("mode") == "기존 보유수량 기준 추정":
+        action = "예수금은 갱신됐습니다. 보유 수량의 기준시각이 오래돼 신규·추가매수 금액 산정을 보류합니다."
+    elif cash == "미달":
         action = "현금이 운용 하한보다 적습니다. 신규 편입 전에 현금 확보 필요액을 확인하세요."
     elif cash != "충족":
         action = "현금 하한을 확인할 수 없어 신규·추가매수에 쓸 금액 산정을 보류합니다."

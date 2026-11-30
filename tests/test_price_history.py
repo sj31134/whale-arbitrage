@@ -2,6 +2,8 @@ from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 import json
 
+import pytest
+
 from agents import intelligence, market_prices
 from agents.equities import daily_bars
 from private_accounts import (
@@ -108,6 +110,48 @@ def test_completed_daily_bars_and_corrections(tmp_path):
         assert r["status"] != "수집 완료" and r["success"] == now.isoformat()
 
 
+@pytest.mark.parametrize(("live_clock", "tick_offset", "expected_ticks"), [
+    (True, 4, 1),   # The trade occurred while the request was in flight.
+    (True, 6, 0),   # The reported trade would be after the response.
+    (False, 4, 0),  # A caller-supplied historical cutoff stays fixed.
+])
+def test_krx_trade_validated_at_quote_receipt(tmp_path, monkeypatch, live_clock, tick_offset, expected_ticks):
+    started = datetime(2026, 11, 30, 1, tzinfo=timezone.utc)
+    received = started + timedelta(seconds=5)
+    instant = started
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz):
+            return instant.astimezone(tz)
+
+    monkeypatch.setattr(hist, "datetime", Clock)
+    job = ("KRX", "0000A0", "KRW", "KOSPI")
+    with live.connection(tmp_path, write=True) as db:
+        hist.install(db)
+        db.execute("INSERT INTO bar_job(venue,symbol,currency,feed,due) VALUES (?,?,?,?,'')", job)
+
+    def fetch(request):
+        nonlocal instant
+        if request["url"] == daily_bars.PAIRS:
+            raise OSError
+        assert request["url"] == daily_bars.endpoint(job)
+        instant = received
+        opening = int(started.replace(hour=0).timestamp())
+        meta = dict(symbol="0000A0.KS", exchangeName="KSC", currency="KRW",
+                    exchangeTimezoneName="Asia/Seoul", dataGranularity="1d",
+                    regularMarketPrice=100, regularMarketTime=int(started.timestamp()) + tick_offset,
+                    currentTradingPeriod={"regular": {"start": opening, "end": opening + 23400}})
+        prices = dict(open=[99, 99], low=[97, 97], high=[101, 101], close=[100, 100], volume=[5, 12])
+        return json.dumps({"chart": {"result": [{"meta": meta, "timestamp": [opening - 3 * 86400, opening],
+                    "indicators": {"quote": [prices]}}]}})
+
+    hist.refresh(tmp_path, fetch, now=None if live_clock else started)
+    with live.connection(tmp_path) as db:
+        ticks = [r[0] for r in db.execute("SELECT traded_at FROM krx_regular_trade")]
+    assert ticks == ([(started + timedelta(seconds=tick_offset)).isoformat()] if expected_ticks else [])
+
+
 def test_periods_and_missing_sessions():
     first = date(2025, 10, 27)
     days = [
@@ -212,6 +256,8 @@ def test_local_marks_and_private_identity(tmp_path):
             [(day, "10", "12", "9", "11")],
             now.isoformat(),
         )
+        db.execute("INSERT INTO bar_job VALUES ('NASDAQ','PUBLIC','USD','NASDAQ','',?,?, '수집 완료')",
+                   (now.isoformat(), now.isoformat()))
         assert not db.execute(
             "SELECT 1 FROM sqlite_master WHERE name='mark_day'"
         ).fetchone()
@@ -220,6 +266,9 @@ def test_local_marks_and_private_identity(tmp_path):
         "개인별칭" in page
         and "계좌 일별 평가 기록" in page
         and "자료 부족" in page
+        and "자동 일봉 원천 요청 성공" in page
+        and "1거래일" in page
+        and "2년 전체 거래일 확보 여부 미확인" in page
         and day in page
     )
     with live.connection(pkg, write=True) as db:
@@ -230,6 +279,13 @@ def test_local_marks_and_private_identity(tmp_path):
         hist.persist(db, ("NASDAQ", "PUBLIC", "USD"), "https://example.org/price", bars_65, now.isoformat())
     rich_day = history_panel.position_history(pkg, accounts, "/test", pid, mode="day")
     assert "20일선" in rich_day and "60일선" in rich_day and "%" in rich_day
+
+
+def test_observed_history_compares_only_observed_benchmark_days():
+    dates = {"2022-02-28", "2022-03-01", "2024-02-28", "2024-02-29"}
+    text = history_panel.observed_history("KRX", [{"day": "2024-02-28"}], dates)
+    assert "시장 비교 거래일 3일 중 1일 관측" in text and "2년 전체 거래일 확보 여부 미확인" in text
+    assert "2년" not in history_panel.observed_history("KRAKEN_X", [{"day":"2024-02-28"}], dates)
 
 
 def test_token_and_korean_market_day():
@@ -402,6 +458,69 @@ def test_labelled_backup_bars_require_matching_venue_and_completed_target(tmp_pa
     assert hist.refresh(tmp_path, fetch, now=now + timedelta(minutes=1))["partial"] == 1
 
 
+def test_etn_regular_close_requires_venue_volume_and_independent_prices(tmp_path):
+    now = datetime(2026, 11, 30, tzinfo=timezone.utc)
+    code = "500001"
+    fields = {"거래소": "KRX", "거래 구분": "정규장", "시장": "KOSPI", "기준 시각": "2026.11.27 15:30:12",
+              "시가": "10,000 원", "고가": "10,500 원", "저가": "9,900 원", "현재가": "10,200 원", "거래량": "125"}
+    def page(**overrides):
+        return "<h1>공개 ETN (500001) 주가 및 종목 정보</h1><table>" + "".join(
+            f"<tr><th>{k}</th><td>{v}</td></tr>" for k, v in (fields | overrides).items()) + "</table>"
+    snapshot = daily_bars.etn_snapshot(code, page(), now)
+    assert snapshot[0] == ("2026-11-27", "10000", "10500", "9900", "10200")
+    assert snapshot[2] == 125
+    for change in ({"거래소": "NXT"}, {"거래 구분": "시간외"}, {"거래량": "0"},
+                   {"기준 시각": "2026.11.27 15:29:59"}, {"기준 시각": "2026.11.30 15:30:01"}):
+        assert daily_bars.etn_snapshot(code, page(**change), now) is None
+    with live.connection(tmp_path, write=True) as db:
+        hist.install(db)
+        key = ("KRX", code, "KRW")
+        bar = snapshot[0]
+        hist.persist(db, key, daily_bars.naver_endpoint(code), [(*bar[:-1], "10100")], now.isoformat())
+        assert hist.corroborated_etn_bar(db, code, snapshot) is None
+        hist.persist(db, key, daily_bars.naver_endpoint(code), [bar], (now + timedelta(minutes=1)).isoformat())
+        assert hist.corroborated_etn_bar(db, code, snapshot) == bar
+        db.execute(live.UPSERT, dict(stock(now),venue="KRX", currency="KRW",name="공개 ETN",symbol=code,feed="KOSPI"))
+    def fetch(req):
+        if req["url"] == daily_bars.etn_snapshot_url(code):
+            return page().encode()
+        if "yahoo.com" in req["url"]:
+            return b'{"chart":{"result":null}}'
+        raise OSError
+    result = hist.refresh(tmp_path, fetch, now=now)
+    assert result["partial"] == 1 and result["completed"] == 0
+    with live.connection(tmp_path) as db:
+        assert db.execute("SELECT count(*) FROM price_bar WHERE venue='KRX'").fetchone()[0] == 1
+        assert db.execute("SELECT success FROM bar_job").fetchone()[0] is None
+
+
+def test_public_kr_equity_csv_keeps_file_date_and_limits_requests(tmp_path):
+    import pytest
+    now = datetime(2026, 11, 30, tzinfo=timezone.utc)
+    with live.connection(tmp_path, write=True) as db:
+        hist.install(db)
+        for code in ("000001", "000002", "000003"):
+            db.execute(live.UPSERT, dict(stock(now), venue="KRX", currency="KRW",symbol=code,feed="KOSPI"))
+            db.execute("INSERT INTO bar_job VALUES ('KRX',?,'KRW','KOSPI','',NULL,NULL,'HTTP 404')", (code,))
+    payload = ("basDt,종목코드,mrktCtg,mkp,hipr,lopr,clpr,trqu\n"
+               "20261126,000001,KOSPI,100,120,90,110,300\n"
+               "20261126,000002,KOSDAQ,100,120,90,110,300\n"
+               "20261126,000003,KOSPI,0,0,0,110,0\n")
+    def fetch(req):
+        assert req["url"] == daily_bars.KR_EQUITY_CSV
+        return payload.encode("utf-8-sig")
+    state = hist.refresh_kr_equity_csv(tmp_path, fetch, now)
+    assert state["day"] == "2026-11-26" and state["bars"] == 1 and state["rejected"] == 0
+    assert not hist.refresh_kr_equity_csv(tmp_path, None, now + timedelta(minutes=30))["checked"]
+    with live.connection(tmp_path) as db:
+        assert db.execute("SELECT symbol,day,closing FROM price_bar").fetchone()[:] == ("000001","2026-11-26","110")
+        assert db.execute("SELECT count(*) FROM bar_job WHERE success IS NOT NULL").fetchone()[0] == 0
+    with pytest.raises(daily_bars.BarSourceError, match="거래일"):
+        daily_bars.kr_equity_csv(payload.replace("20261126", "20261130", 1), {"000001":"KOSPI"}, now)
+    with pytest.raises(daily_bars.BarSourceError, match="중복"):
+        daily_bars.kr_equity_csv(payload + "20261126,000001,KOSPI,100,120,90,110,300\n", {"000001":"KOSPI"}, now)
+
+
 def test_krx_etn_daily_bulk_validates_dates_and_skips_replays(tmp_path):
     import pytest
 
@@ -431,3 +550,37 @@ def test_krx_etn_daily_bulk_validates_dates_and_skips_replays(tmp_path):
     from agents import analyst_feeds
     with pytest.raises(analyst_feeds.SourceUnavailable, match="주소"):
         analyst_feeds.fetch({"kind": "krx_etn", "url": "https://example.org/?basDd=20261127"})
+
+
+def test_korean_stock_archive_requires_market_csv_anchor_and_preserves_failed_job(tmp_path):
+    now = datetime(2026, 11, 30, tzinfo=timezone.utc)
+    code = "000001"
+    source = daily_bars.kr_history_url(code)
+    rows = [["20261124", 11, 0, 10, 12, 9], ["20261125", 12, 6, 11, 14, 10],
+            ["20261126", 13, 9, 12, 14, 11]]
+    doc = {"@type": "Dataset", "code": code, "detail_json": source.replace("_history.json", ".json"),
+           "columns": ["date", "close", "volume", "open", "high", "low"], "rows": rows,
+           "period": {"from": rows[0][0], "to": rows[-1][0]}, "count": len(rows), "as_of": rows[-1][0]}
+    anchor = ("2026-11-26", "12", "14", "11", "13")
+    for raw in ([], dict(doc, code="000002"), dict(doc, rows=rows[::-1]), dict(doc, count=False)):
+        with pytest.raises(daily_bars.BarSourceError):
+            daily_bars.kr_equity_history(json.dumps(raw), code, anchor, now)
+    with pytest.raises(daily_bars.BarSourceError):
+        daily_bars.kr_equity_history(json.dumps(doc), code, (*anchor[:-1], "12"), now)
+    with live.connection(tmp_path, write=True) as db:
+        hist.install(db)
+        db.execute(live.UPSERT, dict(stock(now), venue="KRX", currency="KRW", symbol=code, feed="KOSPI"))
+        db.execute("INSERT INTO bar_job VALUES ('KRX',?,'KRW','KOSPI','',NULL,NULL,'HTTP 404')", (code,))
+        hist.persist(db, ("KRX", code, "KRW"), daily_bars.KR_EQUITY_CSV, [anchor], now.isoformat())
+    called = []
+    def fetch(request):
+        called.append(request["url"])
+        return json.dumps(doc).encode()
+    result = hist.refresh_kr_equity_history(tmp_path, fetch, now, anchor[0])
+    assert result["bars"] == 2 and result["rejected"] == 0
+    assert not hist.refresh_kr_equity_history(tmp_path, fetch, now, anchor[0])["checked"]
+    assert called == [source]
+    with live.connection(tmp_path) as db:
+        assert tuple(r[0] for r in db.execute("SELECT day FROM price_bar WHERE source=? ORDER BY day", (source,))) == (
+            "2026-11-25", "2026-11-26")
+        assert db.execute("SELECT status FROM bar_job").fetchone()[0] == "HTTP 404"

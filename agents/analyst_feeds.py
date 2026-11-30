@@ -51,7 +51,7 @@ CAPTURES = {**{key: (v[0], v[1] + " · FRED 원문") for key, v in FRED_CAPTURES
     "FX_USDKRW": ("financial_conditions", "하나은행 달러 고시환율 · 네이버 원문"),
     "upbit": ("market_flow", "업비트 원화마켓 · 공식 화면 대조"),
     "edgar": ("fundamentals", "미 SEC 분기공시 · 공식 화면 대조"),
-    "dart_recent": ("fundamentals", "DART 최근공시 · 공개 목록 확인분"),
+    "dart_recent": ("fundamentals", "DART 공시검색·최근공시 · 공식 목록 확인분"),
 }
 
 
@@ -400,16 +400,18 @@ def captured_observations(source, rows, checked):
             row = observation(r["title"], "분기공시", r["time"], key, "제출 원문 · 정정 여부와 실적 확인",
                               ["CIK" + cik[1].zfill(10)], ["equities", "us_small_cap_high_beta"])
         else:
-            if (set(r) != {"title", "company", "url", "day", "time"}
+            fields = {"title", "company", "url", "day"}
+            if (set(r) not in (fields, fields | {"time"})
                     or not all(isinstance(v, str) and v.strip() for v in r.values())
                     or not re.fullmatch(r"https://dart\.fss\.or\.kr/dsaf001/main\.do\?rcpNo=\d{14}", r["url"])):
                 raise ValueError("DART 공개 목록의 접수번호와 원문을 확인하세요.")
-            # The recent-filings page can display older receipt dates. Only the date is unambiguous.
+            # The official search table gives the receipt date without an intraday time.
             day = datetime.strptime(r["day"], "%Y.%m.%d").date()
-            datetime.strptime(r["time"], "%H:%M")
+            if "time" in r:
+                datetime.strptime(r["time"], "%H:%M")
             key = r["url"]
             row = observation(r["company"] + " · " + r["title"], "공시 접수", day, key,
-                              "DART 전체 최근공시 목록 · 접수 사실, 내용은 개별 원문 확인", [r["company"]], ["equities"])
+                              "DART 공식 목록 · 접수일 확인, 정정 내용은 개별 원문 확인", [r["company"]], ["equities"])
         if key in result:
             raise ValueError("공개 목록에 중복된 시장 또는 접수번호가 있습니다.")
         if len(row["as_of"]) == 10:

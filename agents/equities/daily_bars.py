@@ -1,5 +1,7 @@
 """Completed public sessions. The caller supplies only a public exchange listing."""
 
+import csv
+import io
 import json
 import re
 from html import unescape
@@ -12,6 +14,7 @@ US = ("NASDAQ", "NYSE", "AMEX")
 VENUES = ("KRX", *US, "KRAKEN_X", "BINANCE_B")
 PAIRS = "https://api.kraken.com/0/public/AssetPairs?aclass_base=tokenized_asset"
 KRX_ETN = "https://data-dbg.krx.co.kr/svc/apis/etp/etn_bydd_trd"
+KR_EQUITY_CSV = "https://aikstockdata.com/data/public/quotes.csv"
 
 
 class BarSourceError(ValueError):
@@ -124,6 +127,83 @@ def etn_market_bars(raw, day, symbols):
     return bars, rejected
 
 
+def kr_equity_csv(raw, boards, now):
+    """Financial Services Commission/KRX unadjusted closes as published by 한국주식데이터."""
+    if not isinstance(raw, (bytes, str)):
+        raise BarSourceError("국내 확정시세 CSV 형식 불일치")
+    csv_text = raw.decode("utf-8-sig") if isinstance(raw, bytes) else raw.lstrip("\ufeff")
+    rows = csv.DictReader(io.StringIO(csv_text))
+    fields = {"basDt", "종목코드", "mrktCtg", "mkp", "hipr", "lopr", "clpr", "trqu"}
+    if not fields.issubset(rows.fieldnames or []):
+        raise BarSourceError("국내 확정시세 CSV 형식 불일치")
+    today = now.astimezone(ZoneInfo("Asia/Seoul")).date()
+    seen, bars, day, rejected = set(), {}, None, 0
+    for row in rows:
+        row_day = datetime.strptime(row["basDt"], "%Y%m%d").date()
+        if row_day >= today or (day is not None and row_day != day):
+            raise BarSourceError("국내 확정시세 CSV 거래일 불일치")
+        day = row_day
+        symbol, board = row["종목코드"], row["mrktCtg"]
+        if board not in ("KOSPI", "KOSDAQ") or boards.get(symbol) != board:
+            continue
+        if symbol in seen:
+            raise BarSourceError("국내 확정시세 CSV 종목 중복")
+        seen.add(symbol)
+        try:
+            if int(row["trqu"]) > 0:
+                bars[symbol] = candle(day, [row[k] for k in ("mkp", "hipr", "lopr", "clpr")])
+        except ValueError:
+            rejected += 1
+    if day is None:
+        raise BarSourceError("국내 확정시세 CSV 비어 있음")
+    return day, bars, rejected
+
+
+def kr_history_url(symbol):
+    if not re.fullmatch(r"[0-9A-Z]{6}", symbol):
+        raise ValueError("국내 공개 코드 형식 오류")
+    return f"https://aikstockdata.com/data/public/s/{symbol}_history.json"
+
+
+def kr_equity_history(raw, symbol, anchor, now):
+    """Check the distributor's history against its dated market CSV for the same stock."""
+    if not isinstance(raw, (bytes, str)) or len(raw) > 4_000_000:
+        raise BarSourceError("국내 이력 응답 형식·크기 오류")
+    doc = json.loads(raw)
+    columns = ["date", "close", "volume", "open", "high", "low"]
+    if (not isinstance(doc, dict) or doc.get("code") != symbol or doc.get("columns") != columns
+            or doc.get("@type") != "Dataset" or doc.get("detail_json") != kr_history_url(symbol).replace("_history.json", ".json")):
+        raise BarSourceError("국내 이력 종목·스키마 불일치")
+    rows = doc.get("rows")
+    period = doc.get("period")
+    if (not isinstance(rows, list) or not rows or type(doc.get("count")) is not int
+            or doc["count"] != len(rows) or not isinstance(period, dict)
+            or any(not isinstance(row, list) or len(row) != len(columns) for row in rows)
+            or period.get("from") != rows[0][0] or period.get("to") != rows[-1][0]):
+        raise BarSourceError("국내 이력 행 수·기간 불일치")
+    today = now.astimezone(ZoneInfo("Asia/Seoul")).date()
+    published = datetime.strptime(doc["as_of"], "%Y%m%d").date()
+    if published >= today:
+        raise BarSourceError("국내 이력 공표 기준일 확인 필요")
+    bars, previous, rejected = [], None, 0
+    for stamp, closing, volume, opening, high, low in rows:
+        day = datetime.strptime(stamp, "%Y%m%d").date()
+        if day > published or (previous is not None and day <= previous):
+            raise BarSourceError("국내 이력 거래일 정렬·중복 오류")
+        previous = day
+        try:
+            if type(volume) is not int or volume < 0:
+                raise ValueError
+            if volume == 0:
+                continue
+            bars.append(candle(day, (opening, high, low, closing)))
+        except ValueError:
+            rejected += 1
+    if anchor not in bars:
+        raise BarSourceError("국내 이력과 날짜별 확정시세 OHLC 불일치")
+    return bars, rejected
+
+
 def endpoint(job):
     venue, symbol, currency, feed = job
     if not re.fullmatch(r"[A-Za-z0-9.\-]{1,32}", symbol) or venue not in VENUES:
@@ -221,6 +301,48 @@ def naver_endpoint(symbol):
     return "https://fchart.stock.naver.com/sise.nhn?" + urlencode(
         dict(symbol=symbol, timeframe="day", count=530, requestType=0)
     )
+
+
+def etn_snapshot_url(symbol):
+    if not re.fullmatch(r"[0-9A-Z]{6}", symbol):
+        raise ValueError("국내 ETN 코드 형식 오류")
+    return "https://alphasquare.co.kr/home/stock-summary?code=" + symbol
+
+
+def etn_snapshot(symbol, raw, now):
+    """Use only the identified KRX regular close in the labelled quote table."""
+    from agents.market_anomalies import Table
+
+    if not isinstance(raw, (bytes, str)):
+        raise BarSourceError("ETN 원문 응답 확인 불가")
+    html = raw.decode("utf-8") if isinstance(raw, bytes) else raw
+    visible = re.sub(r"<(script|style)\b[^>]*>.*?</\1\s*>", " ", html, flags=re.S | re.I)
+    titles = re.findall(r"<h1\b[^>]*>(.*?)</h1\s*>", visible, flags=re.S | re.I)
+    if len(titles) != 1 or not re.search(rf"ETN.*?\({re.escape(symbol)}\)\s*주가",
+                                         unescape(re.sub("<[^>]+>", "", titles[0])), re.I):
+        raise BarSourceError("ETN 원천 종목 확인 불가")
+    tables = re.findall(r"<table\b[^>]*>.*?</table\s*>", visible, flags=re.S | re.I)
+    for element in tables:
+        table = Table()
+        table.feed(element)
+        fields = dict(row for row in table.rows if len(row) == 2)
+        if fields.get("거래소") != "KRX" or fields.get("거래 구분") != "정규장":
+            continue
+        if fields.get("시장") != "KOSPI" or not re.fullmatch(r"\d{4}\.\d{2}\.\d{2} 15:30:[0-5]\d",
+                                                             fields.get("기준 시각", "")):
+            return None
+        observed = datetime.strptime(fields["기준 시각"], "%Y.%m.%d %H:%M:%S").replace(
+            tzinfo=ZoneInfo("Asia/Seoul"))
+        if observed.date() >= now.astimezone(observed.tzinfo).date():
+            return None
+        volume = fields.get("거래량", "").replace(",", "")
+        if not volume.isdecimal() or int(volume) < 1:
+            return None
+        values = [re.fullmatch(r"([0-9,]+)\s*원", fields.get(k, "")) for k in ("시가", "고가", "저가", "현재가")]
+        if not all(values):
+            raise BarSourceError("ETN 정규장 원화 가격 확인 불가")
+        return candle(observed.date(), [v[1].replace(",", "") for v in values]), observed, int(volume)
+    return None
 
 
 def listed_history_url(job):

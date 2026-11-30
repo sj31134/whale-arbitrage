@@ -430,7 +430,7 @@ def render(directory, package, base, query, css):
         raw = query.get("period", "")
         n = int(raw) if raw.isascii() and raw.isdigit() and len(raw) <= 3 else None
         out.append(
-            f"<p>{escape(key[0])} · {escape(key[2])} · 완료 일봉 {rows[0]['day']} ~ {rows[-1]['day']} · {len(rows)}봉 · 정정 {sum(row['revisions'] for row in rows)}회 · 분석 구간 시가 누락 {sum(not b['open'] for b in bars)}봉</p>"
+            f"<p>{escape(key[0])} · {escape(key[2])} · {history_panel.observed_history(key[0], rows, sessions)} · 정정 {sum(row['revisions'] for row in rows)}회 · 분석 구간 시가 누락 {sum(not b['open'] for b in bars)}봉</p>"
             f"<p>원천 {sources}개 중 검증 가능 여부와 연속 학습 기간으로 고른 단일 이력 · {escape(source)}</p>"
         )
         out.append(report(base, pid, n, bars, r, key, digest))

@@ -220,7 +220,7 @@ def report(result):
     summary.extend((f'완료일 스캔 보유 {len(result["screen_available"])}/{len(result["screens"])}',
                     f'완료일 매크로 보유 {len(result["macro_available"])}/{len(result["macro"])}',
                     f'토큰 호가 {result["token_spread"]}', f'DART RSS {result["filings"]}',
-                    f'일봉 이번 회차 {history.get("completed", 0)}/{history.get("attempted", 0)}',
+                    f'일봉 원천 요청 성공 {history.get("completed", 0)}/{history.get("attempted", 0)} · 2년 전체 거래일 확보 여부 미확인',
                     f'KRX ETN {etn.get("day", "대상일 미기록")} {etn_status}'))
     analysis = result.get("analysis", {})
     stages = analysis.get("stages", {})

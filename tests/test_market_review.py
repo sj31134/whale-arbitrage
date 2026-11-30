@@ -37,6 +37,11 @@ def test_batch_decision_expires_at_next_close_and_distinguishes_missing_funds(tm
     intel.update_json(tmp_path, "market_analysis_state.json", {}, lambda _: state)
     html = market_panel.decision_status(tmp_path, now=now)
     assert all(s in html for s in ("금액 산정을 보류", "코어 후보 선발", "적격 후보 없음"))
+    state["stages"]["risk"].update(mode="기존 보유수량 기준 추정", cash_floor="충족", ai_cap="충족")
+    state["stages"]["tournament"].update(close_missing_valuation=1, post_close_valuations=1)
+    intel.update_json(tmp_path, "market_analysis_state.json", {}, lambda _: state)
+    html = market_panel.decision_status(tmp_path, now=now)
+    assert all(s in html for s in ("보유 수량의 기준시각", "마감 후 확인한 가치평가 1건"))
     html = market_panel.decision_status(tmp_path, now=now.replace(hour=16))
     assert "재계산 대기" in html and "코어 후보 선발" not in html
 
