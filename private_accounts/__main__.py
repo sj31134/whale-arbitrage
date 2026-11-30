@@ -42,7 +42,9 @@ def args_for(argv):
     commands.add_parser("setup-local", help="엑셀과 키 설정을 오프라인에서 연결")
     commands.add_parser("status", help="기관별 엑셀 계좌 및 API 등록 기록")
     commands.add_parser("evidence-collect", help="공개 DART 공시 후보 수집")
-    commands.add_parser("remote-access", help="다른 기기 접속 설정이 켜졌는지 확인")
+    remote = commands.add_parser("remote-access", help="다른 기기 접속 설정 확인, 주소를 QR·클립보드로 옮기기")
+    remote.add_argument("--qr", action="store_true", help="다른 기기의 카메라로 읽을 주소 QR을 이 터미널에 그린다")
+    remote.add_argument("--copy", action="store_true", help="다른 기기용 주소를 이 Mac의 클립보드에 복사한다 (화면에는 찍지 않음)")
     alert_cmd = commands.add_parser("alerts", help="현금 하한·편중 상한·미국 반도체 급락 경보를 점검해 기록")
     alert_cmd.add_argument("--notify", action="store_true", help="새로 생긴 경보를 Mac 알림으로 표시")
     filings = commands.add_parser("filings", help="시장 전체 정기공시 목록과 제출기한 (보유 대조는 로컬에서만)")
@@ -137,15 +139,37 @@ def run(argv, directory, source_root=None):
     if args.cmd == "evidence-collect":
         print(evidence.collect(package))
     elif args.cmd == "remote-access":
-        from . import view as _view
-        print("다른 기기 접속", _view.remote_settings(package)[1])
+        from . import dashboard_launcher as _launcher, qr_code as _qr, view as _view
+        gate, why = _view.remote_settings(package)
+        print("다른 기기 접속", why)
         try:
-            from . import dashboard_launcher as _launcher
             port = _launcher.preferred_port(package)
             print(f"대시보드 포트 {port} · Tailscale 연결 명령: tailscale serve --bg {port}")
         except Exception:
             print("대시보드 포트를 확인하지 못했습니다. Mac 북마크 주소의 127.0.0.1 뒤 숫자를 쓰세요.")
         print("설정 파일을 고치면 바로 반영됩니다. 코드를 새로 받은 뒤에는 dashboard --open 으로 한 번 다시 실행하세요.")
+        refused = _view.remote_refusals(package)[-5:]
+        if refused:
+            print("최근 거부 기록 (UTC, 주소와 토큰은 적지 않음):")
+            for row in refused:
+                seen = f" · 들어온 로그인 {row['login']}" if isinstance(row.get("login"), str) else ""
+                print(f"  {row.get('at', '시각 없음')} · {row['reason']}{seen}")
+        if args.qr or args.copy:
+            if gate is None:
+                raise ValueError("다른 기기 접속이 꺼져 있어 주소를 만들 수 없습니다. 위 설정 상태를 먼저 고치세요.")
+            # 주소에는 토큰이 들어 있다. 글자로는 찍지 않는다.
+            address = _launcher.remote_entry(_launcher.identity(package), gate["host"])
+            if args.qr:
+                if not sys.stdout.isatty():
+                    raise ValueError("QR은 터미널에서 직접 실행할 때만 그립니다. 파일이나 다른 프로그램으로 넘기는 출력에는 그리지 않습니다.")
+                print(_qr.terminal(_qr.matrix(address)))
+                print("다른 기기의 카메라로 읽어 연 뒤 북마크해 두세요. 읽은 다음에는 터미널 화면을 지웁니다 (clear 또는 ⌘K).")
+            if args.copy:
+                try:
+                    subprocess.run(["/usr/bin/pbcopy"], input=address.encode(), check=True, capture_output=True)
+                except (OSError, subprocess.CalledProcessError):
+                    raise ValueError("이 Mac의 클립보드에 복사하지 못했습니다.") from None
+                print("다른 기기용 주소를 클립보드에 복사했습니다. 같은 Apple 계정의 기기에서 바로 붙여 넣거나 직접 옮기세요.")
     elif args.cmd == "alerts":
         # 함수 안에서 모듈 수준 이름을 가리지 않도록 별칭으로 가져온다.
         from agents import intelligence as _intel

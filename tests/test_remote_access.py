@@ -134,3 +134,71 @@ def test_settings_changes_apply_without_restarting_the_server(tmp_path):
         assert ask(server, path, [("Host", f"127.0.0.1:{server.server_port}")])[0] == 200
     finally:
         server.shutdown()
+
+
+def test_refused_remote_requests_leave_a_reason_but_never_the_address(tmp_path):
+    server, token = start(tmp_path, {"host": HOST, "identities": [ME]})
+    package = tmp_path.resolve() / "project" / "private_accounts"
+    try:
+        status, page = ask(server, "/", via_proxy())
+        assert status == 404 and "remote-access --qr" in page
+        assert ask(server, f"/{token}/live.js", via_proxy(login="Other@Example.com"))[0] == 404
+        assert ask(server, f"/{token}/live.js", via_proxy(host="evil.example.com"))[0] == 404
+        assert ask(server, "/favicon.ico", via_proxy())[0] == 404
+        # 이 Mac에서 주소를 잘못 넣은 요청과 통과한 요청은 적지 않는다.
+        local = ask(server, "/nope", [("Host", f"127.0.0.1:{server.server_port}")])
+        assert local[0] == 404 and "remote-access" not in local[1]
+        assert ask(server, f"/{token}/live.js", via_proxy())[0] == 200
+    finally:
+        server.shutdown()
+    rows = view.remote_refusals(package)
+    assert [row["reason"] for row in rows] == [
+        "관문은 통과했으나 토큰 주소가 다름", "허용 목록에 없는 로그인", "설정한 주소와 다른 주소로 들어옴"]
+    assert [row.get("login") for row in rows] == [None, "other@example.com", None]
+    saved = (package / ".local" / view.REMOTE_LOG).read_text()
+    assert token not in saved and "live.js" not in saved
+    assert (package / ".local" / view.REMOTE_LOG).stat().st_mode & 0o777 == 0o600
+
+
+def test_refusal_record_is_short_and_ignores_unprintable_logins(tmp_path):
+    server, token = start(tmp_path, {"host": HOST, "identities": [ME]})
+    package = tmp_path.resolve() / "project" / "private_accounts"
+    try:
+        for _ in range(5):
+            ask(server, "/", via_proxy())
+        ask(server, f"/{token}/live.js", via_proxy(login="a b@example.com"))
+    finally:
+        server.shutdown()
+    rows = view.remote_refusals(package)
+    assert len(rows) == 2 and "login" not in rows[1]
+    assert view.remote_refusals(tmp_path / "missing") == []
+
+
+def cli(tmp_path, monkeypatch, config, *flags):
+    from private_accounts import __main__ as main
+    package = tmp_path.resolve() / "project" / "private_accounts"
+    (package / ".local").mkdir(parents=True, mode=0o700)
+    if config is not None:
+        (package / ".local" / view.REMOTE_FILE).write_text(json.dumps(config))
+        (package / ".local" / view.REMOTE_FILE).chmod(0o600)
+    copied = []
+    monkeypatch.setattr(main.subprocess, "run", lambda cmd, **kw: copied.append((cmd, kw["input"].decode())))
+    main.run(["remote-access", *flags], tmp_path.resolve() / "private", package.parent)
+    return copied
+
+
+def test_copy_puts_the_remote_address_on_the_clipboard_without_printing_it(tmp_path, monkeypatch, capsys):
+    copied = cli(tmp_path, monkeypatch, {"host": HOST, "identities": [ME]}, "--copy")
+    (command, address), = copied
+    assert command == ["/usr/bin/pbcopy"]
+    assert address.startswith(f"https://{HOST}/") and address.endswith("/desk/manager")
+    token = address.split("/")[3]
+    assert len(token) == 64 and token not in capsys.readouterr().out
+
+
+def test_qr_is_drawn_only_on_a_terminal_and_needs_remote_access_on(tmp_path, monkeypatch, capsys):
+    with pytest.raises(ValueError, match="터미널에서 직접"):
+        cli(tmp_path, monkeypatch, {"host": HOST, "identities": [ME]}, "--qr")
+    assert "█" not in capsys.readouterr().out
+    with pytest.raises(ValueError, match="꺼져 있어"):
+        cli(tmp_path / "off", monkeypatch, None, "--copy")

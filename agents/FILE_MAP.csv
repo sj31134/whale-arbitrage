@@ -856,3 +856,5 @@ shared,tests/test_alerts.py,,shared
 shared,tests/test_remote_access.py,,shared
 shared,private_accounts/access_token.py,,shared
 shared,tests/test_access_token.py,,shared
+shared,private_accounts/qr_code.py,,shared
+shared,tests/test_qr_code.py,,shared

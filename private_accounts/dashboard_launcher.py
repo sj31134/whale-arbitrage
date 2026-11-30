@@ -52,6 +52,11 @@ def entry(key, port=None):
     return f"http://127.0.0.1:{PORT if port is None else port}/{proof(key, 'manager-route')}/desk/manager"
 
 
+def remote_entry(key, host):
+    """다른 기기에서 여는 주소. 화면이나 기록에 찍지 않고 QR 그리기와 클립보드 복사에만 쓴다."""
+    return f"https://{host}/{proof(key, 'manager-route')}/desk/manager"
+
+
 def build_id(package):
     # Use source bytes so Finder can upgrade a running instance after a checkout or an edit.
     files = [*package.glob("*.py"), package / "monitor.css", package / "live.js", package / "launcher.js",

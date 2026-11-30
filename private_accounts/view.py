@@ -4,7 +4,7 @@ import re
 import secrets
 import sqlite3
 import threading
-from datetime import datetime
+from datetime import datetime, timezone
 from html import escape
 from pathlib import Path
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -20,6 +20,7 @@ from .store import CRYPTO, PROVIDERS, database, positions, profiles
 
 REMOTE_FILE = "remote_access.json"
 REMOTE_HEADER = "Tailscale-User-Login"
+REMOTE_LOG = "remote_access_log.json"
 # 이 가운데 하나라도 있으면 다른 기기에서 프록시를 거쳐 온 요청으로 본다.
 FORWARDED = ("X-Forwarded-For", "X-Forwarded-Host", "X-Forwarded-Proto", "Forwarded", "X-Real-Ip",
              "Cf-Connecting-Ip", "Cf-Ray", "Cf-Access-Jwt-Assertion", "Cf-Access-Authenticated-User-Email",
@@ -136,6 +137,15 @@ padding:.35rem;border-bottom:1px solid #dde5e3}th:first-child,td:first-child{tex
             + "<details><summary>수집 당시 계좌 원장</summary>" + "".join(cards) + "</details></main></html>").encode()
 
 
+def remote_refusals(package):
+    """다른 기기에서 온 요청을 거부한 최근 기록. 사유만 있고 주소와 토큰은 없다."""
+    try:
+        rows = intelligence.private_json(package, REMOTE_LOG, [])
+    except (OSError, ValueError):
+        return []
+    return [row for row in rows if isinstance(row, dict) and isinstance(row.get("reason"), str)][-20:] if isinstance(rows, list) else []
+
+
 def server(directory, port=8765, package=None, *, identity_key=None):
     route = "/" + (dashboard_launcher.proof(identity_key, "manager-route")
                    if identity_key is not None else secrets.token_urlsafe(32))
@@ -156,6 +166,29 @@ def server(directory, port=8765, package=None, *, identity_key=None):
             remote_state["gate"] = remote_gate(package) if stamp is not None else None
             remote_state["stamp"] = stamp
         return remote_state["gate"]
+
+    refusal_seen = {}
+
+    def note_refusal(reason, login=None):
+        """원격 요청을 거부한 사유를 남긴다. 요청 주소와 토큰은 적지 않는다. 같은 사유는 10초에 한 번만 적는다."""
+        if package is None:
+            return
+        now = datetime.now(timezone.utc)
+        last = refusal_seen.get(reason)
+        if last is not None and (now - last).total_seconds() < 10:
+            return
+        refusal_seen[reason] = now
+        entry = {"at": now.isoformat(timespec="seconds"), "reason": reason}
+        if login is not None and re.fullmatch(r"[\x21-\x7e]{1,64}", login):
+            entry["login"] = login
+
+        def update(old):
+            rows = [row for row in old if isinstance(row, dict)][-19:] if isinstance(old, list) else []
+            return rows + [entry]
+        try:
+            intelligence.update_json(package, REMOTE_LOG, [], update)
+        except (OSError, ValueError):
+            pass
 
     launcher_nonce = secrets.token_urlsafe(32)
     native_unavailable = threading.Event()
@@ -182,26 +215,45 @@ def server(directory, port=8765, package=None, *, identity_key=None):
         def local(self):
             return self.headers.get("Host") == f"127.0.0.1:{self.server.server_port}" and not self.forwarded()
 
-        def remote(self):
-            """설정된 주소로, 허용한 로그인이 Tailscale Serve를 거쳐 온 요청만 인정한다."""
+        def remote_refusal(self):
+            """다른 기기 요청을 받지 않는 사유와 그때 본 로그인. 통과하면 (None, None). 응답에는 싣지 않고 기록에만 쓴다."""
             gate = current_gate()
-            if gate is None or not self.forwarded():
-                return False
+            if gate is None:
+                return "원격 접속 설정이 꺼져 있음", None
             host = self.headers.get("Host")
             # 프록시가 Host를 그대로 넘기든 127.0.0.1로 바꾸든, 사용자가 연 주소가 설정과 같아야 한다.
             named = host == gate["host"] or (host == f"127.0.0.1:{self.server.server_port}"
                                              and self.headers.get("X-Forwarded-Host") == gate["host"])
             if not named:
-                return False
+                return "설정한 주소와 다른 주소로 들어옴", None
             if gate["mode"] == "cloudflare_access":
                 tokens = self.headers.get_all(access_token.HEADER) or []
                 if len(tokens) != 1:
-                    return False
+                    return "로그인 토큰 헤더가 없거나 여러 개", None
                 keys = gate["keys"]
                 email = access_token.verify(tokens[0].strip(), keys.key_for, issuer=keys.issuer, audience=gate["audience"])
-                return email is not None and email in gate["people"]
-            return (len(self.headers.get_all(REMOTE_HEADER) or []) == 1
-                    and self.headers.get(REMOTE_HEADER).strip().casefold() in gate["people"])
+                if email is None:
+                    return "로그인 토큰 검증 실패", None
+                return (None, None) if email in gate["people"] else ("허용 목록에 없는 로그인", email)
+            logins = self.headers.get_all(REMOTE_HEADER) or []
+            if len(logins) != 1:
+                return "Tailscale 로그인 헤더가 없거나 여러 개", None
+            login = logins[0].strip().casefold()
+            return (None, None) if login in gate["people"] else ("허용 목록에 없는 로그인", login)
+
+        def remote(self):
+            """설정된 주소로, 허용한 로그인이 Tailscale Serve를 거쳐 온 요청만 인정한다."""
+            return self.forwarded() and self.remote_refusal()[0] is None
+
+        def refuse(self):
+            """받지 않은 요청이 다른 기기에서 온 것이면 사유를 남긴다. 화면에는 사유를 구분해 보여 주지 않는다."""
+            if not self.forwarded():
+                return False
+            reason, login = self.remote_refusal()
+            # 브라우저가 스스로 찾는 아이콘 요청은 주소를 잘못 넣은 것이 아니므로 적지 않는다.
+            if reason is not None or not re.fullmatch(r"/(favicon\.ico|apple-touch-icon[a-z0-9-]*\.png)", urlsplit(self.path).path):
+                note_refusal(reason or "관문은 통과했으나 토큰 주소가 다름", login)
+            return True
 
         def allowed(self, path, expected):
             return (self.local() or self.remote()) and hmac.compare_digest(path.encode(), expected.encode())
@@ -294,10 +346,14 @@ def server(directory, port=8765, package=None, *, identity_key=None):
             risks_rt = self.allowed(parts.path, route + "/risks")
             room = desks.get(parts.path)
             if not (details or home or portfolio or journal or replay or quant or strategies or discover or contrarian_rt or tournament_rt or risks_rt or (room and self.allowed(parts.path, route + "/desk/" + room))):
+                hint = ('<p>다른 기기에서는 토큰이 든 전체 주소로 열어야 합니다. Mac의 프로젝트 폴더에서 '
+                        '<code>python3 -m private_accounts remote-access --qr</code>을 실행해 나온 QR을 이 기기의 카메라로 읽으세요. '
+                        '그래도 이 화면이 나오면 Mac에서 <code>python3 -m private_accounts remote-access</code>로 거부 사유를 확인합니다.</p>'
+                        if self.refuse() else
+                        '<p>Mac의 프로젝트 폴더에서 <code>python3 -m private_accounts dashboard --open</code>을 '
+                        '실행하면 현재 세션의 투자 매니저가 열립니다.</p>')
                 self.reply(404, ('<!doctype html><html lang="ko"><meta charset="utf-8"><title>대시보드 주소 확인</title>'
-                                 '<h1>이 주소로는 대시보드를 열 수 없습니다</h1>'
-                                 '<p>Mac의 프로젝트 폴더에서 <code>python3 -m private_accounts dashboard --open</code>을 '
-                                 '실행하면 현재 세션의 투자 매니저가 열립니다.</p></html>').encode())
+                                 '<h1>이 주소로는 대시보드를 열 수 없습니다</h1>' + hint + '</html>').encode())
                 return
             try:
                 query = {k: v[0] for k,v in parse_qs(parts.query, max_num_fields=24).items()}
@@ -352,6 +408,7 @@ def server(directory, port=8765, package=None, *, identity_key=None):
             expected = route + "/desk/" + room + "/" + action if room else route + "/manage"
             launcher = self.is_launcher()
             if not launcher and not self.allowed(self.path, expected):
+                self.refuse()
                 self.send_error(404)
                 return
             origin = f"http://127.0.0.1:{self.server.server_port}" if self.local() else "https://" + current_gate()["host"]
