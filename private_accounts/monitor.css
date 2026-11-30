@@ -549,3 +549,8 @@ td.amount-loss{color:var(--loss);font-weight:600}
 #attribution h3{margin:16px 0 8px;font-variant-numeric:tabular-nums}
 #attribution td:nth-child(n+2){text-align:right;font-variant-numeric:tabular-nums}
 #attribution th:nth-child(n+2){text-align:right}
+
+/* ───────── 위험 시나리오 비교 ───────── */
+#scenarios td:nth-child(n+2),#scenarios th:nth-child(n+2){text-align:right;font-variant-numeric:tabular-nums}
+#scenarios tfoot th{background:var(--surface-2);color:var(--ink);font-size:.8125rem;white-space:normal}
+#scenarios tfoot td{font-weight:650;border-top:1px solid var(--line-strong)}

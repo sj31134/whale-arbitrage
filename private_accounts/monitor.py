@@ -140,14 +140,21 @@ def concentration_panel(positions, package, route, limits):
     return "".join(out) + "</section>"
 
 
-def stress_panel(positions, route, scenario):
-    presets = {
-        "pullback": ("조정 가정", {"equities": -10, "crypto": -20, "real_estate": -5, "cash": 0}),
-        "severe": ("급락 가정", {"equities": -30, "crypto": -50, "real_estate": -20, "cash": 0}),
-        "combined": ("복합 위기 (금리·상관1·디페깅)", {"equities": -35, "crypto": -55, "real_estate": -20, "cash": 0}),
-    }
-    name, shocks = presets.get(scenario, presets["pullback"])
-    is_combined = scenario == "combined"
+STRESS_PRESETS = {
+    "pullback": ("조정 가정", {"equities": -10, "crypto": -20, "real_estate": -5, "cash": 0}),
+    "severe": ("급락 가정", {"equities": -30, "crypto": -50, "real_estate": -20, "cash": 0}),
+    "combined": ("복합 위기 (금리·상관1·디페깅)", {"equities": -35, "crypto": -55, "real_estate": -20, "cash": 0}),
+}
+# 비교판에만 쓰는 가정. 과거 급락의 대략적인 폭을 본뜬 값이며 예측이 아니다. 코인과 실물 값은 임의 가정이다.
+ERA_PRESETS = {
+    "era2022": ("2022 긴축형 가정", {"equities": -25, "crypto": -65, "real_estate": -10, "cash": 0}),
+    "era2020": ("2020 급락형 가정", {"equities": -34, "crypto": -50, "real_estate": -10, "cash": 0}),
+    "era2008": ("2008 위기형 가정", {"equities": -55, "crypto": -70, "real_estate": -20, "cash": 0}),
+}
+
+
+def stress_buckets(positions, shocks, is_combined=False):
+    """계좌·통화별로 가정한 가격 충격의 손익 기여(계좌 안 비중 기준 %p)를 계산한다."""
     buckets = {}
     for p in positions:
         key = (p["provider"], p["account"], p["currency"])
@@ -183,6 +190,56 @@ def stress_panel(positions, route, scenario):
             row_shock = -5 if is_combined else 0
         b["change"] += weight * row_shock / 100
         b["conservative"] += weight * row_shock / 100
+    return buckets
+
+
+def scenario_board(positions, limits):
+    """모든 가정을 계좌별로 나란히 놓고, 원화 환산이 되면 충격 뒤 현금 비중까지 보여 준다."""
+    presets = {**STRESS_PRESETS, **ERA_PRESETS}
+    results = {key: stress_buckets(positions, shocks, key == "combined") for key, (_, shocks) in presets.items()}
+    accounts = sorted({key for buckets in results.values() for key in buckets})
+    out = ['<section id="scenarios" data-watch><h2>위험 시나리오 비교</h2>'
+           "<p>같은 보유에 여러 가격 충격 가정을 한꺼번에 적용했습니다. 값은 계좌 안 비중 기준의 손익 기여(%p)이고, "
+           "미분류 증권은 주식 충격으로 본 보수치입니다. 환율·차입·거래 비용은 고정한 가정이며 예측이 아닙니다.</p>"]
+    if not accounts:
+        return "".join(out) + '<p class="action-empty">평가할 보유 자료가 없습니다.</p></section>'
+    out.append('<div class="comparison"><table><thead><tr><th>계좌 · 평가통화</th>'
+               + "".join(f"<th>{e(label)}</th>" for label, _ in presets.values()) + "</tr></thead><tbody>")
+    for key in accounts:
+        provider, alias, currency = key
+        cells = []
+        for name in presets:
+            b = results[name].get(key)
+            ready = b is not None and (b["coverage"] > 0 or b["conservative"] != 0)
+            cells.append(f'<td>{b["conservative"]:+.2f}%p</td>' if ready else "<td>산정 보류</td>")
+        out.append(f'<tr><td>{e(store.PROVIDERS[provider])} · {e(alias)} · {e(currency)}</td>{"".join(cells)}</tr>')
+    out.append("</tbody>")
+    total, cash, by_account = limits.get("total_krw"), limits.get("cash_krw"), limits.get("account_totals") or {}
+    if total and cash is not None and by_account:
+        total, cash = Decimal(str(total)), Decimal(str(cash))
+        change_row, cash_row = [], []
+        for name in presets:
+            loss = sum((Decimal(str(by_account[key])) * results[name][key]["conservative"] / 100
+                        for key in accounts if key in by_account and key in results[name]), Decimal(0))
+            after = total + loss
+            change_row.append(f"<td>{loss * 100 / total:+.2f}%</td>")
+            cash_row.append(f'<td>{cash * 100 / after:.1f}%</td>' if after > 0 else "<td>산정 보류</td>")
+        out.append(f'<tfoot><tr><th>전체 평가액 변화(원화 환산, 근사)</th>{"".join(change_row)}</tr>'
+                   f'<tr><th>충격 뒤 현금 비중 (지금 {cash * 100 / total:.1f}%)</th>{"".join(cash_row)}</tr></tfoot>')
+        out.append("</table></div>")
+    else:
+        out.append("</table></div><p><small>전체 평가액 변화와 충격 뒤 현금 비중은 원화 환산(환율·예수금 입력)이 끝나면 나옵니다.</small></p>")
+    out.append('<details><summary>가정한 충격 폭</summary><ul>' + "".join(
+        f'<li>{e(label)} · 주식 {shocks["equities"]}% / 코인 {shocks["crypto"]}% / 실물 {shocks["real_estate"]}% / 현금 0%</li>'
+        for label, shocks in presets.values()) + "</ul></details>")
+    return "".join(out) + "</section>"
+
+
+def stress_panel(positions, route, scenario):
+    presets = STRESS_PRESETS
+    name, shocks = presets.get(scenario, presets["pullback"])
+    is_combined = scenario == "combined"
+    buckets = stress_buckets(positions, shocks, is_combined)
     out = ['<section id="stress" data-watch><h2>보유분 하방 스트레스</h2><div class="chips">']
     for k, (label, _) in presets.items():
         out.append(f'<a class="chip" href="{e(route)}/portfolio?stress={k}#stress">{label}</a>')
@@ -428,7 +485,7 @@ def render(directory, package, route, csrf, query):
         '<header><div><strong>Whale Tracking</strong><small>로컬 전용 · 직접 거래 보류</small></div></header>',
         chat_page.navigation(route, "portfolio"), '<main><div class="chips"><a class="chip" href="#tax-audit">2026 절세·12월 점검</a><a class="chip" href="#live-values">보유 종목 현재가</a><a class="chip" href="#holdings">보유 현황</a><a class="chip" href="#price-history">가격 이력</a>'
         '<a class="chip" href="#analysts">정보 분석</a><a class="chip" href="#calendar">현금 일정</a>'
-        '<a class="chip" href="#stress">하방 스트레스</a><a class="chip" href="#attribution">성과 기여도</a><a class="chip" href="#performance">입출금 조정 성과</a>'
+        '<a class="chip" href="#stress">하방 스트레스</a><a class="chip" href="#scenarios">시나리오 비교</a><a class="chip" href="#attribution">성과 기여도</a><a class="chip" href="#performance">입출금 조정 성과</a>'
         f'<a class="chip" href="{e(route)}/accounts">계좌 원장</a></div>',
         '<section><div class="spread"><div><h1>투자 관리</h1></div>',
         f'<div class="chips"><a class="chip" href="{e(route)}/portfolio">계좌 다시 읽기</a>'
@@ -454,6 +511,7 @@ def render(directory, package, route, csrf, query):
     out.append(chat_page.market_panel(package))
     out.append(daily_panel(package, route + "/portfolio"))
     out.append(stress_panel(positions, route, query.get("stress")))
+    out.append(scenario_board(positions, limits))
     out.append(performance_attribution.panel(package))
     out.append(account_performance.panel(package, route, csrf))
     if chosen:

@@ -668,7 +668,7 @@
 </details>
 
 <details>
-<summary>공용 운영·투자 (280개)</summary>
+<summary>공용 운영·투자 (281개)</summary>
 
 - `.agents/`
   - `skills/`
@@ -1015,6 +1015,7 @@
   - [test_price_history.py](<../tests/test_price_history.py>)
   - [test_private_accounts.py](<../tests/test_private_accounts.py>)
   - [test_research_book.py](<../tests/test_research_book.py>)
+  - [test_scenario_board.py](<../tests/test_scenario_board.py>)
   - [test_work.py](<../tests/test_work.py>)
 - [whale_tracking_research.code-workspace](<../whale_tracking_research.code-workspace>)
 - [코인_데이터스키마_구조.xlsx](<../코인_데이터스키마_구조.xlsx>)
