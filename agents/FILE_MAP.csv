@@ -853,3 +853,4 @@ shared,tests/test_performance_attribution.py,,shared
 shared,tests/test_scenario_board.py,,shared
 shared,private_accounts/alerts.py,,shared
 shared,tests/test_alerts.py,,shared
+shared,tests/test_remote_access.py,,shared

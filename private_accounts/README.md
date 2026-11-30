@@ -86,6 +86,25 @@ Finder에서 `private_accounts/open_dashboard.command`를 열거나 저장소 �
 
 Finder 실행 파일은 같은 프로젝트의 이전 서버를 식별해 교체하고 고정 북마크를 유지한다. 대시보드가 열려 있는 동안 공개 시세와 변수를 자동 수집한다. 수량은 엑셀·CSV 또는 마지막 인증 잔고의 기준시각을 따른다. 거래소 수량을 새로 확인할 때는 기존 `sync` 명령을 사용한다. [정보 범주와 실행 방법](../data/analysts/README.md)
 
+### 다른 기기에서 보기 (Tailscale 사설망)
+
+기본값은 꺼짐이다. 서버는 언제나 `127.0.0.1`에서만 듣는다. 같은 Mac에서 도는 Tailscale Serve가 내 사설망(tailnet) 안의 기기에서 온 요청만 넘겨주고, 대시보드는 그 요청의 로그인 이름이 설정 파일에 있을 때만 받는다. 토큰 주소는 그대로 필요하다. 인터넷에 공개되지 않으며 `tailscale funnel`(공개)은 쓰지 않는다.
+
+1. Mac과 볼 기기에 Tailscale을 설치하고 같은 계정으로 로그인한다.
+2. Mac에서 `tailscale serve --bg 8765`를 실행한다. 출력된 `https://<기기>.<tailnet>.ts.net`이 접속 주소다. (App Store판은 `/Applications/Tailscale.app/Contents/MacOS/Tailscale serve --bg 8765`)
+3. `private_accounts/.local/remote_access.json`을 만들고 권한을 600으로 둔다.
+
+   ```json
+   {"host": "<기기>.<tailnet>.ts.net", "identities": ["<내 Tailscale 로그인>"]}
+   ```
+4. 대시보드를 다시 연다. 다른 기기에서는 Mac 북마크 주소의 `http://127.0.0.1:8765`만 `https://<기기>.<tailnet>.ts.net`으로 바꿔 연다. 토큰이 든 주소는 직접 옮기고 채팅·메모 공유·Git에 적지 않는다.
+5. 끄려면 `tailscale serve reset`을 실행하고 설정 파일을 지운다.
+
+- 통과 조건: 설정한 주소, 목록에 있는 로그인 헤더 한 개, 토큰 주소. 하나라도 어긋나면 404다. 프록시를 거친 흔적(`X-Forwarded-*`)이 있는데 로그인 헤더가 없으면 Mac 주소로 와도 거부한다.
+- 다른 기기에서도 저장·실행 단추가 동작한다(양식 제출의 Origin은 `https://<설정한 주소>`만 받는다). Mac 브라우저를 여는 실행기(`/start`)는 이 Mac에서만 동작한다.
+- Mac이 켜져 있고 대시보드가 실행 중이어야 한다. 설정 파일은 서버를 시작할 때 한 번 읽는다.
+- 공개 주소에 로그인 화면을 붙이는 방식(Cloudflare Access 등)은 지원하지 않는다. 그 방식은 중간 사업자가 화면 내용을 볼 수 있고, 서명된 로그인 토큰 검증이 따로 필요하다.
+
 ### 점검판, 공시 일정, 경보, 기여도, 시나리오
 
 홈 상황판 맨 위와 계좌 화면에 다섯 가지를 더했다. 모두 이미 저장된 결과를 읽거나 시장 전체 공개 목록만 받는다.

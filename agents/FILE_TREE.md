@@ -668,7 +668,7 @@
 </details>
 
 <details>
-<summary>공용 운영·투자 (283개)</summary>
+<summary>공용 운영·투자 (284개)</summary>
 
 - `.agents/`
   - `skills/`
@@ -1016,6 +1016,7 @@
   - [test_performance_attribution.py](<../tests/test_performance_attribution.py>)
   - [test_price_history.py](<../tests/test_price_history.py>)
   - [test_private_accounts.py](<../tests/test_private_accounts.py>)
+  - [test_remote_access.py](<../tests/test_remote_access.py>)
   - [test_research_book.py](<../tests/test_research_book.py>)
   - [test_scenario_board.py](<../tests/test_scenario_board.py>)
   - [test_work.py](<../tests/test_work.py>)

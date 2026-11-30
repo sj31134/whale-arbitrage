@@ -17,6 +17,35 @@ from . import strategy_page, strategy_registry, tournament, tournament_page
 from .store import CRYPTO, PROVIDERS, database, positions, profiles
 
 
+REMOTE_FILE = "remote_access.json"
+REMOTE_HEADER = "Tailscale-User-Login"
+# 이 가운데 하나라도 있으면 다른 기기에서 프록시를 거쳐 온 요청으로 본다.
+FORWARDED = ("X-Forwarded-For", "X-Forwarded-Host", "X-Forwarded-Proto", "Forwarded", "X-Real-Ip",
+             "Cf-Connecting-Ip", "Tailscale-User-Login", "Tailscale-User-Name")
+
+
+def remote_gate(package):
+    """다른 기기 접속 설정(.local/remote_access.json)을 읽는다. 없거나 형식이 틀리면 원격 접속은 꺼진다.
+
+    형식: {"host": "<기기>.<tailnet>.ts.net", "identities": ["내 Tailscale 로그인"]}
+    서버는 계속 127.0.0.1에서만 듣는다. 같은 Mac의 Tailscale Serve가 넣어 주는 로그인 헤더가
+    목록에 있을 때만 통과시키고, 토큰 주소는 그대로 필요하다.
+    """
+    if package is None:
+        return None
+    doc = intelligence.private_json(package, REMOTE_FILE, None)
+    if not isinstance(doc, dict):
+        return None
+    host, people = doc.get("host"), doc.get("identities")
+    label = r"[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?"
+    if (not isinstance(host, str) or len(host) > 253 or not re.fullmatch(rf"{label}(\.{label})+", host)
+            or re.fullmatch(r"[0-9.]+", host) or host.endswith((".localhost", ".local"))
+            or not isinstance(people, list) or not 0 < len(people) <= 5
+            or not all(isinstance(p, str) and re.fullmatch(r"[^@\s]{1,64}@[^@\s]{1,255}", p) for p in people)):
+        return None
+    return dict(host=host, people={p.casefold() for p in people})
+
+
 def workbook_cards(package, info):
     from decimal import Decimal
     if package is None or not (package / "accounts_stocks.xlsx").exists():
@@ -81,6 +110,7 @@ def server(directory, port=8765, package=None, *, identity_key=None):
 
     build = dashboard_launcher.build_id(package) if identity_key is not None else None
     csrf = secrets.token_urlsafe(32)
+    gate = remote_gate(package)
     launcher_nonce = secrets.token_urlsafe(32)
     native_unavailable = threading.Event()
     desks = {route + "/desk/" + key: key for key in research_chat.NAMES}
@@ -100,12 +130,30 @@ def server(directory, port=8765, package=None, *, identity_key=None):
         def log_message(self, *args):
             pass
 
+        def forwarded(self):
+            return any(self.headers.get(name) is not None for name in FORWARDED)
+
+        def local(self):
+            return self.headers.get("Host") == f"127.0.0.1:{self.server.server_port}" and not self.forwarded()
+
+        def remote(self):
+            """설정된 주소로, 허용한 로그인이 Tailscale Serve를 거쳐 온 요청만 인정한다."""
+            if gate is None or not self.forwarded():
+                return False
+            host = self.headers.get("Host")
+            # 프록시가 Host를 그대로 넘기든 127.0.0.1로 바꾸든, 사용자가 연 주소가 설정과 같아야 한다.
+            named = host == gate["host"] or (host == f"127.0.0.1:{self.server.server_port}"
+                                             and self.headers.get("X-Forwarded-Host") == gate["host"])
+            return (named and len(self.headers.get_all(REMOTE_HEADER) or []) == 1
+                    and self.headers.get(REMOTE_HEADER).strip().casefold() in gate["people"])
+
         def allowed(self, path, expected):
-            return (self.headers.get("Host") == f"127.0.0.1:{self.server.server_port}"
-                    and hmac.compare_digest(path.encode(), expected.encode()))
+            return (self.local() or self.remote()) and hmac.compare_digest(path.encode(), expected.encode())
 
         def is_launcher(self):
-            return identity_key is not None and package is not None and self.allowed(self.path, "/start")
+            # Mac의 브라우저를 여는 실행기는 이 Mac에서 온 요청만 받는다.
+            return (identity_key is not None and package is not None and self.local()
+                    and hmac.compare_digest(self.path.encode(), b"/start"))
 
         def launch_page(self, opened=False):
             message = ("Mac 기본 브라우저에 투자 매니저를 열었습니다." if opened else
@@ -161,7 +209,7 @@ def server(directory, port=8765, package=None, *, identity_key=None):
                 threading.Thread(target=self.server.shutdown, daemon=True).start()
 
         def do_GET(self):
-            if identity_key is not None and self.allowed(self.path, "/start/launcher.js"):
+            if identity_key is not None and self.local() and self.allowed(self.path, "/start/launcher.js"):
                 self.reply(200, Path(__file__).with_name("launcher.js").read_bytes(),
                            "application/javascript; charset=utf-8")
                 return
@@ -250,7 +298,7 @@ def server(directory, port=8765, package=None, *, identity_key=None):
             if not launcher and not self.allowed(self.path, expected):
                 self.send_error(404)
                 return
-            origin = f"http://127.0.0.1:{self.server.server_port}"
+            origin = f"http://127.0.0.1:{self.server.server_port}" if self.local() else "https://" + gate["host"]
             if self.headers.get("Origin") != origin or self.headers.get_content_type() != "application/x-www-form-urlencoded":
                 self.forbidden("대시보드를 연 Mac의 브라우저에서 최신 화면을 열고 다시 제출하세요.")
                 return
