@@ -858,3 +858,12 @@ shared,private_accounts/access_token.py,,shared
 shared,tests/test_access_token.py,,shared
 shared,private_accounts/qr_code.py,,shared
 shared,tests/test_qr_code.py,,shared
+shared,agents/skills/README.md,,shared
+shared,agents/skills/wt-dashboard-ui/preview.py,,shared
+shared,scripts/maintenance/install_agent_skills.sh,,shared
+shared,agents/skills/wt-session-workflow/SKILL.md,,shared
+shared,agents/skills/wt-privacy-guard/SKILL.md,,shared
+shared,agents/skills/wt-feature-module/SKILL.md,,shared
+shared,agents/skills/wt-dashboard-ui/SKILL.md,,shared
+shared,agents/skills/wt-remote-access/SKILL.md,,shared
+shared,agents/skills/wt-market-batch-ops/SKILL.md,,shared

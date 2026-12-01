@@ -668,7 +668,7 @@
 </details>
 
 <details>
-<summary>공용 운영·투자 (288개)</summary>
+<summary>공용 운영·투자 (297개)</summary>
 
 - `.agents/`
   - `skills/`
@@ -703,6 +703,21 @@
   - [portfolio.py](<portfolio.py>)
   - [public_variables.py](<public_variables.py>)
   - [research_chat.py](<research_chat.py>)
+  - `skills/`
+    - [README.md](<skills/README.md>)
+    - `wt-dashboard-ui/`
+      - [SKILL.md](<skills/wt-dashboard-ui/SKILL.md>)
+      - [preview.py](<skills/wt-dashboard-ui/preview.py>)
+    - `wt-feature-module/`
+      - [SKILL.md](<skills/wt-feature-module/SKILL.md>)
+    - `wt-market-batch-ops/`
+      - [SKILL.md](<skills/wt-market-batch-ops/SKILL.md>)
+    - `wt-privacy-guard/`
+      - [SKILL.md](<skills/wt-privacy-guard/SKILL.md>)
+    - `wt-remote-access/`
+      - [SKILL.md](<skills/wt-remote-access/SKILL.md>)
+    - `wt-session-workflow/`
+      - [SKILL.md](<skills/wt-session-workflow/SKILL.md>)
 - `app/`
   - [__init__.py](<../app/__init__.py>)
   - [main.py](<../app/main.py>)
@@ -987,6 +1002,7 @@
     - [generate_full_schema_excel.py](<../scripts/maintenance/generate_full_schema_excel.py>)
     - [generate_schema_excel.py](<../scripts/maintenance/generate_schema_excel.py>)
     - [init_subproject_db.py](<../scripts/maintenance/init_subproject_db.py>)
+    - [install_agent_skills.sh](<../scripts/maintenance/install_agent_skills.sh>)
     - [sync_sqlite_to_supabase.py](<../scripts/maintenance/sync_sqlite_to_supabase.py>)
     - [sync_to_supabase.py](<../scripts/maintenance/sync_to_supabase.py>)
   - `tests/`

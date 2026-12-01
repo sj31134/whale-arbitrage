@@ -10,6 +10,21 @@
 
 결과는 `python3 -m private_accounts publish-report <담당>`의 표준 입력으로 게시한다. [투자 매니저](agents/manager/README.md)는 요청에 참여한 분야의 게시 결과 ID를 인용해 합의·충돌·판단 보류 사유를 종합한다. 대시보드는 저장한 보고서, 근거, 계좌와 수집 현황을 표시한다. 새 분석은 로컬에서 작업을 선점한 세션이 실행한다. [보고서 입력 형식](private_accounts/README.md#분석-결과-게시)
 
+## 프로젝트 스킬
+
+작업 종류별 절차서가 [agents/skills/](agents/skills/README.md)에 있다. 어느 도구든 해당 작업 전에 그 `SKILL.md`를 읽고 따른다. 도구의 스킬 폴더에 연결하려면 `scripts/maintenance/install_agent_skills.sh`를 한 번 실행한다.
+
+| 작업 | 스킬 |
+| --- | --- |
+| 작업 시작·접수·검증·커밋·인계 (항상) | [wt-session-workflow](agents/skills/wt-session-workflow/SKILL.md) |
+| 개인 자료·토큰 주소·`.local` 다루기 (항상) | [wt-privacy-guard](agents/skills/wt-privacy-guard/SKILL.md) |
+| 패널·명령·수집 기능 추가 | [wt-feature-module](agents/skills/wt-feature-module/SKILL.md) |
+| 대시보드 화면·디자인 | [wt-dashboard-ui](agents/skills/wt-dashboard-ui/SKILL.md) |
+| 다른 기기 접속 | [wt-remote-access](agents/skills/wt-remote-access/SKILL.md) |
+| 예약 수집·분석 배치 운영·진단 | [wt-market-batch-ops](agents/skills/wt-market-batch-ops/SKILL.md) |
+
+절차가 바뀌면 같은 커밋에서 스킬도 고친다.
+
 ## 작업 범위와 기준 자료
 
 | 담당 | 답할 질문 | 실제 구현과 범위 |
