@@ -41,3 +41,20 @@ def test_panel_orders_by_level_escapes_and_has_an_empty_state():
     items = [dict(level="필수", title="<b>x</b>", detail="d", link="/r/risks", label="열기")]
     html = action_items.panel(items, now=now)
     assert "&lt;b&gt;x&lt;/b&gt;" in html and "필수 1" in html and 'href="/r/risks"' in html
+
+
+def test_missing_morning_briefing_is_a_weekday_reminder(tmp_path):
+    from private_accounts import reports
+    package = tmp_path.resolve() / "private_accounts"
+    (package / ".local").mkdir(parents=True, mode=0o700)
+    tuesday = datetime(2026, 12, 1, 9, 0, tzinfo=intel.KST)
+    assert [i["title"] for i in action_items.briefing_items(package, tuesday, "/r")] == ["오늘 아침 브리핑 미게시"]
+    assert action_items.briefing_items(package, tuesday.replace(hour=8, minute=29), "/r") == []
+    assert action_items.briefing_items(package, datetime(2026, 12, 5, 9, 0, tzinfo=intel.KST), "/r") == []
+    doc = dict(title="아침 브리핑 2026-12-01", as_of="2026-12-01T08:40:00+09:00", status="관찰", conclusion="c",
+               downside="d", revisit="r", sources=[dict(label="s", as_of="2026-12-01T07:00:00+09:00")])
+    reports.publish(package, "equities", dict(doc, title="다른 보고서"))
+    assert action_items.briefing_items(package, tuesday, "/r")
+    reports.publish(package, "equities", doc)
+    assert action_items.briefing_items(package, tuesday, "/r") == []
+    assert action_items.briefing_items(package, tuesday.replace(day=2), "/r")

@@ -20,7 +20,7 @@ k-skill은 프로그램이 아니라 에이전트가 읽는 조회 절차서다.
 
 | 스킬 | 담당 | 쓰는 때 |
 | --- | --- | --- |
-| `multi-asset-morning-briefing` | 매니저 | 국내 08:00 회차 전후의 시장 배경. 매니저 일일 검토의 입력 |
+| `multi-asset-morning-briefing` | 주식 | 국내 08:00 회차 뒤의 시장 배경. 제목 `아침 브리핑 YYYY-MM-DD`로 주식 분석실에 게시(`agents/equities/README.md`의 "아침 브리핑"). 매니저 종합의 입력 |
 | `market-event-impact` | 매니저·주식 | 정례 발표·돌발 사건 전후의 반응 정리. 가설 등록의 근거 |
 | `company-analysis` | 주식 | 발굴·역발상 후보의 재무 3표·사업·일정 검토. "평가 대기" 후보 해소 |
 | `government-bond-analysis` | 매니저(거시) | 한·미 금리, 커브, 금리차, 입찰 일정. 한국은행 키가 없으면 미국 쪽과 공개 페이지 범위만 |
@@ -57,7 +57,8 @@ k-skill의 `SKILL.md`는 첫 단계로 `npx -y @nomadamas/k-skill@0 instruct <�
 /usr/bin/python3 -m private_accounts publish-report <manager|equities|real_estate|crypto|whale|us_small_cap_high_beta>   # 표준 입력으로 JSON 한 건
 ```
 
-- `sources`의 각 항목에 원문 주소와 그 자료의 기준시각을 적는다. `label` 끝에 사용한 스킬 이름을 붙인다(예: `미 재무부 수익률 곡선 · government-bond-analysis`).
+- 매니저(`manager`) 보고서는 분야 보고서 ID를 `inputs`에 넣어야 게시된다. 스킬로 조사한 결과는 먼저 분야 분석실에 올린다.
+- `sources`의 각 항목에 원문 주소와 그 자료의 기준시각을 적는다. 기준시각은 보고서 `as_of`보다 늦을 수 없다. `label` 끝에 사용한 스킬 이름을 붙인다(예: `미 재무부 수익률 곡선 · government-bond-analysis`).
 - 받지 못한 자료는 추정으로 채우지 않고 `status`를 `판단 보류`로 둔다.
 - `downside`에 자료 한계(중계 경유, 대조 여부, 지연)를 적는다.
 - 접수·검증·인계는 `wt-session-workflow`, 개인 자료는 `wt-privacy-guard`.

@@ -91,6 +91,26 @@ def batch_items(package, now, base):
     return out
 
 
+BRIEFING = "아침 브리핑"
+
+
+def briefing_items(package, now, base):
+    """평일 08:30 이후 오늘 기준시각의 아침 브리핑 보고서가 없으면 알린다. 제목이 '아침 브리핑'으로 시작하는 보고서를 본다."""
+    from . import reports
+
+    if now.weekday() >= 5 or (now.hour, now.minute) < (8, 30):
+        return []
+    for row in reports.read(package).values():
+        try:
+            day = datetime.fromisoformat(row["as_of"]).astimezone(intel.KST).date()
+        except (KeyError, TypeError, ValueError):
+            continue
+        if day == now.date() and str(row.get("title", "")).startswith(BRIEFING):
+            return []
+    return [_item("참고", "오늘 아침 브리핑 미게시", "밤사이 시장 배경을 정리한 보고서가 아직 없습니다. 에이전트에게 아침 브리핑을 요청합니다.",
+                  f"{base}/desk/equities", "주식 분석실")]
+
+
 def filing_items(package, now, base):
     """공시 목록을 받은 적이 없거나 오래됐으면 알린다."""
     from . import filing_calendar
@@ -109,6 +129,7 @@ def collect(package, *, limits=None, base="", now=None):
     for source in (lambda: limit_items(limits, base),
                    lambda: hypothesis_items(research_book.entries(package), now.date(), base),
                    lambda: batch_items(package, now, base),
+                   lambda: briefing_items(package, now, base),
                    lambda: filing_items(package, now, base)):
         try:
             items += source()
