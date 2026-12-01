@@ -96,15 +96,17 @@ OK_STATES = {"수집 완료", "확인", "완료 일봉", "수신", "완료일 �
 
 def failure_reasons(receipt):
     """배치 기록에서 받지 못한 원천을 이유별로 묶는다. 공개 원천 이름과 상태만 쓴다."""
-    groups = {"키·연락처 필요": [], "연결 실패": [], "그 밖의 미수신": []}
+    groups = {"키·연락처 필요": [], "연결 실패": [], "로컬 자료 갱신 필요": [], "그 밖의 미수신": []}
     def add(name, state):
         if not isinstance(state, str) or state in OK_STATES:
             return
         if any(word in state for word in ("키 필요", "토큰 필요", "SEC_USER_AGENT")):
             groups["키·연락처 필요"].append(name.rsplit("/", 1)[-1])
-        elif any(word in state for word in ("연결 실패", "DNS", "시간 초과", "HTTP 5")):
+        elif any(word in state for word in ("연결 실패", "DNS", "시간 초과", "HTTP 5", "수신 실패", "전송 중단")):
             groups["연결 실패"].append(name.rsplit("/", 1)[-1])
-        elif "관측 기준일 경과" not in state:
+        elif "관측 기준일 경과" in state:
+            groups["로컬 자료 갱신 필요"].append(name.rsplit("/", 1)[-1])
+        else:
             groups["그 밖의 미수신"].append(name.rsplit("/", 1)[-1])
     for section in ("quotes", "screens", "macro_fetch", "analysts", "variables"):
         for name, state in (receipt.get(section) or {}).items():
@@ -136,7 +138,7 @@ def batch_status(package, *, now=None, base=None, csrf=None):
                    '<small>예약 회차와 별도로 기록합니다. 몇 분 걸리며 끝나면 아래 최근 배치가 바뀝니다.</small></form>')
     for market, row in manual.items():
         if market in MARKET and row.get("state") == "running":
-            out.append(f'<p><b>{MARKET[market]} 수동 수집·분석 진행 중</b> · 시작 {e(when(row.get("started_utc")))}</p>')
+            out.append(f'<p><b>{MARKET[market]} 수동 수집·분석 진행 또는 대기 중</b> · 시작 {e(when(row.get("started_utc")))}</p>')
         elif market in MARKET and row.get("finished_utc"):
             out.append(f'<p><small>{MARKET[market]} 수동 실행 {e(when(row.get("finished_utc")))} 종료 · '
                        f'{"완료" if row.get("exit_code") == 0 else "일부 미완료"}</small></p>')

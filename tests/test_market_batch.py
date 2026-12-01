@@ -59,8 +59,23 @@ def test_scheduled_entry_point_records_each_stage_and_retry(tmp_path, monkeypatc
     assert result["macro_available"] == {"M": stamp}
     assert analysis_calls == [(market, days, "M")]
     assert batch.report(result) == 0
-    etn_missing = dict(result, history=dict(result["history"], etn={"status": "KRX API 키 필요", "checked": False}))
-    assert batch.report(etn_missing) == 2
+    # 키를 넣지 않은 원천은 실패가 아니라 설정 대기다. 원천 연결 실패는 계속 미완료다.
+    etn_missing = dict(result, history=dict(result["history"], etn={"status": "KRX ETN 조회 키 필요", "checked": False}))
+    assert batch.report(etn_missing) == 0
+    etn_down = dict(result, history=dict(result["history"], etn={"status": "원천 연결 실패", "checked": True}))
+    assert batch.report(etn_down) == 2
+    keys = dict(result, analysts={"fundamentals/dart": "DART 조회 키 필요", "fundamentals/edgar":
+                                  "HTTP 403 · SEC_USER_AGENT 운영 연락처 설정 확인", "fundamentals/registry":
+                                  "로컬 자료 읽음 · 관측 기준일 경과", "macro/UNRATE": "수집 완료"})
+    assert batch.report(keys) == 0
+    assert batch.report(dict(keys, analysts={**keys["analysts"], "macro/UNRATE": "원천 응답 시간 초과"})) == 2
+    waiting = dict(result, analysis=dict(status="partial", stages={"risk": {"status": "partial"},
+                                                                    "tournament": {"status": "complete"}}))
+    assert batch.report(waiting) == 0
+    for row in ({"status": "error"}, {"status": "blocked", "reason": "target_scan_missing"}):
+        assert batch.report(dict(result, analysis=dict(status="partial", stages={"risk": row}))) == 2
+    superseded = dict(status="partial", stages={"risk": {"status": "blocked", "reason": "newer_batch"}})
+    assert batch.report(dict(result, analysis=superseded)) == 0
     def unavailable(_, **kw):
         raise OSError("private detail must stay out of the batch record")
     monkeypatch.setattr(batch.intelligence, "collect", unavailable)
@@ -156,3 +171,21 @@ def test_only_current_complete_provider_receipts_can_be_reused(tmp_path, monkeyp
     depth["rows"][0]["observed"] = expired
     intelligence.update_json(tmp_path, batch.public_variables.CACHE, {}, lambda _: {"depth": depth})
     assert not batch._existing_variables(tmp_path, now)
+
+
+def test_slow_fred_series_received_today_is_reused_after_a_failed_retry(tmp_path, monkeypatch):
+    from datetime import timedelta
+    now = datetime.now(intelligence.KST)
+    sources = [{"id": "UNRATE", "kind": "fred", "url": "https://fred.example"},
+               {"id": "rss", "kind": "rss", "url": "https://rss.example"}]
+    monkeypatch.setattr(intelligence, "catalog", lambda: [{"id": "macro", "stale_days": 60, "sources": sources}])
+    ok, retry = (now - timedelta(hours=2)).isoformat(), (now - timedelta(minutes=5)).isoformat()
+    row = dict(status="원천 응답 시간 초과", attempt=retry, collected=ok, success_attempt=ok, via="공개 API",
+               items=[dict(origin="https://fred.example", as_of=(now.date() - timedelta(days=40)).isoformat())])
+    cache = {"macro/UNRATE": row, "macro/rss": dict(row)}
+    intelligence.update_json(tmp_path, intelligence.CACHE, {}, lambda _: cache)
+    assert set(batch._existing_analysts(tmp_path, now)) == {"macro/UNRATE"}
+    old = (now - timedelta(hours=7)).isoformat()
+    cache["macro/UNRATE"].update(collected=old, success_attempt=old)
+    intelligence.update_json(tmp_path, intelligence.CACHE, {}, lambda _: cache)
+    assert batch._existing_analysts(tmp_path, now) == {}

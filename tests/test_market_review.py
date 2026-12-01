@@ -298,11 +298,33 @@ def test_batch_panel_explains_missing_sources_and_offers_a_manual_run(tmp_path):
         {"owner": "standalone", "state": "finished", "exit_code": 2, "received_public_data": False},
         {"owner": "dashboard", "state": "finished", "exit_code": 2, "received_public_data": True}]})
     reasons = market_panel.failure_reasons(receipt)
-    assert reasons == {"키·연락처 필요": ["dart", "feed", "KRX ETN"], "연결 실패": ["fred"], "그 밖의 미수신": ["국내 프로그램"]}
+    assert reasons == {"키·연락처 필요": ["dart", "feed", "KRX ETN"], "연결 실패": ["국내 프로그램", "fred"],
+                       "로컬 자료 갱신 필요": ["book"]}
     html = market_panel.batch_status(tmp_path, now=now, base="/route", csrf="c")
     assert "08:00 일부 미완료 · 외부 자료 수신" in html and "키·연락처 필요 3건" in html
     assert 'action="/route/desk/manager/market-run"' in html and 'value="KR"' in html and "disabled" not in html
     intel.update_json(tmp_path, market_schedule.MANUAL, {}, lambda _: {"KR": {"state": "running", "started_utc": now.isoformat()}})
     html = market_panel.batch_status(tmp_path, now=now, base="/route", csrf="c")
-    assert "국내 수동 수집·분석 진행 중" in html and "disabled" in html
+    assert "국내 수동 수집·분석 진행 또는 대기 중" in html and "disabled" in html
     assert "market-run" not in market_panel.batch_status(tmp_path, now=now)
+
+
+def test_sector_chart_with_missing_last_close_uses_the_closed_session_price():
+    import json
+    from agents import market_anomalies as m
+    end = int(datetime.fromisoformat("2026-11-30T16:00:00-05:00").timestamp())
+    stamps = [end - 86400 * k - 6 * 3600 for k in range(24, -1, -1)]
+    closes = [100.0 + k for k in range(25)]
+    closes[-1] = None
+    def doc(at):
+        return json.dumps({"chart": {"result": [{"meta": {
+            "symbol": "XLC", "regularMarketPrice": 130.0, "regularMarketTime": at, "regularMarketDayHigh": 131,
+            "regularMarketDayLow": 120, "currentTradingPeriod": {"regular": {"end": end}}},
+            "timestamp": stamps, "indicators": {
+                "quote": [{"close": list(closes), "high": [c and c + 1 for c in closes], "low": [c and c - 1 for c in closes],
+                           "open": list(closes), "volume": [1000] * 25}],
+                "adjclose": [{"adjclose": list(closes)}]}}]}}).encode()
+    rows = m.chart("US", "XLC", "커뮤니케이션", "섹터 ETF 표본", doc(end), "2026-11-30", "u")
+    assert rows[0]["change_pct"] == round((130 / 123 - 1) * 100, 3) and "보완" in rows[0]["close_note"]
+    with pytest.raises(ValueError):
+        m.chart("US", "XLC", "커뮤니케이션", "섹터 ETF 표본", doc(end - 3600), "2026-11-30", "u")

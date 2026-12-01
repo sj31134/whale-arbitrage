@@ -23,6 +23,16 @@ def _recent(row, field, status, now, minutes):
         return False
 
 
+def _recent_success(row, now, minutes):
+    """마지막 성공 수신이 최근인지. 실패한 재시도가 뒤에 있어도 성공 시각을 본다."""
+    try:
+        received = datetime.fromisoformat(row["collected"])
+        succeeded = datetime.fromisoformat(row["success_attempt"])
+    except (KeyError, TypeError, ValueError):
+        return False
+    return now - timedelta(minutes=minutes) <= received <= now and succeeded <= received
+
+
 def _existing_analysts(package, now):
     cache = intelligence.private_json(package, intelligence.CACHE, {})
     recent = {}
@@ -30,9 +40,14 @@ def _existing_analysts(package, now):
         for source in category["sources"]:
             key = category["id"] + "/" + source["id"]
             row = cache.get(key, {})
-            if (not source.get("url") or row.get("via") != "공개 API"
-                    or row.get("success_attempt", row.get("attempt")) != row.get("attempt")
-                    or not _recent(row, "collected", "수집 완료", now, 30)):
+            # FRED 시계열은 하루에 한 번 갱신된다. 오늘 받은 값은 6시간 재사용하고, 그 사이 실패한 재요청이
+            # 이미 받은 값을 가리지 않게 한다.
+            if source.get("kind") == "fred":
+                current = _recent_success(row, now, 360)
+            else:
+                current = (row.get("success_attempt", row.get("attempt")) == row.get("attempt")
+                           and _recent(row, "collected", "수집 완료", now, 30))
+            if not source.get("url") or row.get("via") != "공개 API" or not current:
                 continue
             try:
                 if any(item["origin"] and not intelligence.outdated(item["as_of"], category["stale_days"], now.date())
@@ -188,6 +203,15 @@ def refresh(package, market):
     return result
 
 
+SETUP = ("키 필요", "토큰 필요", "SEC_USER_AGENT")
+LOCAL_STALE = "관측 기준일 경과"
+
+
+def setup_needed(state):
+    """사용자가 키·연락처를 넣어야 받을 수 있는 원천. 네트워크 실패와 구분한다."""
+    return isinstance(state, str) and any(word in state for word in SETUP)
+
+
 def report(result):
     sections = (("시세", result["quotes"], "수집 완료"), ("스캔", result["screens"], "확인"),
                 ("매크로", result["macro"], "완료 일봉"), ("분석 원천", result["analysts"], "수집 완료"),
@@ -208,14 +232,17 @@ def report(result):
                         and all(s in ("수신", "완료 일봉", "기준일 저장본 재사용") for s in result["macro_fetch"].values()))
         else:
             reused = sum(s == RECENT_SOURCE for s in states.values())
+            setup = sum(setup_needed(s) or LOCAL_STALE in s for s in states.values())
             summary[-1] = f"{title} 직접 {count}/{len(states)} · 최근 성공 재사용 {reused}"
-            complete = complete and bool(states) and count + reused == len(states)
+            if setup:
+                summary[-1] += f" · 설정·로컬 갱신 필요 {setup}"
+            complete = complete and bool(states) and count + reused + setup == len(states)
     history = result["history"]
     etn = history.get("etn") or {}
     etn_status = etn.get("status", "미확인")
     complete = (complete and result["filings"] in ("수신", RECENT_SOURCE) and result["token_spread"] == "확인"
                 and bool(history) and history["completed"] == history["attempted"]
-                and etn_status in ("수집 완료", "공개 ETN 대상 없음")
+                and (etn_status in ("수집 완료", "공개 ETN 대상 없음") or setup_needed(etn_status))
                 and (not history["listing_checked"] or history["listing_status"] == "수집 완료"))
     summary.extend((f'완료일 스캔 보유 {len(result["screen_available"])}/{len(result["screens"])}',
                     f'완료일 매크로 보유 {len(result["macro_available"])}/{len(result["macro"])}',
@@ -230,7 +257,16 @@ def report(result):
     tracks = stages.get("tournament", {}).get("tracks", {})
     if tracks:
         summary.append("선발 " + ", ".join(f"{name} {state}" for name, state in tracks.items()))
-    complete = complete and analysis.get("status") == "complete"
+    # 분석의 '일부 자료'는 예수금 입력·검증 이력처럼 사용자 입력이나 시간이 필요한 상태다. 계산이 끝났으면
+    # 수집 회차는 완료로 본다. 오류, 선행 자료 대기(최신 배치에 넘긴 경우 제외)만 미완료다.
+    failed = [name for name, row in stages.items() if row.get("status") == "error"
+              or (row.get("status") == "blocked" and row.get("reason") != "newer_batch")]
+    if stages and not failed and analysis.get("status") != "error":
+        partial = sum(row.get("status") in ("partial", "unavailable") for row in stages.values())
+        if partial:
+            summary.append(f"입력·이력 대기 분석 {partial}")
+    else:
+        complete = False
     print(result["market"], result["finished"], result["target_day"], " · ".join(summary))
     return 0 if complete else 2
 

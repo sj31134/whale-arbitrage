@@ -145,3 +145,34 @@ def test_primary_worker_checks_both_markets_and_stops_between_cycles(tmp_path, m
     monkeypatch.setattr(schedule, "run_once", collect)
     schedule.worker(tmp_path, stop)
     assert calls == [("KR", "dashboard"), ("US", "dashboard")]
+
+
+def test_korean_and_us_batches_never_overlap(tmp_path, monkeypatch):
+    import time
+    active, overlap, seen = [], [], []
+    def refresh(package, market):
+        active.append(market)
+        overlap.append(len(active))
+        time.sleep(0.2)
+        seen.append(market)
+        active.remove(market)
+        return dict(started=market, quotes={}, screens={}, variables={}, filings="수신", token_spread="확인", macro_fetch={})
+    monkeypatch.setattr(market_batch, "refresh", refresh)
+    monkeypatch.setattr(market_batch, "report", lambda result: 0)
+    monkeypatch.setattr(schedule, "SERIAL_WAIT", timedelta(seconds=10))
+    runs = [Thread(target=schedule.run_once, args=(tmp_path, m, "cli"), kwargs=dict(force=True)) for m in ("KR", "US")]
+    for run in runs:
+        run.start()
+    for run in runs:
+        run.join(15)
+    assert sorted(seen) == ["KR", "US"] and max(overlap) == 1
+
+
+def test_waiting_for_the_other_market_gives_up_with_a_clear_error(tmp_path):
+    (tmp_path / ".local").mkdir(mode=0o700)
+    with schedule.serial(tmp_path):
+        with pytest.raises(TimeoutError):
+            with schedule.serial(tmp_path, wait=timedelta(seconds=0.3), pause=0.05):
+                pass
+    with schedule.serial(tmp_path, wait=timedelta(seconds=1)):
+        pass

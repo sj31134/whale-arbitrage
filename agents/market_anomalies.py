@@ -55,6 +55,34 @@ def listing(feed, data, day):
     return rows
 
 
+def _fill_closed_bar(doc, quote, adjusted, i, market, day):
+    """Yahoo 일봉이 마지막 날 종가만 비워 보내는 경우가 있다(2026-11-30 XLC·XLRE).
+
+    같은 응답의 시세 메타가 그날 정규장 종료 시각 이후의 가격을 주면 그 값으로 채운다.
+    정규장이 끝나기 전이거나 날짜가 다르면 채우지 않는다.
+    """
+    if quote["close"][i] is not None and adjusted[i] is not None:
+        return False
+    meta = doc["meta"]
+    try:
+        at = int(meta["regularMarketTime"])
+        end = int(meta["currentTradingPeriod"]["regular"]["end"])
+        price = number(meta["regularMarketPrice"])
+    except (KeyError, TypeError, ValueError):
+        return False
+    if (price <= 0 or at < end or datetime.fromtimestamp(at, ZONE[market]).date().isoformat() != day
+            or datetime.fromtimestamp(end, ZONE[market]).date().isoformat() != day):
+        return False
+    if quote["close"][i] is None:
+        quote["close"][i] = price
+    if adjusted[i] is None:
+        adjusted[i] = price
+    for key, field in (("high", "regularMarketDayHigh"), ("low", "regularMarketDayLow")):
+        if quote[key][i] is None and meta.get(field) is not None:
+            quote[key][i] = meta[field]
+    return True
+
+
 def chart(market, symbol, label, kind, data, day, source):
     doc = json.loads(data)["chart"]["result"][0]
     if doc["meta"]["symbol"].upper() != symbol:
@@ -71,6 +99,7 @@ def chart(market, symbol, label, kind, data, day, source):
         return []
     ids = [i for _, i in entries]
     i, prev = ids[-1], ids[-2]
+    filled = _fill_closed_bar(doc, q, adjusted, i, market, day)
     def positive(value):
         n = number(value)
         if n <= 0:
@@ -80,6 +109,8 @@ def chart(market, symbol, label, kind, data, day, source):
     change = (last/positive(adjusted[prev]) - 1)*100
     r = dict(market=market, kind=kind, symbol=symbol.partition(".")[0], name=label, day=day,
              change_pct=round(change, 3), basis="배당·분할 조정 종가", source=source)
+    if filled:
+        r["close_note"] = "일봉 종가 누락 · 정규장 종료 후 시세 메타의 가격으로 보완"
     high, low, close = (positive(q[k][i]) for k in ("high","low","close"))
     if low <= close <= high:
         r["range_pct"] = round((high-low)/close*100, 3)

@@ -153,7 +153,7 @@ def fetch(source):
     opener = build_opener(ProxyHandler({}), NoRedirect())
     for attempt in range(2):
         try:
-            with opener.open(req, timeout=7) as response:
+            with opener.open(req, timeout=20 if source["kind"] == "fred" else 7) as response:
                 data = response.read(4_000_001)
                 if len(data) > 4_000_000:
                     raise SourceUnavailable("응답 크기 초과")

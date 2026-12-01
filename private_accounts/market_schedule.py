@@ -61,6 +61,34 @@ def _eligible(attempts, owner, now, manual):
 
 
 OFFLINE = "market_offline.json"
+SERIAL_WAIT = timedelta(minutes=30)
+
+
+class serial:
+    """국내·미국 배치를 동시에 돌리지 않는다. 같은 일봉 DB와 분석 잠금을 함께 쓰기 때문이다.
+
+    대시보드의 두 단추를 연달아 누르거나 수동 실행과 예약 회차가 겹치면 뒤의 것이 기다린다.
+    """
+    def __init__(self, package, *, wait=SERIAL_WAIT, pause=2.0):
+        self.path, self.wait, self.pause, self.fd = package / ".local" / "market_batch_all.lock", wait, pause, None
+
+    def __enter__(self):
+        import time as clock
+        self.fd = os.open(self.path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+        deadline = clock.monotonic() + self.wait.total_seconds()
+        while True:
+            try:
+                fcntl.flock(self.fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                return self
+            except BlockingIOError:
+                if clock.monotonic() >= deadline:
+                    os.close(self.fd)
+                    raise TimeoutError("다른 시장 배치가 끝나지 않았습니다.") from None
+                clock.sleep(self.pause)
+
+    def __exit__(self, *exc):
+        os.close(self.fd)
+        return False
 MANUAL = "market_manual_run.json"
 
 
@@ -111,8 +139,9 @@ def run_once(package, market, owner, *, force=False, clock=lambda: datetime.now(
         if slot:
             intelligence.update_json(package, filename, {}, lambda old: {**old, key: [*attempts, attempt]})
         try:
-            result = market_batch.refresh(package, market)
-            code = market_batch.report(result)
+            with serial(package):
+                result = market_batch.refresh(package, market)
+                code = market_batch.report(result)
             attempt.update(batch_started=result["started"], received_public_data=_has_network_receipt(result),
                            retryable=_retryable(result))
         except Exception as exc:
