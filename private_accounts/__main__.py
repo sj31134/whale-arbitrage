@@ -45,6 +45,8 @@ def args_for(argv):
     remote = commands.add_parser("remote-access", help="다른 기기 접속 설정 확인, 주소를 QR·클립보드로 옮기기")
     remote.add_argument("--qr", action="store_true", help="다른 기기의 카메라로 읽을 주소 QR을 이 터미널에 그린다")
     remote.add_argument("--copy", action="store_true", help="다른 기기용 주소를 이 Mac의 클립보드에 복사한다 (화면에는 찍지 않음)")
+    ideas_cmd = commands.add_parser("holding-ideas", help="보유 종목의 과거 분포 손익비 상위를 가설로 등록 (출력은 건수만)")
+    ideas_cmd.add_argument("--register", action="store_true", help="상위 3건을 보고서와 가설로 기록한다. 없으면 건수만 센다")
     sched_cmd = commands.add_parser("schedule", help="공식 일정표에서 확인한 공개 일정 보기·추가")
     sched_cmd.add_argument("--add", action="store_true", help="표준 입력의 JSON 목록(day, title, kind, url)을 더한다")
     rate_cmd = commands.add_parser("rates", help="미 국채 금리와 VIX의 공식 원천 수집 상태와 최근 값")
@@ -174,6 +176,19 @@ def run(argv, directory, source_root=None):
                 except (OSError, subprocess.CalledProcessError):
                     raise ValueError("이 Mac의 클립보드에 복사하지 못했습니다.") from None
                 print("다른 기기용 주소를 클립보드에 복사했습니다. 같은 Apple 계정의 기기에서 바로 붙여 넣거나 직접 옮기세요.")
+    elif args.cmd == "holding-ideas":
+        from . import holding_asymmetry as _ideas
+        if args.register:
+            done = _ideas.register(directory, package)
+        else:
+            rows, total, _ = _ideas.holdings(directory, package)
+            done = dict(positions=total, with_history=len(rows), scored=len(_ideas.rank(rows, datetime.now(_ideas.intel.KST).date())))
+        # 종목 이름은 찍지 않는다. 결과는 대시보드의 주식 분석실과 가설 연구장에서 본다.
+        print(" · ".join(f"{label} {done[key]}" for key, label in (
+            ("positions", "보유 종목"), ("with_history", "일봉 이력 있음"), ("scored", "계산 가능"),
+            ("registered", "가설 등록"), ("already", "이미 등록됨"), ("skipped", "원천 주소 없어 제외")) if key in done))
+        if done.get("report"):
+            print(f"보고서 {done['report']} · 주식 분석실과 가설 연구장에서 종목과 수치를 확인하세요.")
     elif args.cmd == "schedule":
         from . import public_schedule as _schedule
         if args.add:

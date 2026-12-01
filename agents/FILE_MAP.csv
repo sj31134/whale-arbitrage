@@ -873,3 +873,5 @@ shared,private_accounts/rates.py,,shared
 shared,tests/test_rates.py,,shared
 shared,private_accounts/public_schedule.py,,shared
 shared,tests/test_public_schedule.py,,shared
+shared,private_accounts/holding_asymmetry.py,,shared
+shared,tests/test_holding_asymmetry.py,,shared

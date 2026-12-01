@@ -39,6 +39,12 @@ print(collections.Counter(r["screens"].values()), r["errors"], r["filings"])
 - 열지 않는 것: 원장 엑셀·CSV, `account_marks.sqlite3`의 행, `portfolio_*`, `credentials.env`.
 - 주소로 요청을 보내야 하면 명령 인자 대신 표준 입력으로 넘기고(`curl -K -`) 본문은 버리고 상태 코드만 출력한다.
 
+## 보유 종목이 필요한 분석
+
+보유 종목을 대상으로 하는 계산은 **건수만 출력하는 로컬 명령**으로 만든다. 결과(종목 이름, 수치)는 로컬 보고서와 가설 원장에 쓰고 사용자는 대시보드에서 본다. `holding-ideas --register`가 그 예다. 에이전트가 종목 이름을 받아 외부 검색으로 분석하는 방식은 쓰지 않는다. 사용자가 그런 분석을 원하면 종목이 에이전트와 검색 원천에 드러난다는 점을 먼저 알리고 명시적으로 허락받는다.
+
+Mac 쪽 원격 셸(리눅스 VM)에서 `.local`의 SQLite를 읽으면 대시보드가 쓰는 중인 파일이라 "database disk image is malformed"가 나올 수 있다. 실제 손상이 아닐 수 있으니 Mac 터미널에서 `PRAGMA quick_check`로 확인하고, 원격 셸에서는 SQLite에 쓰는 명령을 돌리지 않는다.
+
 ## 시험과 미리보기
 
 - 시험은 `tmp_path`에 만든 가짜 엑셀·DB·키만 쓴다. 실계좌 동기화나 실거래 봇을 돌리지 않는다.
