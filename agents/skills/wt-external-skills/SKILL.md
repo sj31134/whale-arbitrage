@@ -63,6 +63,15 @@ k-skill의 `SKILL.md`는 첫 단계로 `npx -y @nomadamas/k-skill@0 instruct <�
 - `downside`에 자료 한계(중계 경유, 대조 여부, 지연)를 적는다.
 - 접수·검증·인계는 `wt-session-workflow`, 개인 자료는 `wt-privacy-guard`.
 
+## 부동산·경매 조사 (R5)
+
+사용자가 특정 지역이나 공고를 요청할 때만 한다. 미리 훑지 않는다.
+
+1. `court-auction-notice-search`로 매각공고를 확인한다(브라우저 도구 필요). 사건번호, 용도, 주소, 감정평가액, 최저매각가, 매각기일을 원문 주소와 함께 적는다.
+2. `gongsijiga-search`·`housing-official-price`로 같은 필지·주택의 공시가격을 붙인다. `real-estate-search`(실거래가)는 중계 서버 경유이므로 지역 단위로만 조회하고 "중계 경유"로 표시한다.
+3. 결과는 부동산·경매 분석실(`publish-report real_estate`)에 `판단 보류`로 올린다. 공고만으로 권리관계를 확정할 수 없기 때문이다. 권리분석은 투자 실행기의 `run_real_estate_subagent_pipeline()`과 `.agents/skills/real-estate-subagent`를 따른다.
+4. 주소가 사용자의 실제 보유·관심 부동산이면 보고서에 그 사실을 적지 않는다.
+
 ## 연결하지 않은 것
 
 - `k-dart`(환경변수 `API_K_DART`, 저장소의 `DART_API_KEY`와 이름이 다름), `bok-ecos-stats`(한국은행 ECOS 키): 사용자가 키를 넣은 뒤에 쓴다.

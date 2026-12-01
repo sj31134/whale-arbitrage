@@ -38,6 +38,14 @@
 /usr/bin/python3 -m private_accounts publish-report equities < briefing.json   # briefing.json은 저장소 밖에 두고 게시 후 지운다
 ```
 
+## 금리 점검 (R4)과 사건 영향 (R3)
+
+둘 다 주식 분석실에 올리고 매니저가 종합할 때 인용한다. 조사 절차는 [wt-external-skills](../skills/wt-external-skills/SKILL.md)의 `government-bond-analysis`, `market-event-impact`.
+
+- **금리 점검**(주 1회 또는 큰 변동 뒤): 제목 `금리 점검 YYYY-MM-DD`. 수치는 수집기가 받은 미 재무부 값(`python3 -m private_accounts rates --refresh`)을 쓰고 FRED 대조 결과를 함께 적는다. 2년·10년 수준, 20거래일 변화, 기울기, VIX, 앞으로의 공개 일정을 담는다. 한국 금리는 한국은행 키가 없으면 "받지 못함"으로 적는다.
+- **사건 영향**(정례 발표나 돌발 사건 뒤): 제목 `사건 영향 YYYY-MM-DD: …`. 사건의 수치와 예상치, 전후 금리·지수의 공식 수치, 보도가 드는 원인을 적는다. 원인별 기여를 나눌 근거가 없으면 그렇게 쓴다. 가설 등록(`research-register`)은 사용자가 정한 뒤에 한다.
+- 확인한 일정은 `python3 -m private_accounts schedule --add`로 넣는다. 공식 일정표에서 날짜를 직접 확인한 것만 넣고, 보도로 확인한 것은 제목에 그렇게 적는다.
+
 ## 이 폴더의 파일
 
 [이동평균 검증 결과와 전진검증 표본](memos/2026-11-24-sma-study.md) · [전체 메모](memos/) · [스크리너](screeners/)
