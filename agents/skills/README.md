@@ -10,6 +10,7 @@
 | [wt-dashboard-ui](wt-dashboard-ui/SKILL.md) | 화면 디자인·레이아웃을 바꿀 때 |
 | [wt-remote-access](wt-remote-access/SKILL.md) | 다른 기기 접속 문제, 원격 접속 코드 |
 | [wt-market-batch-ops](wt-market-batch-ops/SKILL.md) | 예약 수집·분석 배치 운영과 진단 |
+| [wt-external-skills](wt-external-skills/SKILL.md) | 외부 k-skill로 공개 자료를 찾아 보고서를 쓸 때 |
 
 투자 분석 자체의 원칙은 `.agents/skills/investor-principles`와 `.agents/skills/real-estate-subagent`에 있다(호환 경로, 변경 시 사전 승인).
 

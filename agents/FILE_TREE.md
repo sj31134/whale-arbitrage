@@ -668,7 +668,7 @@
 </details>
 
 <details>
-<summary>공용 운영·투자 (297개)</summary>
+<summary>공용 운영·투자 (299개)</summary>
 
 - `.agents/`
   - `skills/`
@@ -695,6 +695,7 @@
   - [intelligence.py](<intelligence.py>)
   - `manager/`
     - [DASHBOARD_REVIEW.csv](<manager/DASHBOARD_REVIEW.csv>)
+    - [PHASE2_PLAN.md](<manager/PHASE2_PLAN.md>)
     - [README.md](<manager/README.md>)
     - [WORK.md](<manager/WORK.md>)
   - [market_anomalies.py](<market_anomalies.py>)
@@ -708,6 +709,8 @@
     - `wt-dashboard-ui/`
       - [SKILL.md](<skills/wt-dashboard-ui/SKILL.md>)
       - [preview.py](<skills/wt-dashboard-ui/preview.py>)
+    - `wt-external-skills/`
+      - [SKILL.md](<skills/wt-external-skills/SKILL.md>)
     - `wt-feature-module/`
       - [SKILL.md](<skills/wt-feature-module/SKILL.md>)
     - `wt-market-batch-ops/`

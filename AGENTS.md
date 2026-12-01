@@ -22,8 +22,9 @@
 | 대시보드 화면·디자인 | [wt-dashboard-ui](agents/skills/wt-dashboard-ui/SKILL.md) |
 | 다른 기기 접속 | [wt-remote-access](agents/skills/wt-remote-access/SKILL.md) |
 | 예약 수집·분석 배치 운영·진단 | [wt-market-batch-ops](agents/skills/wt-market-batch-ops/SKILL.md) |
+| 외부 스킬(k-skill)로 공개 자료 조사 | [wt-external-skills](agents/skills/wt-external-skills/SKILL.md) |
 
-절차가 바뀌면 같은 커밋에서 스킬도 고친다.
+절차가 바뀌면 같은 커밋에서 스킬도 고친다. 다음 개발 순서는 [2차 개발 계획](agents/manager/PHASE2_PLAN.md)에 있다.
 
 ## 작업 범위와 기준 자료
 
