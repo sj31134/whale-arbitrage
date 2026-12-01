@@ -8,7 +8,7 @@ description: whale_tracking의 한국·미국 공개시장 예약 수집·분석
 ## 구조
 
 - 회차(KST): 국내 08:00, 11:30, 16:00 / 미국 05:00, 21:00 (`market_schedule.SLOTS`)
-- 한 회차 = 수집(시세, 시장 표본, 매크로, 분석 원천, 공개 변수, 공시, 일봉) → 분석 11단계(미국장 표본, 계좌 평가, 시장·계좌 대조, 공시 성과, 보유 복기, 전략, 발굴, 역발상, 선발, 위험, 일일 검토). `market_batch.refresh()` → `market_analysis.run()`
+- 한 회차 = 수집(시세, 시장 표본, 매크로, 분석 원천, 공개 변수, 공시, 금리·VIX, 일봉) → 분석 11단계(미국장 표본, 계좌 평가, 시장·계좌 대조, 공시 성과, 보유 복기, 전략, 발굴, 역발상, 선발, 위험, 일일 검토). `market_batch.refresh()` → `market_analysis.run()`
 - 실행 주체는 셋이고 같은 회차 기록을 읽어 한 번만 처리한다.
 
 | 주체 | 어디서 도나 | 특징 |
@@ -56,6 +56,8 @@ print(r["errors"], r["filings"], r["token_spread"], {k: v["status"] for k, v in 
 | 미국 섹터 ETF 일부 `원천 형식·자료 확인 필요` | Yahoo 일봉의 마지막 종가가 null | 정규장 종료 후 메타 가격으로 보완(`market_anomalies._fill_closed_bar`), `close_note` 표시 |
 | `프로그램 KOSPI/KOSDAQ` `프로그램 일별 표 수신 실패` | 원천(stock.minemelon.com) 연결 불가. 이전 네이버 주소는 410 | **미해결.** 대체 공개 원천을 찾아 기존 값과 대조한 뒤 교체 |
 | 화면에 "일부 미완료"인데 08:00에 자료는 들어옴 | 상태 코드 2는 실패가 아니라 일부 원천 미수신 | 사유 묶음을 본다 |
+
+금리·VIX(`rates` 단계, `private_accounts/rates.py`, `.local/public_rates.json`)는 완료 판정에 넣지 않는다. 실패하면 화면 사유 묶음에 "미 재무부 금리", "FRED 금리", "Cboe VIX"로 나온다. 미 재무부는 2026년에 주소 체계를 바꿨다. 예전 `daily-treasury-rates.csv/<연도>/all`과 `pages/xml`은 404이고 `daily-treasury-rate-archives/par-yield-curve-rates-<연도>.csv`가 응답한다. Cboe는 `cdn.cboe.com`이 `cdn-api.cboe.com`으로 넘긴다(수집기는 넘김을 따라가지 않으므로 새 주소를 직접 쓴다).
 
 ## 원천을 고치거나 바꿀 때
 

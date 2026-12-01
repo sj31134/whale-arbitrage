@@ -668,7 +668,7 @@
 </details>
 
 <details>
-<summary>공용 운영·투자 (299개)</summary>
+<summary>공용 운영·투자 (303개)</summary>
 
 - `.agents/`
   - `skills/`
@@ -957,7 +957,9 @@
   - [open_dashboard.command](<../private_accounts/open_dashboard.command>)
   - [performance_attribution.py](<../private_accounts/performance_attribution.py>)
   - [price_history.py](<../private_accounts/price_history.py>)
+  - [public_schedule.py](<../private_accounts/public_schedule.py>)
   - [qr_code.py](<../private_accounts/qr_code.py>)
+  - [rates.py](<../private_accounts/rates.py>)
   - [reports.py](<../private_accounts/reports.py>)
   - [research_archive.py](<../private_accounts/research_archive.py>)
   - [research_book.py](<../private_accounts/research_book.py>)
@@ -1038,7 +1040,9 @@
   - [test_performance_attribution.py](<../tests/test_performance_attribution.py>)
   - [test_price_history.py](<../tests/test_price_history.py>)
   - [test_private_accounts.py](<../tests/test_private_accounts.py>)
+  - [test_public_schedule.py](<../tests/test_public_schedule.py>)
   - [test_qr_code.py](<../tests/test_qr_code.py>)
+  - [test_rates.py](<../tests/test_rates.py>)
   - [test_remote_access.py](<../tests/test_remote_access.py>)
   - [test_research_book.py](<../tests/test_research_book.py>)
   - [test_scenario_board.py](<../tests/test_scenario_board.py>)

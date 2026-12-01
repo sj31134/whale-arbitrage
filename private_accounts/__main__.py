@@ -45,6 +45,10 @@ def args_for(argv):
     remote = commands.add_parser("remote-access", help="다른 기기 접속 설정 확인, 주소를 QR·클립보드로 옮기기")
     remote.add_argument("--qr", action="store_true", help="다른 기기의 카메라로 읽을 주소 QR을 이 터미널에 그린다")
     remote.add_argument("--copy", action="store_true", help="다른 기기용 주소를 이 Mac의 클립보드에 복사한다 (화면에는 찍지 않음)")
+    sched_cmd = commands.add_parser("schedule", help="공식 일정표에서 확인한 공개 일정 보기·추가")
+    sched_cmd.add_argument("--add", action="store_true", help="표준 입력의 JSON 목록(day, title, kind, url)을 더한다")
+    rate_cmd = commands.add_parser("rates", help="미 국채 금리와 VIX의 공식 원천 수집 상태와 최근 값")
+    rate_cmd.add_argument("--refresh", action="store_true", help="미 재무부·FRED·Cboe에서 다시 받는다")
     alert_cmd = commands.add_parser("alerts", help="현금 하한·편중 상한·미국 반도체 급락 경보를 점검해 기록")
     alert_cmd.add_argument("--notify", action="store_true", help="새로 생긴 경보를 Mac 알림으로 표시")
     filings = commands.add_parser("filings", help="시장 전체 정기공시 목록과 제출기한 (보유 대조는 로컬에서만)")
@@ -170,6 +174,25 @@ def run(argv, directory, source_root=None):
                 except (OSError, subprocess.CalledProcessError):
                     raise ValueError("이 Mac의 클립보드에 복사하지 못했습니다.") from None
                 print("다른 기기용 주소를 클립보드에 복사했습니다. 같은 Apple 계정의 기기에서 바로 붙여 넣거나 직접 옮기세요.")
+    elif args.cmd == "schedule":
+        from . import public_schedule as _schedule
+        if args.add:
+            raw = sys.stdin.read(50001)
+            if len(raw) > 50000:
+                raise ValueError("일정 목록이 너무 큽니다.")
+            print(f"공개 일정 {_schedule.add(package, json.loads(raw))}건 저장")
+        for row in _schedule.upcoming(package):
+            print(f'{row["day"]} · {row["kind"]} · {row["title"]}')
+    elif args.cmd == "rates":
+        from . import rates as _rates
+        if args.refresh:
+            for name, state in _rates.refresh(package).items():
+                print(f"{name} {state}")
+        info = _rates.summary(_rates.read(package))
+        if info["day"]:
+            print(f'{info["day"]} · 2년 {info["y2"]:.2f}% · 10년 {info["y10"]:.2f}% · 기울기 {info["slope"]:+.2f}%p'
+                  f' · 출처 {info["origin"]} · {info["cross"]}')
+        print(f'VIX {info["vix_day"]} {info["vix"]:.2f}' if info["vix"] is not None else "VIX 자료 없음")
     elif args.cmd == "alerts":
         # 함수 안에서 모듈 수준 이름을 가리지 않도록 별칭으로 가져온다.
         from agents import intelligence as _intel

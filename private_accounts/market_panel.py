@@ -111,6 +111,8 @@ def failure_reasons(receipt):
     for section in ("quotes", "screens", "macro_fetch", "analysts", "variables"):
         for name, state in (receipt.get(section) or {}).items():
             add(name, state)
+    for name, state in (receipt.get("rates") or {}).items():
+        add({"treasury": "미 재무부 금리", "fred": "FRED 금리", "vix": "Cboe VIX"}.get(name, name), state)
     add("DART 공시", receipt.get("filings"))
     add("토큰화 주식 호가", receipt.get("token_spread"))
     add("KRX ETN", ((receipt.get("history") or {}).get("etn") or {}).get("status"))

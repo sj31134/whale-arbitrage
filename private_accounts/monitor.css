@@ -565,3 +565,9 @@ td.amount-loss{color:var(--loss);font-weight:600}
 #market-batches .inline-actions button{min-height:44px;padding:0 16px;border-radius:var(--r-pill);border:1px solid var(--accent);background:var(--surface);color:var(--accent);font:inherit;font-weight:600;cursor:pointer}
 #market-batches .inline-actions button:disabled{opacity:.5;cursor:default}
 #market-batches .inline-actions small{flex-basis:100%;color:var(--muted)}
+
+/* 금리와 변동성 패널 */
+#rates-panel .rate-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px;margin:8px 0 12px}
+#rates-panel .rate-grid>div{background:var(--sunken);border-radius:var(--r-md);padding:12px 14px;display:flex;flex-direction:column;gap:2px}
+#rates-panel .rate-grid b{font-size:1.25rem;font-variant-numeric:tabular-nums}
+#rates-panel .rate-grid small{color:var(--muted)}

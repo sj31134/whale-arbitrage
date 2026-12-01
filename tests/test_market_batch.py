@@ -45,6 +45,7 @@ def test_scheduled_entry_point_records_each_stage_and_retry(tmp_path, monkeypatc
     monkeypatch.setattr(batch.public_variables, "refresh", lambda _, **kw: {"depth": "수집 완료"})
     monkeypatch.setattr(batch.intelligence, "collect", lambda _, **kw: {"fundamentals": "수집 완료"})
     monkeypatch.setattr(batch.evidence_pipeline, "collect", lambda _: "수신")
+    monkeypatch.setattr(batch.rates, "refresh", lambda _: {"treasury": "수집 완료", "vix": "수집 완료", "fred": "원천 응답 시간 초과"})
     monkeypatch.setattr(batch.price_history, "refresh", lambda _, **kw: dict(
         attempted=2, completed=2, failed=0, partial=0, listing_checked=True, listing_status="수집 완료",
         etn=dict(status="수집 완료", checked=True, day=days["KR"])))
@@ -58,7 +59,7 @@ def test_scheduled_entry_point_records_each_stage_and_retry(tmp_path, monkeypatc
     assert result["screens"][venue] == "완료일 저장본"
     assert result["macro_available"] == {"M": stamp}
     assert analysis_calls == [(market, days, "M")]
-    assert batch.report(result) == 0
+    assert batch.report(result) == 0 and result["rates"]["fred"] == "원천 응답 시간 초과"
     # 키를 넣지 않은 원천은 실패가 아니라 설정 대기다. 원천 연결 실패는 계속 미완료다.
     etn_missing = dict(result, history=dict(result["history"], etn={"status": "KRX ETN 조회 키 필요", "checked": False}))
     assert batch.report(etn_missing) == 0

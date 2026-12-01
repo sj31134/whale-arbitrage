@@ -6,7 +6,7 @@ from http.client import HTTPException
 from time import sleep
 
 from agents import intelligence, market_anomalies, market_prices, public_variables
-from . import crash_risk, discovery, evidence_pipeline, live_valuation, market_analysis, market_review, price_history, store
+from . import crash_risk, discovery, evidence_pipeline, live_valuation, market_analysis, market_review, price_history, rates, store
 
 RECENT_QUOTE = "최근 성공 시세 재사용"
 RECENT_SOURCE = "최근 성공 원천 재사용"
@@ -189,6 +189,8 @@ def refresh(package, market):
     result["analysts"] = run("analysts", get_analysts, {})
     result["variables"] = run("variables", get_variables, {})
     result["filings"] = run("filings", get_filings, "단계 미완료")
+    # 금리·변동성 패널용 공식 원천. 회차 완료 판정에는 넣지 않고 상태만 남긴다.
+    result["rates"] = run("rates", lambda: rates.refresh(package), {})
     # A runner that cannot resolve any quote host should retry the existing
     # backlog before it leases new instruments from the normal rotation.
     attempted = [state for state in result["quotes"].values() if state != RECENT_QUOTE]
@@ -249,6 +251,9 @@ def report(result):
                     f'토큰 호가 {result["token_spread"]}', f'DART RSS {result["filings"]}',
                     f'일봉 원천 요청 성공 {history.get("completed", 0)}/{history.get("attempted", 0)} · 2년 전체 거래일 확보 여부 미확인',
                     f'KRX ETN {etn.get("day", "대상일 미기록")} {etn_status}'))
+    rate_states = result.get("rates") or {}
+    if rate_states:
+        summary.append(f'금리·VIX 원천 {sum(s == "수집 완료" for s in rate_states.values())}/{len(rate_states)}')
     analysis = result.get("analysis", {})
     stages = analysis.get("stages", {})
     finished = sum(row["status"] in ("complete", "partial", "unavailable") for row in stages.values())

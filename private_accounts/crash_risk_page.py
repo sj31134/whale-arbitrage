@@ -75,6 +75,14 @@ def _limits_panel(doc, limits):
             + '</section>')
 
 
+def _rates_panel(package):
+    from . import rates
+    try:
+        return rates.panel(package)
+    except Exception:
+        return '<section id="rates-panel"><h2>금리와 변동성</h2><p>자료를 읽지 못했습니다.</p></section>'
+
+
 def _macro_panel(doc):
     rows = []
     for row in doc.get("macro_stats", []):
@@ -162,7 +170,7 @@ def render(directory, package, base, csrf, query, css):
     )
     live_limits = crash_risk.cash_limits(directory, package)
     evidence = (_limits_panel(doc, live_limits) + _cash_form(live_limits, base, csrf)
-                + _macro_panel(doc) + evidence_pipeline.factor_panel(package,directory))
+                + _rates_panel(package) + _macro_panel(doc) + evidence_pipeline.factor_panel(package,directory))
     if not _current_ranking(doc, live_limits):
         return (header + '<style>' + css + '</style><main>' + chat_page.navigation(base, "risks")
                 + toolbar + done_banner + _public_alerts(doc, live_limits) + evidence

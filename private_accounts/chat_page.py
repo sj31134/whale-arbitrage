@@ -271,6 +271,23 @@ def kst_time(value):
     return datetime.fromisoformat(value).astimezone(intel.KST).strftime("%Y-%m-%d %H:%M KST")
 
 
+EXTERNAL_SKILLS = ("multi-asset-morning-briefing", "market-event-impact", "company-analysis", "government-bond-analysis",
+                   "daishin-report-search", "korean-bond-search", "court-auction-notice-search", "gongsijiga-search",
+                   "housing-official-price", "korean-stock-search", "naver-news-search", "real-estate-search", "kosis-stats")
+
+
+def source_badges(label):
+    """근거 이름에 적힌 조사 경로를 표지로 보여 준다. 중계 서버를 거친 값은 대조가 필요하다는 뜻이다."""
+    out = ""
+    if "중계 경유" in label:
+        out += '<span class="badge-warn">중계 경유</span> '
+    if any(name in label for name in EXTERNAL_SKILLS):
+        out += '<span class="badge-muted">외부 스킬</span> '
+    if "로컬" in label and "http" not in label:
+        out += '<span class="badge-info">로컬 기록</span> '
+    return out
+
+
 def report_view(row, ledger, base, *, open_first=False):
     opened = " open" if open_first else ""
     out = [f'<details{opened} class="investment-report" id="report-{e(row["id"])}">'
@@ -285,7 +302,7 @@ def report_view(row, ledger, base, *, open_first=False):
             if "kind" in src:
                 public_day=(src["first_public"][:10] if src.get("precision")=="공시일" else kst_time(src["first_public"]))
                 link += f' · {e(src["kind"])} · {e(src["unit"])} · {e(src["period"])} · 자료 공개 {e(public_day)}'
-            out.append(f'<li>{e(src["label"])} · {e(kst_time(src["as_of"]))}{link}</li>')
+            out.append(f'<li>{source_badges(src["label"])}{e(src["label"])} · {e(kst_time(src["as_of"]))}{link}</li>')
         out.append("</ul></details>")
     else:
         out.append("<small>확인된 근거 없음</small>")
@@ -328,7 +345,7 @@ def report_section(room, ledger, ordered, base, show_all=False):
 
 def manager_sections(directory, package, base, screen, *, ordered=None, research_update=True, position=None, frame="day",
                      include_reports=False, show_all=False, csrf=None):
-    from . import action_items, alerts, filing_calendar, crash_risk, crash_risk_page, live_valuation, research_page, tax_shelter, tournament_page
+    from . import action_items, alerts, filing_calendar, crash_risk, crash_risk_page, live_valuation, public_schedule, research_page, tax_shelter, tournament_page
     book = live_valuation.read(package)
     now = datetime.now(intel.KST)
     board = intel.board(directory, package, quote_book=book) if research_update else None
@@ -344,6 +361,7 @@ def manager_sections(directory, package, base, screen, *, ordered=None, research
     panel += history_panel.position_history(package, accounts, base, position, frame, manager=True, screen=screen)
     actions = action_items.panel(action_items.collect(package, limits=limits, base=base, now=now), now=now)
     filings = filing_calendar.panel(package, accounts, now=now)
+    filings += public_schedule.panel(package, now=now)
     panel = (actions + alerts.panel(package) + decision + banner + risks_bar + tax_bar + cockpit + filings
              + '<div class="account-workspace">' + panel + "</div>")
     if board is not None:
@@ -378,7 +396,7 @@ def render(directory, package, base, csrf, room, css, show_all=False, feedback_o
         f'<p>{e(persona.reconsider)}</p></details></div>',
         ('<nav class="manager-jumps" aria-label="매니저 화면 섹션"><a href="#today-actions">오늘 확인할 일</a><a href="#tournament-champions">트랙별 선발</a>'
          '<a href="#risk-alert-strip">폭락 리스크</a>'
-         '<a href="#action-cockpit">오늘 행동 답안지</a><a href="#filing-calendar">공시 일정</a>'
+         '<a href="#action-cockpit">오늘 행동 답안지</a><a href="#filing-calendar">공시 일정</a><a href="#public-schedule">공개 일정</a>'
          f'<a href="{e(base)}/discover">포트폴리오 외 신규 대장주 발굴</a>'
          f'<a href="{e(base)}/contrarian">역발상·1종목 비대칭 설계</a>'
          f'<a href="{e(base)}/portfolio#tax-audit">2026 절세·12월 점검</a>'

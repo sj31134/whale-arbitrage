@@ -869,3 +869,7 @@ shared,agents/skills/wt-remote-access/SKILL.md,,shared
 shared,agents/skills/wt-market-batch-ops/SKILL.md,,shared
 shared,agents/skills/wt-external-skills/SKILL.md,,shared
 shared,agents/manager/PHASE2_PLAN.md,,shared
+shared,private_accounts/rates.py,,shared
+shared,tests/test_rates.py,,shared
+shared,private_accounts/public_schedule.py,,shared
+shared,tests/test_public_schedule.py,,shared
