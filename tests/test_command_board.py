@@ -16,22 +16,29 @@ def mark(symbol, currency, value, change=None, gain=None, price=None, state="수
 
 def accounts():
     return [
-        dict(provider="kis", account="IRP", marks=[mark("가나전자", "KRW", 3000000, 90000, 500000, "70000"),
+        dict(provider="kis", account="IRP", marks=[mark("가나전자", "KRW", 3000000, 90000, 500000, "70000", instrument=KRX),
                                                     mark("KRW", "KRW", 1000000, state="통화 잔액")]),
-        dict(provider="kis", account="ISA", marks=[mark("가나전자", "KRW", 1000000, 30000, 100000, "70000"),
-                                                    mark("ABCD", "USD", 1000, -50, 100, "50.00", instrument=("NASDAQ", "ABCD", "USD"))]),
+        dict(provider="kis", account="ISA", marks=[mark("가나전자", "KRW", 1000000, 30000, 100000, "70000", instrument=KRX),
+                                                    dict(mark("ABCD", "USD", 1000, -50, 100, "50.00", instrument=NASDAQ), at="2026-11-30T21:00:00+00:00")]),
         dict(provider="binance", account="현물", marks=[mark("ZZZ", "EUR", 500, 1, 1, "5")]),
     ]
 
 
+KRX = ("KRX", "000000", "KRW")
+NASDAQ = ("NASDAQ", "ABCD", "USD")
+BARS = {KRX: [("2026-11-27", Decimal("60000")), ("2026-11-30", Decimal("68000")), ("2026-12-01", Decimal("69000")),
+              ("2026-12-02", Decimal("69900"))],              # 장중 일봉이 섞여 있어도 오늘 것은 쓰지 않는다
+        NASDAQ: [("2026-11-26", Decimal("51")), ("2026-11-27", Decimal("52")), ("2026-11-30", Decimal("50"))]}
+
+
 def test_same_stock_in_two_accounts_becomes_one_row_in_won():
-    merged = board.merge(accounts(), RATES)
+    merged = board.merge(accounts(), RATES, BARS)
     rows = {row["name"]: row for row in merged["rows"]}
     assert list(rows) == ["가나전자", "ABCD", "ZZZ"]
     first = rows["가나전자"]
     assert len(first["accounts"]) == 2 and first["value"] == 4000000 and first["lines"] == 2
-    assert round(first["day_pct"], 4) == round(Decimal(120000) / Decimal(3880000) * 100, 4)
-    assert rows["ABCD"]["value"] == 1400000 and rows["ABCD"]["day_pct"] < 0
+    assert round(first["day_pct"], 4) == round((Decimal(70000) / 69000 - 1) * 100, 4)
+    assert round(rows["ABCD"]["day_pct"], 4) == round((Decimal(50) / 52 - 1) * 100, 4)   # 11/30 시세 → 11/27 종가 대비
     assert merged["cash"] == 1000000 and merged["total"] == 6400000 and merged["unvalued"] == 1
     assert round(first["weight"], 2) == Decimal("62.50") and rows["ZZZ"]["weight"] is None
     assert board.merge(accounts(), {"USD/KRW": None, "USDT/USD": None})["unvalued"] == 2
@@ -41,7 +48,7 @@ def test_board_shows_only_what_helps_a_decision_and_uses_no_inline_style(tmp_pat
     items = [dict(level="참고", title="c", detail="d", link="#today-actions", label="l"),
              dict(level="필수", title="먼저 볼 일", detail="d", link="/x", label="l"),
              dict(level="권장", title="b", detail="d", link="/x", label="l"), dict(level="참고", title="넷째", detail="d", link="/x", label="l")]
-    merged = board.merge(accounts(), RATES)
+    merged = board.merge(accounts(), RATES, BARS)
     ideas = [dict(id="a" * 32, due="2027-03-02", result=None,
                   a=dict(asset="가나전자 (000000)", currency="KRW", bear="75000", entry="80000", bull="90000"))]
     html = (board.hero(None, merged, NOW, (NOW - timedelta(seconds=30)).isoformat()) + board.actions(items, "")
@@ -50,14 +57,15 @@ def test_board_shows_only_what_helps_a_decision_and_uses_no_inline_style(tmp_pat
     assert html.index("먼저 볼 일") < html.index(">b<") and "넷째" not in html and "외 1건 보기" in html
     assert "2개 계좌 합산" in html and "국내 장중" in html and "미국 장외" in html and "pulse-live" in html
     assert "가설 철회 조건 도달" in html and "약세 값 아래" in html and 'class="track"' in html
-    assert "오늘 4.8% 하락" in html and "시세 확인 필요" in html          # ABCD 급락, 환산 못 한 ZZZ
+    assert "오늘 3.8% 하락" in html and "시세 확인 필요" in html          # ABCD 급락, 환산 못 한 ZZZ
+    assert "11.30 거래일 기준" in html and "전일 종가 미확인" in html and "2/3종목" in html
     assert "자료 대기" in html and "적어 둔 일정 없음" in html and "오늘 기록 없음" in html
     assert "보유 종목이 없습니다" in board.holdings(board.merge([], RATES), [], "")
     assert "남은 일 없음" in board.actions([], "")
 
 
 def test_idea_matches_by_name_or_listed_symbol_and_other_currency_gets_no_track():
-    merged = board.merge(accounts(), RATES)
+    merged = board.merge(accounts(), RATES, BARS)
     rows = {row["name"]: row for row in merged["rows"]}
     usd = dict(id="b" * 32, due="2027-01-01", result=None, a=dict(asset="다른 이름 (ABCD)", currency="USD", bear="40", entry="45", bull="60"))
     krw = dict(usd, a=dict(usd["a"], currency="KRW"))
@@ -65,3 +73,16 @@ def test_idea_matches_by_name_or_listed_symbol_and_other_currency_gets_no_track(
     track = board._track(rows["ABCD"], usd)
     assert track["now"] == 50.0 and not track["below"] and board._track(rows["ABCD"], krw) is None
     assert board.session(datetime(2026, 12, 5, 10, 0, tzinfo=intel.KST)) == {"KR": False, "US": False}
+
+
+def test_today_move_ignores_the_ledger_change_and_reference_closes():
+    """2026-12-02 실제 사례: 원장 저장(11/22) 이후 누적 +11%가 오늘 등락으로 보였다. 정규장 종가 대비 +1.09%가 맞다."""
+    held = [dict(provider="kis", account="A", marks=[dict(mark("삼성전자", "KRW", 1953000, 193000, 0, "195300",
+                                                             instrument=("KRX", "005930", "KRW")), at="2026-12-02T05:13:21+00:00")])]
+    bars = {("KRX", "005930", "KRW"): [("2026-11-27", Decimal("179100")), ("2026-11-30", Decimal("191700")),
+                                       ("2026-12-01", Decimal("193200"))]}
+    row = board.merge(held, RATES, bars)["rows"][0]
+    assert round(row["day_pct"], 2) == Decimal("1.09") and round(row["change"]) == 21000
+    assert board.merge(held, RATES, {})["rows"][0]["day_pct"] is None          # 일봉이 없으면 미확인, 원장 변동으로 채우지 않는다
+    stale = {("KRX", "005930", "KRW"): [("2026-11-10", Decimal("150000"))]}
+    assert board.merge(held, RATES, stale)["rows"][0]["day_pct"] is None        # 일주일 넘게 지난 종가는 전일 종가가 아니다

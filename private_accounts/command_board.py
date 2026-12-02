@@ -39,8 +39,62 @@ def _krw(amount, currency, rates):
     return number
 
 
-def merge(accounts, rates):
-    """계좌별 평가 행을 종목별로 합친다. 현금은 따로 더한다. 원화 환산이 안 되는 행은 금액 합계에서 뺀다."""
+US_VENUES = ("NASDAQ", "NYSE", "AMEX")
+MAX_GAP_DAYS = 7
+
+
+def _zone(venue):
+    if venue == "KRX":
+        return intel.KST
+    if venue in US_VENUES:
+        return ZoneInfo("America/New_York")
+    return ZoneInfo("UTC")
+
+
+def recent_bars(package, instruments):
+    """종목별 최근 일봉 종가 [(날짜, 종가)]. 정규장 일봉(price_bar)만 쓴다.
+
+    시간외·참고 종가(session_close의 KR_REFERENCE 등)는 정규장 종가와 다를 수 있어 쓰지 않는다.
+    """
+    from . import live_valuation, price_history
+
+    out = {}
+    try:
+        with live_valuation.connection(package) as db:
+            if db is None:
+                return out
+            for key in instruments:
+                rows, _ = price_history.series(db, tuple(key))
+                out[tuple(key)] = [(r["day"], _decimal(r["closing"])) for r in rows[-15:] if _decimal(r["closing"])]
+    except Exception:
+        return {}
+    return out
+
+
+def day_move(mark, bars):
+    """현재가를 그 시세의 거래일 직전 정규장 종가와 비교한다. (등락률 %, 비교한 종가의 날짜) 또는 None."""
+    instrument, price, at = mark.get("instrument"), _decimal(mark.get("market_price")), mark.get("at")
+    if not instrument or price is None or price <= 0 or not at:
+        return None
+    try:
+        quote_day = datetime.fromisoformat(at).astimezone(_zone(instrument[0])).date()
+    except (TypeError, ValueError):
+        return None
+    earlier = [(day, close) for day, close in bars.get(tuple(instrument), ()) if day < quote_day.isoformat() and close > 0]
+    if not earlier:
+        return None
+    day, close = earlier[-1]
+    if (quote_day - date.fromisoformat(day)).days > MAX_GAP_DAYS:
+        return None          # 일봉이 오래돼 전일 종가로 볼 수 없다
+    return (price / close - 1) * 100, quote_day.isoformat()
+
+
+def merge(accounts, rates, bars=None):
+    """계좌별 평가 행을 종목별로 합친다. 현금은 따로 더한다. 원화 환산이 안 되는 행은 금액 합계에서 뺀다.
+
+    오늘 등락은 전일 정규장 종가 대비다(`bars`). 평가 행의 `change`는 원장 저장 시점 대비 누적 변동이라 쓰지 않는다.
+    """
+    bars = bars or {}
     from agents.portfolio import CASH_NAMES
     from .live_panel import _canonical_symbol
 
@@ -54,8 +108,8 @@ def merge(accounts, rates):
                 continue
             key = _canonical_symbol(account["provider"], symbol)
             row = rows.setdefault(key, dict(key=key, name=symbol, accounts=set(), value=Decimal(0), valued=0, lines=0,
-                                            change=Decimal(0), changed=0, gain=Decimal(0), gained=0, prices=set(),
-                                            stale=False, instrument=None, latest=None))
+                                            change=Decimal(0), changed=0, moved_value=Decimal(0), gain=Decimal(0), gained=0,
+                                            prices=set(), stale=False, instrument=None, latest=None, session_days=set()))
             row["accounts"].add((account["provider"], account["account"]))
             row["lines"] += 1
             if value is None:
@@ -63,11 +117,17 @@ def merge(accounts, rates):
                 continue
             row["value"] += value
             row["valued"] += 1
-            for field, total, count in (("change", "change", "changed"), ("gain", "gain", "gained")):
-                part = _krw(mark.get(field), mark["currency"], rates)
-                if part is not None:
-                    row[total] += part
-                    row[count] += 1
+            part = _krw(mark.get("gain"), mark["currency"], rates)
+            if part is not None:
+                row["gain"] += part
+                row["gained"] += 1
+            move = day_move(mark, bars)
+            if move is not None:
+                pct, session_day = move
+                row["change"] += value - value / (1 + pct / 100)
+                row["moved_value"] += value
+                row["changed"] += 1
+                row["session_days"].add(session_day)
             if mark.get("market_price") is not None:
                 row["prices"].add((str(mark["market_price"]), mark.get("market_currency") or mark["currency"]))
             if any(word in mark.get("state", "") for word in ("저장값", "미확인", "지연")):
@@ -78,7 +138,7 @@ def merge(accounts, rates):
     total = sum(row["value"] for row in rows.values()) + cash
     out = []
     for row in rows.values():
-        base_day = row["value"] - row["change"]
+        base_day = row["moved_value"] - row["change"]
         base_cost = row["value"] - row["gain"]
         row.update(
             weight=(row["value"] / total * 100) if total > 0 and row["valued"] else None,
@@ -86,8 +146,10 @@ def merge(accounts, rates):
             gain_pct=(row["gain"] / base_cost * 100) if row["gained"] and row["gained"] == row["valued"] and base_cost > 0 else None)
         out.append(row)
     out.sort(key=lambda r: (-(r["value"]), r["key"]))
+    moved = [r for r in out if r["day_pct"] is not None]
     return dict(rows=out, cash=cash, total=total, unvalued=unvalued,
-                change=sum(r["change"] for r in out), gain=sum(r["gain"] for r in out))
+                change=sum(r["change"] for r in moved), moved_value=sum(r["value"] for r in moved),
+                moved_rows=len(moved), gain=sum(r["gain"] for r in out))
 
 
 def _ideas(package):
@@ -188,9 +250,10 @@ def hero(book_state, merged, now, quote_at):
     live = session(now)
     chips = "".join(f'<span class="chip chip-{"on" if live[m] else "off"}">{label} {"장중" if live[m] else "장외"}</span>'
                     for m, label in (("KR", "국내"), ("US", "미국")))
-    stock_value = merged["total"] - merged["cash"]
-    base_day = stock_value - merged["change"]
-    day_pct = merged["change"] / base_day * 100 if base_day > 0 and merged["rows"] else None
+    base_day = merged["moved_value"] - merged["change"]
+    day_pct = merged["change"] / base_day * 100 if base_day > 0 and merged["moved_rows"] else None
+    coverage = (f'전일 종가 대비 · {merged["moved_rows"]}/{len(merged["rows"])}종목'
+                if merged["rows"] else "전일 종가 대비")
     cash_pct = merged["cash"] / merged["total"] * 100 if merged["total"] > 0 else None
     age = ""
     if quote_at:
@@ -210,8 +273,9 @@ def hero(book_state, merged, now, quote_at):
         '<div class="hero-grid">'
         f'<div class="hero-main"><small>평가 합계 (원화 환산 참고치{note})</small>'
         f'<strong data-tick data-key="total" data-value="{merged["total"]:.0f}">{_won(merged["total"])}</strong></div>'
-        f'<div class="hero-stat tone-{_tone(merged["change"])}"><small>오늘 변동</small>'
-        f'<b data-tick data-key="day" data-value="{merged["change"]:.0f}">{_signed_won(merged["change"])}</b><span>{_pct(day_pct)}</span></div>'
+        f'<div class="hero-stat tone-{_tone(merged["change"])}"><small>오늘 변동 ({coverage})</small>'
+        f'<b data-tick data-key="day" data-value="{merged["change"]:.0f}">{_signed_won(merged["change"]) if merged["moved_rows"] else "미확인"}</b>'
+        f'<span>{_pct(day_pct)}</span></div>'
         f'<div class="hero-stat tone-{_tone(merged["gain"])}"><small>평가손익 확인분</small><b>{_signed_won(merged["gain"])}</b></div>'
         f'<div class="hero-stat"><small>현금 비중</small><b>{"미확인" if cash_pct is None else f"{cash_pct:.1f}%"}</b>'
         f'{_bar(cash_pct or 0, "muted")}</div>'
@@ -271,11 +335,16 @@ def holdings(merged, ideas, base):
         key = escape(row["key"])
         day_value = "" if row["day_pct"] is None else format(row["day_pct"], ".2f")
         weight_text = "미확인" if row["weight"] is None else format(row["weight"], ".1f") + "%"
+        days = sorted(row["session_days"])
+        day_note = ("전일 종가 대비" if days == [datetime.now(intel.KST).date().isoformat()] or not days
+                    else f"{days[-1][5:].replace('-', '.')} 거래일 기준")
+        if row["day_pct"] is None:
+            day_note = "전일 종가 미확인"
         out.append(
             f'<li class="hold tone-{_tone(row["day_pct"])}" data-key="{key}">'
             f'<div class="hold-name"><b>{escape(row["name"])}</b><span>{price or "현재가 미확인"}</span></div>'
             f'<div class="hold-day"><b data-tick data-key="{key}:day" data-value="{day_value}">{_pct(row["day_pct"])}</b>'
-            f'{_move_bar(row["day_pct"])}</div>'
+            f'{_move_bar(row["day_pct"])}<small>{escape(day_note)}</small></div>'
             f'<div class="hold-weight"><small>비중 {weight_text}</small>{_bar(row["weight"] or 0)}</div>'
             f'<div class="hold-gain tone-{_tone(row["gain_pct"])}"><small>평가손익</small><b>{_pct(row["gain_pct"], 1)}</b></div>'
             f'<div class="hold-chips">{"".join(chips)}</div>{idea_html}</li>')
@@ -342,7 +411,8 @@ def render(package, accounts, book, items, base, *, now=None):
 
     now = (now or datetime.now(intel.KST)).astimezone(intel.KST)
     rates = {pair: value for pair, (value, _) in _reference_rates(book).items()}
-    merged = merge(accounts, rates)
+    instruments = {tuple(m["instrument"]) for a in accounts or () for m in a.get("marks", ()) if m.get("instrument")}
+    merged = merge(accounts, rates, recent_bars(package, instruments))
     quote_at = max((row["latest"] for row in merged["rows"] if row["latest"]), default=None)
     parts = []
     for name, build in (("board-hero", lambda: hero(book, merged, now, quote_at)),
