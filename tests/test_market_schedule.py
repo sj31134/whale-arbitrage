@@ -17,12 +17,13 @@ def kst(value):
     ("KR", "2026-11-30T11:29", "2026-11-30T08:00"),
     ("KR", "2026-11-30T11:30", "2026-11-30T11:30"),
     ("KR", "2026-11-30T17:30", "2026-11-30T16:00"),
-    ("US", "2026-11-30T05:00", "2026-11-30T05:00"),
+    ("US", "2026-11-30T06:30", "2026-11-30T06:30"),
+    ("US", "2026-11-30T05:00", None),                  # 겨울에는 미국장 마감(06:00) 전이라 회차가 없다
     ("US", "2026-11-30T18:00", None),
     ("US", "2026-11-30T21:00", "2026-11-30T21:00"),
     ("US", "2026-12-01T02:59", "2026-11-30T21:00"),
     ("US", "2026-12-01T03:01", None),
-    ("US", "2026-07-01T05:00", "2026-07-01T05:00"),
+    ("US", "2026-07-01T06:30", "2026-07-01T06:30"),
 ])
 def test_latest_elapsed_slot_coalesces_wake_in_kst(market, value, expected):
     slot = schedule.latest_slot(market, kst(value).astimezone(timezone.utc))
@@ -81,7 +82,7 @@ def test_market_lock_survives_conflicting_trigger_and_releases_after_job(tmp_pat
         return refresh(package, market)
     monkeypatch.setattr(market_batch, "refresh", block)
     args = (tmp_path, "US")
-    clock = lambda: kst("2026-11-30T05:00")
+    clock = lambda: kst("2026-11-30T06:30")
     result = []
     thread = Thread(target=lambda: result.append(schedule.run_once(*args, "dashboard", clock=clock)))
     thread.start()

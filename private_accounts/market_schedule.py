@@ -8,7 +8,7 @@ from datetime import datetime, time, timedelta, timezone
 from agents import intelligence
 from . import local_sources
 
-SLOTS = {"KR": (time(8), time(11, 30), time(16)), "US": (time(5), time(21))}
+SLOTS = {"KR": (time(8), time(11, 30), time(16)), "US": (time(6, 30), time(21))}  # 미국장 마감: 여름 05:00, 겨울 06:00 KST
 CATCH_UP = timedelta(hours=6)
 CLI_GRACE = timedelta(minutes=15)
 RETRY_DELAY = timedelta(minutes=15)

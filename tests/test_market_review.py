@@ -20,11 +20,11 @@ def test_batch_panel_distinguishes_manual_result_from_missing_schedule(tmp_path)
                "screen_available": {"KOSPI": now.isoformat()},
                "analysis": {"stages": {"tournament": {"status": "partial", "finished": now.isoformat()}}}}
     intel.update_json(tmp_path, f"market_batch_KR_{day}.json", {}, lambda _: {"manual": receipt})
-    slot = now.replace(hour=5, minute=0)
+    slot = now.replace(hour=6, minute=30)
     intel.update_json(tmp_path, f"market_slots_US_{day}.json", {}, lambda _: {
         slot.isoformat(): [{"state": "finished", "exit_code": 2}]})
     html = market_panel.batch_status(tmp_path, now=now)
-    for expected in ("11.30 08:00 실행 기록 없음", "11.30 11:30 KST", "11.30 05:00 일부 미완료",
+    for expected in ("11.30 08:00 실행 기록 없음", "11.30 11:30 KST", "11.30 06:30 일부 미완료",
                      "시세 전체 수신 0/1", "해당일 스캔 보유 1/1", "트랙 선발 · 일부 자료"):
         assert expected in html
 

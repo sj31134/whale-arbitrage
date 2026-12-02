@@ -48,7 +48,7 @@ def test_canonical_plist_with_spaces_and_idempotent_registration(tmp_path):
     assert doc["ProgramArguments"] == ["/usr/bin/python3", "-m", "private_accounts.market_launchd", "tick"]
     assert doc["WorkingDirectory"] == str(package.parent)
     assert doc["RunAtLoad"] and doc["StartInterval"] == 60
-    assert [(i["Hour"], i["Minute"]) for i in doc["StartCalendarInterval"]] == [(5, 0), (8, 0), (11, 30), (16, 0), (21, 0)]
+    assert [(i["Hour"], i["Minute"]) for i in doc["StartCalendarInterval"]] == [(6, 30), (8, 0), (11, 30), (16, 0), (21, 0)]
     assert doc["StandardErrorPath"] == doc["StandardOutPath"] == str(job.log_path())
     assert "Library/Logs" in doc["StandardErrorPath"] and str(package.parent) not in doc["StandardErrorPath"]
 
@@ -157,7 +157,7 @@ def test_login_backfill_uses_latest_late_slot_and_shares_primary_retry_quota(tmp
     assert market_schedule.run_once(tmp_path, "US", "dashboard", clock=lambda: at) == 0
     assert market_schedule.run_once(tmp_path, "US", "launchd", clock=lambda: at) == 2
     receipt = intelligence.private_json(tmp_path, "market_slots_US_2026-11-30.json", {})
-    assert list(receipt) == ["2026-11-30T05:00:00+09:00"]
+    assert list(receipt) == ["2026-11-30T06:30:00+09:00"]
     assert len(times) == 1
     at = datetime.fromisoformat("2026-11-30T21:02:00+09:00")
     assert market_schedule.run_once(tmp_path, "US", "dashboard", clock=lambda: at) == 2
