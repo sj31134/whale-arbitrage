@@ -359,7 +359,10 @@ def manager_sections(directory, package, base, screen, *, ordered=None, research
     cockpit = research_page.action_cockpit(directory, package, base, quote_book=book, accounts=accounts, limits=limits)
     panel = live_panel.panel(directory, package, book, accounts, manager_base=base, limits=limits)
     panel += history_panel.position_history(package, accounts, base, position, frame, manager=True, screen=screen)
-    actions = action_items.panel(action_items.collect(package, limits=limits, base=base, now=now), now=now)
+    todo = action_items.collect(package, limits=limits, base=base, now=now)
+    actions = action_items.panel(todo, now=now)
+    from . import command_board
+    summary_board = command_board.render(package, accounts, book, todo, base, now=now)
     filings = filing_calendar.panel(package, accounts, now=now)
     filings += public_schedule.panel(package, now=now)
     panel = (actions + alerts.panel(package) + decision + banner + risks_bar + tax_bar + cockpit + filings
@@ -374,7 +377,9 @@ def manager_sections(directory, package, base, screen, *, ordered=None, research
         panel += manager_research(board, ordered, base)
         if include_reports:
             panel += report_section(research.MANAGER, ledger, ordered, base, show_all)
-    return panel + daily_market_panel.render(package, base, screen)
+    # 위에는 종합 상황판만 두고, 기존의 자세한 판은 접어 둔다. 기록과 계산은 그대로다.
+    return (summary_board + '<details class="board-detail" id="board-detail"><summary>상세 분석 · 계좌별 내역 · 수집 현황</summary>'
+            + panel + daily_market_panel.render(package, base, screen) + "</details>")
 
 
 def render(directory, package, base, csrf, room, css, show_all=False, feedback_open=False, show_legacy=False, screen="all", position=None, frame="day", filters=None):

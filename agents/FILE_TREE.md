@@ -668,7 +668,7 @@
 </details>
 
 <details>
-<summary>공용 운영·투자 (305개)</summary>
+<summary>공용 운영·투자 (307개)</summary>
 
 - `.agents/`
   - `skills/`
@@ -933,6 +933,7 @@
   - [alerts.py](<../private_accounts/alerts.py>)
   - [chat_page.py](<../private_accounts/chat_page.py>)
   - [chat_service.py](<../private_accounts/chat_service.py>)
+  - [command_board.py](<../private_accounts/command_board.py>)
   - [daily_review.py](<../private_accounts/daily_review.py>)
   - [dashboard_launcher.py](<../private_accounts/dashboard_launcher.py>)
   - [desk_feedback.py](<../private_accounts/desk_feedback.py>)
@@ -1032,6 +1033,7 @@
   - [test_access_token.py](<../tests/test_access_token.py>)
   - [test_action_items.py](<../tests/test_action_items.py>)
   - [test_alerts.py](<../tests/test_alerts.py>)
+  - [test_command_board.py](<../tests/test_command_board.py>)
   - [test_deployment.py](<../tests/test_deployment.py>)
   - [test_filing_calendar.py](<../tests/test_filing_calendar.py>)
   - [test_holding_asymmetry.py](<../tests/test_holding_asymmetry.py>)

@@ -62,6 +62,30 @@
     }
   }
   received();
+  // 종합 상황판: 값이 바뀐 숫자만 잠깐 색을 입힌다. 처음 그릴 때의 등장 효과는 갱신 때 되풀이하지 않는다.
+  function flash(region, before) {
+    for (const el of region.querySelectorAll("[data-tick][data-key]")) {
+      const was = Number(before.get(el.dataset.key)), now = Number(el.dataset.value);
+      if (!before.has(el.dataset.key) || el.dataset.value === "" || Number.isNaN(was) || was === now) continue;
+      el.classList.add(now > was ? "tick-up" : "tick-down");
+      setTimeout(() => el.classList.remove("tick-up", "tick-down"), 1400);
+    }
+  }
+  // 접어 둔 상세 안의 위치로 가는 링크는 상세를 먼저 펼친다.
+  function openDetail() {
+    const detail = document.getElementById("board-detail");
+    const target = location.hash.length > 1 && document.getElementById(decodeURIComponent(location.hash.slice(1)));
+    if (detail && target && detail.contains(target) && !detail.open) {
+      detail.open = true;
+      target.scrollIntoView({block: "start"});
+    }
+  }
+  addEventListener("hashchange", openDetail);
+  document.addEventListener("click", event => {
+    const link = event.target.closest('a[href^="#"]');
+    if (link) setTimeout(openDetail, 0);
+  });
+  openDetail();
   async function update() {
     if (document.hidden || busy) return;
     busy = true;
@@ -84,7 +108,11 @@
         const details = Array.from(old.querySelectorAll("details"));
         const focus = details.findIndex(d => d.querySelector(":scope > summary") === document.activeElement);
         next.querySelectorAll("details").forEach((d, i) => { if (details[i]) d.open = details[i].open; });
+        const board = next.classList.contains("board-block");
+        const before = board ? new Map(Array.from(old.querySelectorAll("[data-tick][data-key]"), el => [el.dataset.key, el.dataset.value])) : null;
+        if (board) next.classList.add("no-enter");
         old.replaceWith(next);
+        if (board) flash(next, before);
         if (next.id === "live-values") replacedValues = true;
         next.querySelectorAll(".comparison,.panel").forEach((el, i) => {
           if (scroll[i]) [el.scrollLeft, el.scrollTop] = scroll[i];
