@@ -269,12 +269,14 @@ def holdings(merged, ideas, base):
             if number is not None:
                 price = f'{number:,.2f} {escape(currency)}' if currency != "KRW" else f"{number:,.0f}원"
         key = escape(row["key"])
+        day_value = "" if row["day_pct"] is None else format(row["day_pct"], ".2f")
+        weight_text = "미확인" if row["weight"] is None else format(row["weight"], ".1f") + "%"
         out.append(
             f'<li class="hold tone-{_tone(row["day_pct"])}" data-key="{key}">'
             f'<div class="hold-name"><b>{escape(row["name"])}</b><span>{price or "현재가 미확인"}</span></div>'
-            f'<div class="hold-day"><b data-tick data-key="{key}:day" data-value="{"" if row["day_pct"] is None else f"{row["day_pct"]:.2f}"}">{_pct(row["day_pct"])}</b>'
+            f'<div class="hold-day"><b data-tick data-key="{key}:day" data-value="{day_value}">{_pct(row["day_pct"])}</b>'
             f'{_move_bar(row["day_pct"])}</div>'
-            f'<div class="hold-weight"><small>비중 {"미확인" if row["weight"] is None else f"{row["weight"]:.1f}%"}</small>{_bar(row["weight"] or 0)}</div>'
+            f'<div class="hold-weight"><small>비중 {weight_text}</small>{_bar(row["weight"] or 0)}</div>'
             f'<div class="hold-gain tone-{_tone(row["gain_pct"])}"><small>평가손익</small><b>{_pct(row["gain_pct"], 1)}</b></div>'
             f'<div class="hold-chips">{"".join(chips)}</div>{idea_html}</li>')
     out.append("</ol>")
