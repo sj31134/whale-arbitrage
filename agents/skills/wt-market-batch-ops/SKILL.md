@@ -18,6 +18,13 @@ description: whale_tracking의 한국·미국 공개시장 예약 수집·분석
 | `standalone` | 설치기가 띄우는 보조 프로세스 | 네트워크가 막힌 에이전트 환경에서 띄우면 아무것도 못 받는다. 지금은 환율 한 건을 먼저 받아 보고 실패하면 회차를 기록하지 않는다 |
 | `cli` | `scripts/maintenance/market_update.command KR --force` (또는 US), 화면의 "지금 수집·분석" | 정각에서 15분이 지나면 예약 회차와 별도 기록 |
 
+## 전체 업데이트 (단추 하나로 전부)
+
+- 매니저 홈 맨 위 **전체 업데이트** = `python3 -m private_accounts full-update`. 단계: 코드 반영(`origin/main` 빨리감기만) → 거래소 잔고 API → 메리츠 예수금 API → 국내 → 미국(`fresh=True`, 재사용 창 없이 다시 수집) → 경보 → 공시. 구현 `private_accounts/full_update.py`, 기록 `.local/full_update.json`(단계 상태·건수만).
+- 서버는 코드 반영만 하고 나머지는 `full-update --child` 새 프로세스로 돈다. 코드가 바뀌었으면 끝난 뒤 `dashboard_launcher.ensure_running`으로 새 버전 서버로 교체한다. **코드를 고친 뒤 사용자가 `dashboard --open`을 잊어도 단추 한 번이면 반영된다.**
+- 대시보드 예약 회차는 끝난 뒤 `full_update.after_slot`(계좌 API·경보)을 붙여 돈다. 결과는 `full_update.json`의 `scheduled`.
+- 진단: 단계가 "건너뜀"이면 설정 대기(키 없음, 작업 중 변경)이고 "실패"면 원인 클래스 이름이 detail에 있다.
+
 국내·미국 배치는 한 번에 하나만 돈다(`market_schedule.serial`, `.local/market_batch_all.lock`). 동시에 돌면 같은 일봉 DB를 써서 SQLite 잠금 오류가 난다.
 
 ## 진단 순서

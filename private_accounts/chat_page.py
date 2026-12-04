@@ -362,7 +362,9 @@ def manager_sections(directory, package, base, screen, *, ordered=None, research
     todo = action_items.collect(package, limits=limits, base=base, now=now)
     actions = action_items.panel(todo, now=now)
     from . import command_board
-    summary_board = command_board.render(package, accounts, book, todo, base, now=now)
+    from . import full_update
+    summary_board = (full_update.panel(package, base, csrf)
+                     + command_board.render(package, accounts, book, todo, base, now=now))
     filings = filing_calendar.panel(package, accounts, now=now)
     filings += public_schedule.panel(package, now=now)
     panel = (actions + alerts.panel(package) + decision + banner + risks_bar + tax_bar + cockpit + filings

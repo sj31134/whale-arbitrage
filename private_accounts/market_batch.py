@@ -33,7 +33,7 @@ def _recent_success(row, now, minutes):
     return now - timedelta(minutes=minutes) <= received <= now and succeeded <= received
 
 
-def _existing_analysts(package, now):
+def _existing_analysts(package, now, *, fred_only=False):
     cache = intelligence.private_json(package, intelligence.CACHE, {})
     recent = {}
     for category in intelligence.catalog():
@@ -44,6 +44,8 @@ def _existing_analysts(package, now):
             # 이미 받은 값을 가리지 않게 한다.
             if source.get("kind") == "fred":
                 current = _recent_success(row, now, 360)
+            elif fred_only:
+                continue
             else:
                 current = (row.get("success_attempt", row.get("attempt")) == row.get("attempt")
                            and _recent(row, "collected", "수집 완료", now, 30))
@@ -83,7 +85,11 @@ def _existing_variables(package, now):
     return recent
 
 
-def refresh(package, market):
+def refresh(package, market, *, fresh=False):
+    """fresh=True는 대시보드 단추로 누른 실행이다. 최근 성공값 재사용 창을 쓰지 않고 원천을 다시 부른다.
+
+    FRED 일별 시계열만 예외로, 오늘 받은 값은 재요청 실패가 가리지 않게 그대로 쓴다.
+    """
     now = datetime.now(intelligence.KST)
     windows = {key: discovery.price_window(key, now) for key in ("KR", "US")}
     days = {key: window[0] for key, window in windows.items()}
@@ -103,9 +109,9 @@ def refresh(package, market):
             return default
 
     def get_quotes():
-        fresh = live_valuation.recent_successes(package, now=now)
-        result["quote_reused"] = {feed: fresh[feed] for feed in quotes if feed in fresh}
-        due = [feed for feed in quotes if feed not in fresh]
+        recent = {} if fresh else live_valuation.recent_successes(package, now=now)
+        result["quote_reused"] = {feed: recent[feed] for feed in quotes if feed in recent}
+        due = [feed for feed in quotes if feed not in recent]
         states = dict.fromkeys(result["quote_reused"], RECENT_QUOTE)
         if due:
             states.update(live_valuation.refresh(package, selected=due))
@@ -161,24 +167,24 @@ def refresh(package, market):
         return fetched[name]["status"]
 
     def get_analysts():
-        fresh = _existing_analysts(package, datetime.now(intelligence.KST))
-        result["analyst_reused"] = fresh
-        return {**dict.fromkeys(fresh, RECENT_SOURCE), **intelligence.collect(package, exclude_sources=fresh)}
+        reused = _existing_analysts(package, datetime.now(intelligence.KST), fred_only=fresh)
+        result["analyst_reused"] = reused
+        return {**dict.fromkeys(reused, RECENT_SOURCE), **intelligence.collect(package, exclude_sources=reused)}
 
     def get_variables():
-        fresh = _existing_variables(package, datetime.now(intelligence.KST))
-        result["variable_reused"] = fresh
-        due = [key for key in public_variables.URLS if key not in fresh]
-        return {**dict.fromkeys(fresh, RECENT_SOURCE), **public_variables.refresh(package, selected=due)}
+        reused = {} if fresh else _existing_variables(package, datetime.now(intelligence.KST))
+        result["variable_reused"] = reused
+        due = [key for key in public_variables.URLS if key not in reused]
+        return {**dict.fromkeys(reused, RECENT_SOURCE), **public_variables.refresh(package, selected=due)}
 
     def get_filings():
         cached = evidence_pipeline.read(package)
-        if _recent(cached, "success", "수신", datetime.now(intelligence.KST), 30):
+        if not fresh and _recent(cached, "success", "수신", datetime.now(intelligence.KST), 30):
             result["filings_reused_at"] = cached["success"]
             return RECENT_SOURCE
         return evidence_pipeline.collect(package)
 
-    result = dict(market=market, started=now.isoformat(), target_day=days[market],
+    result = dict(market=market, started=now.isoformat(), target_day=days[market], fresh=fresh,
                   quote_last_success={}, quote_reused={}, macro_available={}, macro_fetch={})
     result["quotes"] = run("quotes", get_quotes, dict.fromkeys(quotes, "단계 미완료"))
     result["last_trade"] = run("last_trade", last_trades, {})

@@ -877,3 +877,5 @@ shared,private_accounts/holding_asymmetry.py,,shared
 shared,tests/test_holding_asymmetry.py,,shared
 shared,private_accounts/command_board.py,,shared
 shared,tests/test_command_board.py,,shared
+shared,private_accounts/full_update.py,,shared
+shared,tests/test_full_update.py,,shared

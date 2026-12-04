@@ -107,6 +107,8 @@ def args_for(argv):
     capture.add_argument("source", choices=(*intelligence.feeds.CAPTURES, *public_variables.URLS, "market-cases", "market-structure", "stock-bars", "stock-opens"))
     capture.add_argument("--checked-at", required=True, type=store.timestamp)
     commands.add_parser("cash-api", help="메리츠 계좌의 당일 원화 예수금을 조회해 로컬 원장에 반영")
+    full = commands.add_parser("full-update", help="코드 반영·거래소/증권사 API·국내/미국 수집·분석·경보·공시를 한 번에 (대시보드의 전체 업데이트 단추와 같음)")
+    full.add_argument("--child", action="store_true", help=argparse.SUPPRESS)
     commands.add_parser("sync-all", help="등록된 모든 거래소·별칭 동기화")
     for name, providers in (("connect", store.CRYPTO), ("connect-env", store.CRYPTO), ("sync", store.CRYPTO), ("disconnect", store.CRYPTO),
                             ("import-csv", store.BROKERS), ("agent-view", tuple(store.PROVIDERS))):
@@ -353,6 +355,18 @@ def run(argv, directory, source_root=None):
         print("잔고 CSV 반영 완료")
     elif args.cmd == "sync":
         sync(directory, args.provider, args.account)
+    elif args.cmd == "full-update":
+        from . import full_update as _full
+        if args.child:
+            # 대시보드 단추가 띄운 새 프로세스. 방금 받은 코드로 나머지 단계를 돈다.
+            _full.run_steps(package, directory, _full.CHILD_STEPS)
+        else:
+            if not _full.start(package, background=False):
+                raise ValueError("전체 업데이트가 이미 진행 중입니다. 대시보드에서 진행 상황을 확인하세요.")
+            steps = _full.read(package).get("steps", {})
+            for key, name in _full.STEPS:
+                row = steps.get(key, {})
+                print(f"{name} · {row.get('status', '기록 없음')} · {row.get('detail', '')}")
     elif args.cmd == "cash-api":
         exchanges.sync_meritz_deposit(package)
         print("메리츠 원화 예수금 API 관측 저장 완료")

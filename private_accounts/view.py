@@ -196,7 +196,7 @@ def server(directory, port=8765, package=None, *, identity_key=None):
     posts = {path + "/variable": (desk, "variable") for path, desk in desks.items() if desk != "manager"}
     posts.update({path + "/feedback": (desk, "feedback") for path, desk in desks.items()})
     posts[route + "/desk/manager/feedback-state"] = ("manager", "feedback-state")
-    for action in ("strategy-run","strategy-state","discover-run","discover-sns","contrarian-run","contrarian-plan","mistake-note","tournament-run","risks-run","market-run"):
+    for action in ("strategy-run","strategy-state","discover-run","discover-sns","contrarian-run","contrarian-plan","mistake-note","tournament-run","risks-run","market-run","full-update"):
         posts[route + "/desk/manager/" + action] = ("manager",action)
     journal_actions = ("checkpoint", "idea", "start", "assess", "snapshot", "recover", "market-note")
     for action in journal_actions:
@@ -484,6 +484,11 @@ def server(directory, port=8765, package=None, *, identity_key=None):
                             if set(fields) != {"csrf", "market"}:
                                 raise ValueError
                             market_schedule.start_manual(package, fields["market"])
+                        elif action == "full-update":
+                            from . import full_update
+                            if set(fields) != {"csrf"}:
+                                raise ValueError
+                            full_update.start(package)
                         elif action == "cash-api":
                             from . import exchanges
                             exchanges.sync_meritz_deposit(package)
@@ -566,6 +571,8 @@ def server(directory, port=8765, package=None, *, identity_key=None):
                     target = route + "/risks?done=refreshed"
                 if action == "market-run":
                     target += "#market-batches"
+                if action == "full-update":
+                    target += "#full-update"
                 if action in ("cash-statement", "cash-api"):
                     target = route + "/risks?done=cash#cash-statement"
                 if action == "reconcile":

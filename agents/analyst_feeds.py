@@ -7,6 +7,7 @@ import os
 import re
 import socket
 import ssl
+import sys
 import time
 import xml.etree.ElementTree as ET
 from datetime import date, datetime, timedelta, timezone
@@ -109,7 +110,11 @@ def _retry_delay(error):
     return None
 
 
+_FRED_PLAIN_FIRST = False
+
+
 def fetch(source):
+    global _FRED_PLAIN_FIRST
     headers = {"User-Agent": "whale-tracking/1.0 local public research"}
     endpoint = source["url"]
     credential_hosts = {"x": "api.x.com", "dart": "opendart.fss.or.kr", "atom": "www.sec.gov"}
@@ -149,17 +154,26 @@ def fetch(source):
         if sec_agent:
             headers["User-Agent"] = sec_agent
     # Keep credentials on the exact configured HTTPS endpoint, without an ambient proxy.
-    req = Request(endpoint, headers=headers)
     opener = build_opener(ProxyHandler({}), NoRedirect())
+    profiles = [headers]
+    if source["kind"] == "fred":
+        # FRED 앞단은 요청 머리글에 따라 응답 없이 연결을 붙잡는 경우가 있다(Mac에서 매 회차 시간 초과).
+        # 두 번째 시도는 표준 라이브러리 기본 머리글로 보낸다. 성공한 쪽을 이 프로세스에서 먼저 쓴다.
+        plain = {"User-Agent": "Python-urllib/%d.%d" % sys.version_info[:2], "Accept": "text/csv,*/*"}
+        profiles = [plain, headers] if _FRED_PLAIN_FIRST else [headers, plain]
     for attempt in range(2):
+        chosen = profiles[min(attempt, len(profiles) - 1)]
+        req = Request(endpoint, headers=chosen)
         try:
-            with opener.open(req, timeout=20 if source["kind"] == "fred" else 7) as response:
+            with opener.open(req, timeout=12 if source["kind"] == "fred" else 7) as response:
                 data = response.read(4_000_001)
                 if len(data) > 4_000_000:
                     raise SourceUnavailable("응답 크기 초과")
                 expected = response.headers.get("Content-Length")
                 if expected and expected.isdigit() and len(data) < int(expected):
                     raise IncompleteRead(data, int(expected) - len(data))
+                if source["kind"] == "fred":
+                    _FRED_PLAIN_FIRST = chosen is not headers
                 return data
         except (HTTPError, URLError, ConnectionError, socket.timeout, TimeoutError, IncompleteRead) as exc:
             delay = _retry_delay(exc)

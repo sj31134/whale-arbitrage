@@ -138,8 +138,8 @@ def test_abandoned_claim_is_recovered_once(tmp_path, monkeypatch):
 def test_primary_worker_checks_both_markets_and_stops_between_cycles(tmp_path, monkeypatch):
     stop = Event()
     calls = []
-    def collect(package, market, owner):
-        assert package == tmp_path
+    def collect(package, market, owner, *, after=None):
+        assert package == tmp_path and callable(after)  # 회차 뒤 계좌 API·경보 후속 단계
         calls.append((market, owner))
         if market == "US":
             stop.set()

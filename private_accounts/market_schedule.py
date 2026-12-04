@@ -98,7 +98,8 @@ def network_ready():
     return dashboard_launcher.public_connection()
 
 
-def run_once(package, market, owner, *, force=False, clock=lambda: datetime.now(timezone.utc), probe=None):
+def run_once(package, market, owner, *, force=False, clock=lambda: datetime.now(timezone.utc), probe=None,
+             fresh=False, after=None):
     """Run once, or return the last exit code when this trigger was already handled."""
     from . import market_batch
     stamp = clock()
@@ -140,7 +141,8 @@ def run_once(package, market, owner, *, force=False, clock=lambda: datetime.now(
             intelligence.update_json(package, filename, {}, lambda old: {**old, key: [*attempts, attempt]})
         try:
             with serial(package):
-                result = market_batch.refresh(package, market)
+                result = (market_batch.refresh(package, market, fresh=True) if fresh
+                          else market_batch.refresh(package, market))
                 code = market_batch.report(result)
             attempt.update(batch_started=result["started"], received_public_data=_has_network_receipt(result),
                            retryable=_retryable(result))
@@ -153,6 +155,12 @@ def run_once(package, market, owner, *, force=False, clock=lambda: datetime.now(
         if slot:
             attempt.update(state="finished", exit_code=code, finished_utc=clock().astimezone(timezone.utc).isoformat())
             intelligence.update_json(package, filename, {}, lambda old: {**old, key: [*attempts, attempt]})
+        if after is not None:
+            # 회차가 실제로 돈 경우에만 뒤따르는 계좌 API·경보를 부른다. 실패해도 회차 결과는 바꾸지 않는다.
+            try:
+                after()
+            except Exception as exc:
+                print(f"{market} 회차 후속 단계 실패 · {type(exc).__name__}", file=sys.stderr)
         return code
     finally:
         os.close(lock)
@@ -179,7 +187,7 @@ def start_manual(package, market, *, runner=None):
 
     def job():
         try:
-            code = (runner or (lambda: run_once(package, market, "cli", force=True)))()
+            code = (runner or (lambda: run_once(package, market, "cli", force=True, fresh=True)))()
         except Exception as exc:
             code = 2
             mark(error=type(exc).__name__)
@@ -196,7 +204,8 @@ def worker(package, stopped):
             if stopped.is_set():
                 return
             try:
-                run_once(package, market, "dashboard")
+                from . import full_update
+                run_once(package, market, "dashboard", after=lambda: full_update.after_slot(package))
             except (OSError, ValueError) as exc:
                 print(f"{market} 예약 기록 확인 실패 · {type(exc).__name__}", file=sys.stderr)
         stopped.wait(30)

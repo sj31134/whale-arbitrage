@@ -6,8 +6,9 @@ from agents import intelligence
 from private_accounts import market_batch as batch
 
 
+@pytest.mark.parametrize("fresh", [False, True])
 @pytest.mark.parametrize("market", ["KR", "US"])
-def test_scheduled_entry_point_records_each_stage_and_retry(tmp_path, monkeypatch, market):
+def test_scheduled_entry_point_records_each_stage_and_retry(tmp_path, monkeypatch, market, fresh):
     days = {"KR": "2025-05-20", "US": "2025-05-20"}
     monkeypatch.setattr(batch.discovery, "price_window", lambda key, now: (days[key], "2025-05-21"))
     monkeypatch.setattr(batch, "sleep", lambda _: None)
@@ -50,8 +51,12 @@ def test_scheduled_entry_point_records_each_stage_and_retry(tmp_path, monkeypatc
         attempted=2, completed=2, failed=0, partial=0, listing_checked=True, listing_status="수집 완료",
         etn=dict(status="수집 완료", checked=True, day=days["KR"])))
 
-    result = batch.refresh(tmp_path, market)
+    result = batch.refresh(tmp_path, market, fresh=fresh)
     assert calls[1] == ("fx",)
+    if fresh:
+        # 단추로 누른 실행은 방금 받은 시세도 다시 부른다.
+        assert "binance" in calls[0] and result["quote_reused"] == {} and result["fresh"] is True
+        return
     assert "binance" not in calls[0] and result["quote_reused"] == {"binance": stamp}
     assert result["quotes"]["binance"] == batch.RECENT_QUOTE
     assert venue not in requests[0] and requests[1] == {"Kraken xStocks"}
