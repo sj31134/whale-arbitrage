@@ -14,6 +14,8 @@
 
 투자 분석 자체의 원칙은 `.agents/skills/investor-principles`와 `.agents/skills/real-estate-subagent`에 있다(호환 경로, 변경 시 사전 승인).
 
+누가 어떤 스킬을 쓰는지는 [에이전트 명부](../roster/README.md)에 있다.
+
 ## 각 도구에 연결하기
 
 스킬을 자동으로 찾는 도구에는 한 번 연결해 둔다. 원본을 가리키는 링크라서 `git pull`만 하면 최신이 된다.

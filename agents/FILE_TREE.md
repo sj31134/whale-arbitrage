@@ -668,7 +668,7 @@
 </details>
 
 <details>
-<summary>공용 운영·투자 (309개)</summary>
+<summary>공용 운영·투자 (325개)</summary>
 
 - `.agents/`
   - `skills/`
@@ -704,6 +704,21 @@
   - [portfolio.py](<portfolio.py>)
   - [public_variables.py](<public_variables.py>)
   - [research_chat.py](<research_chat.py>)
+  - `roster/`
+    - [README.md](<roster/README.md>)
+    - [wt-batch-ops.md](<roster/wt-batch-ops.md>)
+    - [wt-catalyst-calendar.md](<roster/wt-catalyst-calendar.md>)
+    - [wt-crypto.md](<roster/wt-crypto.md>)
+    - [wt-dashboard-builder.md](<roster/wt-dashboard-builder.md>)
+    - [wt-dashboard-reviewer.md](<roster/wt-dashboard-reviewer.md>)
+    - [wt-equities.md](<roster/wt-equities.md>)
+    - [wt-manager.md](<roster/wt-manager.md>)
+    - [wt-privacy-reviewer.md](<roster/wt-privacy-reviewer.md>)
+    - [wt-real-estate.md](<roster/wt-real-estate.md>)
+    - [wt-skill-scout.md](<roster/wt-skill-scout.md>)
+    - [wt-thesis-keeper.md](<roster/wt-thesis-keeper.md>)
+    - [wt-us-small-cap.md](<roster/wt-us-small-cap.md>)
+    - [wt-whale.md](<roster/wt-whale.md>)
   - `skills/`
     - [README.md](<skills/README.md>)
     - `wt-dashboard-ui/`
@@ -1010,6 +1025,7 @@
     - [generate_full_schema_excel.py](<../scripts/maintenance/generate_full_schema_excel.py>)
     - [generate_schema_excel.py](<../scripts/maintenance/generate_schema_excel.py>)
     - [init_subproject_db.py](<../scripts/maintenance/init_subproject_db.py>)
+    - [install_agent_roster.sh](<../scripts/maintenance/install_agent_roster.sh>)
     - [install_agent_skills.sh](<../scripts/maintenance/install_agent_skills.sh>)
     - [sync_sqlite_to_supabase.py](<../scripts/maintenance/sync_sqlite_to_supabase.py>)
     - [sync_to_supabase.py](<../scripts/maintenance/sync_to_supabase.py>)
@@ -1033,6 +1049,7 @@
   - [conftest.py](<../tests/conftest.py>)
   - [test_access_token.py](<../tests/test_access_token.py>)
   - [test_action_items.py](<../tests/test_action_items.py>)
+  - [test_agent_roster.py](<../tests/test_agent_roster.py>)
   - [test_alerts.py](<../tests/test_alerts.py>)
   - [test_command_board.py](<../tests/test_command_board.py>)
   - [test_deployment.py](<../tests/test_deployment.py>)

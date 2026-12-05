@@ -26,6 +26,28 @@
 
 절차가 바뀌면 같은 커밋에서 스킬도 고친다. 다음 개발 순서는 [2차 개발 계획](agents/manager/PHASE2_PLAN.md)에 있다.
 
+## 에이전트 명부
+
+역할을 나눠 일할 때는 [agents/roster/](agents/roster/README.md)의 정의서를 쓴다. 정의서는 맡는 범위, 먼저 읽을 스킬, 하지 않는 것, 결과를 남기는 곳을 적는다. 절차 자체는 위 프로젝트 스킬에 있다. Claude Code에 연결하려면 `scripts/maintenance/install_agent_roster.sh`를 한 번 실행한다. 다른 도구는 아래 파일을 직접 읽는다.
+
+| 맡는 일 | 에이전트 |
+| --- | --- |
+| 여러 분야 질문의 배분과 종합, 금리·사건 영향 | [wt-manager](agents/roster/wt-manager.md) |
+| 온체인 대형 이동 | [wt-whale](agents/roster/wt-whale.md) |
+| 코인 후보와 토큰화 주식 | [wt-crypto](agents/roster/wt-crypto.md) |
+| 실거래·경매 권리·필요 현금 | [wt-real-estate](agents/roster/wt-real-estate.md) |
+| 주식·ETF 가치와 하방, 아침 브리핑 | [wt-equities](agents/roster/wt-equities.md) |
+| 미국 소형·고베타 수급과 희석 | [wt-us-small-cap](agents/roster/wt-us-small-cap.md) |
+| 가설 등록·점검·판정 | [wt-thesis-keeper](agents/roster/wt-thesis-keeper.md) |
+| 공개 일정과 주간 미리보기 | [wt-catalyst-calendar](agents/roster/wt-catalyst-calendar.md) |
+| 화면·움직임 구현 | [wt-dashboard-builder](agents/roster/wt-dashboard-builder.md) |
+| 화면 검수 (읽기 전용) | [wt-dashboard-reviewer](agents/roster/wt-dashboard-reviewer.md) |
+| 예약 수집·분석 배치 진단 | [wt-batch-ops](agents/roster/wt-batch-ops.md) |
+| 커밋 전 개인정보 검수 (읽기 전용) | [wt-privacy-reviewer](agents/roster/wt-privacy-reviewer.md) |
+| 외부 스킬 탐색 | [wt-skill-scout](agents/roster/wt-skill-scout.md) |
+
+외부 스킬과 저장소 규칙이 부딪치면 저장소 규칙이 맞다. 정의서를 고치면 같은 커밋에서 명부 표도 고친다.
+
 ## 작업 범위와 기준 자료
 
 | 담당 | 답할 질문 | 실제 구현과 범위 |

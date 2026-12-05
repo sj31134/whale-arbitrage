@@ -627,3 +627,19 @@ Codex 세션은 10:08 KST 브리핑 완료 뒤 중단됐고 21:02 KST에 Claude 
   - `analyst_feeds.fetch`의 FRED: 12초씩 두 번, 두 번째는 표준 라이브러리 기본 머리글. 성공한 쪽을 그 프로세스에서 먼저 쓴다.
 - **검증**: 새 시험 8개, 기존 배치·회차 시험 수정. 전체 `tests` 390 통과(스트림릿 미설치 2건은 기존 환경 문제). 실제 키·계좌 동기화와 Mac에서의 git·재시작은 사용자가 단추를 눌러야 확인된다.
 - **사용자 작업**: 이번 한 번만 `dashboard --open`으로 새 판을 띄운 뒤 **전체 업데이트**를 누른다. 다음부터는 코드가 바뀌어도 단추가 반영·재시작까지 한다.
+
+### 2026-12-05 · 에이전트 명부 13종 (Claude)
+
+- **작업 원장 ID**: `work-5095eea908ae49e3b8b726984c48dd51`.
+- **사용자 요구**: 저장한 스킬을 활용해 투자시스템을 분석하고 에이전트들을 구축한다. 형태는 저장소 공용 정의서, 구성은 분석 담당 6종, 가설·촉매 일정, 대시보드 UI·모션, 운영·검수.
+- **본 것**: 역할 정의는 `agents/personas.py`(여섯 관점)와 담당 README에, 절차는 `agents/skills/`(7종)에 있었다. 도구가 바로 불러 쓰는 에이전트 정의 파일은 없었고, 누가 어떤 스킬을 어느 범위로 쓰는지는 문서마다 흩어져 있었다.
+- **바꾼 것**:
+  - `agents/roster/`에 정의서 13개와 README. 분석 담당 6(`wt-manager`, `wt-whale`, `wt-crypto`, `wt-real-estate`, `wt-equities`, `wt-us-small-cap`), 가설·일정 2(`wt-thesis-keeper`, `wt-catalyst-calendar`), 화면 2(`wt-dashboard-builder`, `wt-dashboard-reviewer`), 운영·검수 3(`wt-batch-ops`, `wt-privacy-reviewer`, `wt-skill-scout`).
+  - `scripts/maintenance/install_agent_roster.sh`: `~/.claude/agents`에 링크로 연결·해제. 같은 이름의 다른 에이전트는 건드리지 않는다.
+  - `AGENTS.md`에 "에이전트 명부" 절, `agents/README.md`와 `agents/skills/README.md`에 연결 문장.
+  - `tests/test_agent_roster.py` 6개: 형식, `personas.py`와 역할 이름 일치, 정의서가 가리키는 파일·에이전트 존재, 명부·`AGENTS.md`·`FILE_MAP.csv` 등록, 비밀 문자열 없음, 연결 스크립트.
+- **외부 스킬**: 같은 날 Claude 앱 계정 스킬로 `find-skills`, `thesis-tracker`, `catalyst-calendar`, `web-design-guidelines`, `animate`, `review-animations`를 전달했다(저장 여부는 사용자 확인 사항). 저장소에는 넣지 않았다. 정의서는 스킬이 없어도 "하는 일"만으로 진행하게 썼다. 부딪치는 곳은 저장소 규칙을 우선으로 적었다: 등장 0.45~0.7초와 깜빡임 1.4초는 유지, 외부 움직임 라이브러리 금지, `thesis-tracker`의 매매 행동 칸과 `catalyst-calendar`의 포지션 칸은 쓰지 않음.
+- **하지 않은 것**: 에이전트를 실제로 돌려 보고서를 게시하지 않았다. 예약 실행을 만들지 않았다. 대시보드 코드와 수집 코드는 바꾸지 않았다. `.agents/skills/`(호환 경로)와 `personas.py`는 건드리지 않았다. Mac의 `~/.claude/agents` 연결은 하지 않았다(사용자가 스크립트를 실행).
+- **확인하지 못한 가정**: 담당 정의서의 `portfolio-review` 출력에 보유 종목이 담긴다는 것은 `wt-privacy-guard`의 서술을 따랐고 직접 실행해 보지 않았다. `wt-catalyst-calendar`가 주간 미리보기를 주식 분석실에 올린다는 것은 아침 브리핑의 게시 위치를 따라 정한 것이다.
+- **검증**: 클라우드에서 `tests` 396 통과, 5 건너뜀, 스트림릿·plotly 미설치 2건 실패(기존 환경 문제). `check_agent_layout.py` 896개 통과.
+- **사용자 작업**: Claude Code에서 쓰려면 Mac 터미널에서 `scripts/maintenance/install_agent_roster.sh`를 한 번 실행하고 새 세션을 연다.
