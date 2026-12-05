@@ -3,7 +3,7 @@ import difflib
 import os
 import sqlite3
 from contextlib import closing, contextmanager
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, time, timedelta, timezone
 from decimal import Decimal, localcontext
 from zoneinfo import ZoneInfo
 
@@ -177,8 +177,37 @@ def refresh_due(package, *, now=None):
     return refresh(package, selected=due) if due else {}
 
 
+KRX_REGULAR_CLOSE = (15, 30)
+
+
+def regular_close(book, quote):
+    """국내 시세가 정규장 밖(15:30 이후·개장 전·주말)에 받은 값이면 그 거래일 정규장 종가 (가격, 날짜). 아니면 None.
+
+    네이버 시세 목록의 closePrice는 정규장이 끝나면 넥스트레이드 시간외 체결가(20:00 마감)로 바뀐다.
+    2026-12-04 대형주 5종목에서 현재가가 정규장 종가와 달라 오늘 등락률이 정규장 전일 종가와 섞였다.
+    정규장 일봉(price_bar, 거래소 종가와 일치 확인)이 있을 때만 바꾸고, 없으면 받은 값을 그대로 둔다.
+    """
+    lookup = getattr(book, "regular_bars", None)
+    if lookup is None or quote.get("venue") != "KRX":
+        return None
+    local = datetime.fromisoformat(quote["at"]).astimezone(intelligence.KST)
+    if local.weekday() < 5 and time(9, 0) <= local.time() < time(*KRX_REGULAR_CLOSE):
+        return None
+    after_close = local.weekday() < 5 and local.time() >= time(*KRX_REGULAR_CLOSE)
+    today = local.date().isoformat()
+    bars = [(day, close) for day, close in lookup((quote["venue"], quote["symbol"], quote["currency"]))
+            if (day <= today if after_close else day < today)]
+    if not bars:
+        return None
+    day, close = max(bars)
+    if after_close and day != today:
+        return None             # 오늘 정규장 일봉이 아직 없다
+    return Decimal(str(close)), day
+
+
 class QuoteBook:
     def __init__(self, rows=(), sources=()):
+        self.regular_bars = None
         self.sources = {r["feed"]: dict(r) for r in sources}
         self.index = {}
         self.compact_names = {}
@@ -299,7 +328,19 @@ def read(package):
                              feed="fx" if is_fx else source, page=1, delay="", seen=captures[source].get("collected"), manual=True))
     book = QuoteBook(rows, sources)
     book.tags = intelligence.private_json(package, intelligence.NOTES, {}).get("tags", {})
+    book.regular_bars = lambda key: _regular_bars(package, key)
     return book
+
+
+def _regular_bars(package, key):
+    """정규장 일봉 [(날짜, 종가)] 최근 10개. 보유 종목 평가 때만 종목별로 읽는다."""
+    from . import price_history
+    try:
+        with connection(package) as db:
+            rows, _ = price_history.series(db, tuple(key))
+    except (sqlite3.Error, OSError, ValueError):
+        return []
+    return [(r["day"], r["closing"]) for r in rows[-10:]]
 
 
 def recent_receipt(source, now, window=timedelta(minutes=5)):
@@ -376,7 +417,7 @@ def mark_account(book, provider, rows, pnl, balance_at, account=None, identifier
             quote = book.match(provider, symbol, currency, direct)
             value, gain = baseline, pnl.get((symbol, currency))
             cost = baseline - gain if baseline is not None and gain is not None else None
-            state, price, at, fx_at = "시세 미연결", None, None, None
+            state, price, at, fx_at, regular = "시세 미연결", None, None, None, None
             fx_row, fx_feed = None, None
             if symbol.upper() == currency:
                 state = "통화 잔액"
@@ -395,6 +436,9 @@ def mark_account(book, provider, rows, pnl, balance_at, account=None, identifier
                 at = quote["at"]
                 price = Decimal(quote["price"])
                 state = "시세 반영"
+                regular = regular_close(book, quote)
+                if regular is not None:
+                    price = regular[0]
                 if datetime.fromisoformat(at) < datetime.fromisoformat(balance_at):
                     price, state = None, "원장보다 이전 시세"
                 elif quote["currency"] != currency:
@@ -408,6 +452,8 @@ def mark_account(book, provider, rows, pnl, balance_at, account=None, identifier
                     value = qty * price
                     gain = value - cost if cost is not None else None
                     state = quote_state(book, quote, now)
+                    if regular is not None:
+                        state += f" · {regular[1][5:].replace('-', '.')} 정규장 종가(시간외 체결가 제외)"
                     if quote["venue"] == "KRAKEN_X":
                         state += " · Kraken 토큰 자체 가격 · 조회시각 기준"
                     source = book.sources.get(quote["feed"], {})
@@ -429,7 +475,8 @@ def mark_account(book, provider, rows, pnl, balance_at, account=None, identifier
                                price=price, at=at, fx_at=fx_at, state=state,
                                seen=quote.get("seen") if quote else None,
                                fx_seen=fx_row.get("seen") if fx_at and fx_row else None,
-                               market_price=quote["price"] if quote else None, market_currency=quote["currency"] if quote else None,
+                               market_price=(format(regular[0], "f") if quote and regular is not None else quote["price"] if quote else None),
+                               market_currency=quote["currency"] if quote else None,
                                direct_ids=tuple(t for t in direct if t.startswith(("stock:US:", "stock:KR:", "token:XT:"))),
                                instrument=(quote["venue"],quote["symbol"],quote["currency"]) if quote else None,
                                feed=quote["feed"] if quote else None, page=quote["page"] if quote else 1,

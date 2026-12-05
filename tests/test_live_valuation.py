@@ -347,3 +347,34 @@ def test_page_receipts_and_retry_survive_a_later_successful_page(tmp_path):
         assert pages[1] < pages[4] == source["success"]
         assert source["attempt"] <= pages[1]
         assert source["next_page"] == next_page
+
+
+def test_krx_quote_after_the_regular_close_uses_the_regular_session_close():
+    """2026-12-04 실제 사례: 20:20에 받은 네이버 목록 가격은 넥스트레이드 시간외 체결가(190,900)였고
+    거래소 정규장 종가는 188,800이었다. 정규장 일봉이 있으면 그 값을 현재가로 쓴다."""
+    ledger = "2026-11-22T05:00:00+00:00"
+    row = dict(venue="KRX", symbol="000001", currency="KRW", name="가나전자", english="", price="190900",
+               at="2026-12-04T11:20:24+00:00", seen="2026-12-04T11:20:30+00:00", session="CLOSE", delay="", feed="KOSPI", page=1)
+    bars = {("KRX", "000001", "KRW"): [("2026-12-03", "201000"), ("2026-12-04", "188800")]}
+    ids = {("가나전자", "KRW"): ["stock:KR:000001"]}
+    book = live.QuoteBook([row], [dict(feed="KOSPI", status="수집 완료", success="2026-12-04T11:20:30+00:00")])
+    book.regular_bars = lambda key: bars.get(tuple(key), [])
+    marked, = live.mark_account(book, "kis", [("가나전자", "KRW", "10", "1900000")], {}, ledger, identifiers=ids)
+    assert marked["price"] == 188800 and marked["value"] == 1888000 and marked["market_price"] == "188800"
+    assert "12.04 정규장 종가" in marked["state"]
+    # 오늘 정규장 일봉이 아직 없으면 받은 값을 그대로 둔다
+    book.regular_bars = lambda key: [("2026-12-03", "201000")]
+    marked, = live.mark_account(book, "kis", [("가나전자", "KRW", "10", "1900000")], {}, ledger, identifiers=ids)
+    assert marked["price"] == 190900 and "정규장 종가" not in marked["state"]
+    # 장중 시세는 그대로
+    live_row = dict(row, at="2026-12-04T05:00:00+00:00", price="189500")
+    book = live.QuoteBook([live_row], [dict(feed="KOSPI", status="수집 완료", success="2026-12-04T05:00:10+00:00")])
+    book.regular_bars = lambda key: bars.get(tuple(key), [])
+    marked, = live.mark_account(book, "kis", [("가나전자", "KRW", "10", "1900000")], {}, ledger, identifiers=ids)
+    assert marked["price"] == 189500
+    # 개장 전(넥스트레이드 프리마켓) 시세는 직전 정규장 종가
+    early = dict(row, at="2026-12-07T23:30:00+00:00", price="187000")   # 12/08 08:30 KST
+    book = live.QuoteBook([early], [dict(feed="KOSPI", status="수집 완료", success="2026-12-07T23:30:10+00:00")])
+    book.regular_bars = lambda key: bars.get(tuple(key), [])
+    marked, = live.mark_account(book, "kis", [("가나전자", "KRW", "10", "1900000")], {}, ledger, identifiers=ids)
+    assert marked["price"] == 188800
