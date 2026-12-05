@@ -97,9 +97,12 @@ def _unit_summary(row):
     out.update(unit_currency=currency, qty=unit["qty"])
     if unit["costed"] == unit["lines"] and unit["cost"] > 0:
         out["avg_cost"] = unit["cost"] / unit["qty"]
-        out["unit_gain_pct"] = (unit["value"] / unit["cost"] - 1) * 100
-    if unit["priced"] == unit["lines"]:
+    if unit["listed_qty"]:
+        out["price_now"] = unit["listed_value"] / unit["listed_qty"]   # 상장 시장 종가·시세
+    elif unit["priced"] == unit["lines"]:
         out["price_now"] = unit["value"] / unit["qty"]       # 계좌마다 같은 시세라면 그 시세와 같다
+    if out["avg_cost"] and out["price_now"] is not None:
+        out["unit_gain_pct"] = (out["price_now"] / out["avg_cost"] - 1) * 100   # 화면의 두 값으로 검산되는 수익률
     return out
 
 
@@ -136,7 +139,8 @@ def merge(accounts, rates, bars=None):
             qty, native, native_gain = _decimal(mark.get("qty")), _decimal(mark.get("value")), _decimal(mark.get("gain"))
             if qty is not None and qty > 0 and native is not None:
                 unit = row["units"].setdefault(mark["currency"], dict(qty=Decimal(0), value=Decimal(0), cost=Decimal(0),
-                                                                     costed=0, priced=0, lines=0))
+                                                                     costed=0, priced=0, lines=0,
+                                                                     listed_qty=Decimal(0), listed_value=Decimal(0)))
                 unit["qty"] += qty
                 unit["value"] += native
                 unit["lines"] += 1
@@ -145,6 +149,9 @@ def merge(accounts, rates, bars=None):
                     unit["costed"] += 1
                 if _decimal(mark.get("price")) is not None:
                     unit["priced"] += 1
+                    if mark.get("instrument") and mark["instrument"][0] in ("KRX",) + US_VENUES:
+                        unit["listed_qty"] += qty           # 상장 시장 가격. 같은 종목의 토큰(24시간 거래)과 섞지 않는다
+                        unit["listed_value"] += native
                 row["unit_lines"] += 1
             part = _krw(mark.get("gain"), mark["currency"], rates)
             if part is not None:
@@ -173,7 +180,8 @@ def merge(accounts, rates, bars=None):
         row.update(
             unit,
             weight=(row["value"] / total * 100) if total > 0 and row["valued"] else None,
-            day_pct=(row["change"] / base_day * 100) if row["changed"] and row["changed"] == row["valued"] and base_day > 0 else None,
+            # 전일 종가가 있는 줄(상장 시장)만으로 낸다. 같은 종목이면 등락률이 같고, 토큰 줄에는 전일 종가가 없다.
+            day_pct=(row["change"] / base_day * 100) if row["changed"] and base_day > 0 else None,
             gain_pct=(row["gain"] / base_cost * 100) if row["gained"] and row["gained"] == row["valued"] and base_cost > 0 else None)
         out.append(row)
     out.sort(key=lambda r: (-(r["value"]), r["key"]))

@@ -117,3 +117,17 @@ def test_average_cost_is_unknown_when_a_line_lacks_cost_or_currencies_differ():
     mixed = board.merge([dict(provider="kis", account="A", marks=[known]), dict(provider="kis", account="B", marks=[usd])], RATES)["rows"][0]
     assert mixed["avg_cost"] is None and mixed["qty"] is None
     assert "평균 매입가</dt><dd>미확인" in board.holdings(board.merge([dict(provider="kis", account="B", marks=[blind])], RATES), [], "")
+
+
+def test_listed_share_and_its_token_show_the_exchange_price_and_move():
+    """미국 상장 주식과 같은 종목의 바이낸스 토큰을 합치면 현재가는 상장 시장 종가, 오늘 등락도 상장 시장 기준이다."""
+    us = ("NASDAQ", "TSTA", "USD")
+    listed = dict(mark("TSTA", "USD", 1000, None, 200, "100", instrument=us), qty="10", price=Decimal("100"))
+    token = dict(mark("TSTA", "USD", 495, None, 95, "99", instrument=("binance", "TSTA", "USDT")), qty="5", price=Decimal("99"))
+    accts = [dict(provider="kis", account="US", marks=[listed]), dict(provider="binance", account="현물", marks=[token])]
+    bars = {us: [("2026-11-27", Decimal("100")), ("2026-11-30", Decimal("104"))]}
+    row = board.merge(accts, RATES, bars)["rows"][0]
+    assert row["qty"] == 15 and row["price_now"] == 100
+    assert round(row["avg_cost"], 4) == Decimal("80")              # (800 + 400) / 15
+    assert round(row["unit_gain_pct"], 2) == Decimal("25.00")       # 100 / 80 - 1
+    assert row["day_pct"] is not None and round(row["day_pct"], 2) == round((Decimal(100) / 104 - 1) * 100, 2)
