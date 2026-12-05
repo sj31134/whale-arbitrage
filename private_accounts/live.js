@@ -63,6 +63,8 @@
   }
   received();
   // 종합 상황판: 값이 바뀐 숫자만 잠깐 색을 입힌다. 처음 그릴 때의 등장 효과는 갱신 때 되풀이하지 않는다.
+  // 구역을 바꿔 끼워도 키보드 위치(링크·단추·펼침 제목)를 같은 순번의 요소로 되돌린다.
+  const focusables = el => Array.from(el.querySelectorAll("a[href],button,summary"));
   function flash(region, before) {
     for (const el of region.querySelectorAll("[data-tick][data-key]")) {
       const was = Number(before.get(el.dataset.key)), now = Number(el.dataset.value);
@@ -106,7 +108,7 @@
         if (olderHome && old.id === "live-values") showPositions(next);
         const scroll = Array.from(old.querySelectorAll(".comparison,.panel"), el => [el.scrollLeft, el.scrollTop]);
         const details = Array.from(old.querySelectorAll("details"));
-        const focus = details.findIndex(d => d.querySelector(":scope > summary") === document.activeElement);
+        const focus = focusables(old).indexOf(document.activeElement);
         next.querySelectorAll("details").forEach((d, i) => { if (details[i]) d.open = details[i].open; });
         const board = next.classList.contains("board-block");
         const before = board ? new Map(Array.from(old.querySelectorAll("[data-tick][data-key]"), el => [el.dataset.key, el.dataset.value])) : null;
@@ -117,7 +119,7 @@
         next.querySelectorAll(".comparison,.panel").forEach((el, i) => {
           if (scroll[i]) [el.scrollLeft, el.scrollTop] = scroll[i];
         });
-        if (focus >= 0) next.querySelectorAll("details")[focus]?.querySelector("summary")?.focus({preventScroll:true});
+        if (focus >= 0) focusables(next)[focus]?.focus({preventScroll:true});
       }
       if (replacedValues) received();
       if (refreshResearch) {

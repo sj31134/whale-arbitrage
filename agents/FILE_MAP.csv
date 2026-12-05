@@ -895,3 +895,4 @@ shared,agents/roster/wt-us-small-cap.md,,shared
 shared,agents/roster/wt-whale.md,,shared
 shared,scripts/maintenance/install_agent_roster.sh,,shared
 shared,tests/test_agent_roster.py,,shared
+shared,tests/test_monitor_motion.py,,shared

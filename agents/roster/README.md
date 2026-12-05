@@ -58,6 +58,26 @@ Claude Code는 연결한 뒤 새 세션에서 에이전트를 찾는다. 서브�
 | `web-design-guidelines` | `vercel-labs/agent-skills` | wt-dashboard-reviewer |
 | `animate`, `review-animations` | `emilkowalski/skills` | wt-dashboard-builder, wt-dashboard-reviewer |
 
+Mac의 Claude Code에 넣는 명령이다. 2026-12-05에 아래 커밋의 모든 파일(마크다운뿐, 스크립트 없음)을 읽었고, 임시 홈 폴더에서 같은 명령으로 설치해 원본과 같은지 확인했다. CLI 판과 스킬 커밋을 고정했다. `npx … update`는 고정을 풀므로 사용자 확인 없이 실행하지 않는다.
+
+```zsh
+mkdir -p ~/agent-tools && cd ~/agent-tools     # whale_tracking 안에서 실행하지 않는다
+node --version                                  # v22.20 이상
+ls ~/.claude/skills 2>/dev/null                 # 같은 이름이 있으면 덮어쓴다
+export DISABLE_TELEMETRY=1 DO_NOT_TRACK=1
+SK='skills@1.10.1'
+npx -y $SK add vercel-labs/skills@71e158fd4abf3aa2f1c9d51d06e83d74a1cfa862 --skill find-skills -g -a claude-code -y
+npx -y $SK add anthropics/financial-services@18162e3e891fc005e5e44523e392e73a1a202da8 --skill thesis-tracker --skill catalyst-calendar -g -a claude-code -y
+npx -y $SK add vercel-labs/agent-skills@5a37a6329fbad3666c3207392a6a7c0110e92efb --skill web-design-guidelines -g -a claude-code -y
+npx -y $SK add emilkowalski/skills@f2a50de0df80919bea4a498af1c7d2b38bce5ebf --skill animate --skill review-animations -g -a claude-code -y
+npx -y $SK ls -g
+# 되돌리기: npx -y $SK remove -g -a claude-code -y find-skills thesis-tracker catalyst-calendar web-design-guidelines animate review-animations
+```
+
+- `review-animations`는 자동으로 불리지 않는다. Claude Code에서 `/review-animations`로 부른다.
+- `find-skills` 본문은 바로 설치(`-y`)를 권하지만 이 저장소에서는 검색·추천에만 쓰고 설치는 사용자 승인 뒤에 한다.
+- `thesis-tracker`·`catalyst-calendar`의 포지션·매매 칸은 쓰지 않는다. 보유 종목을 넣지 않는다.
+
 k-skill은 [wt-external-skills](../skills/wt-external-skills/SKILL.md)를 따른다.
 
 ## 고칠 때
