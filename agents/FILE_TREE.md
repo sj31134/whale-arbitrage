@@ -668,7 +668,7 @@
 </details>
 
 <details>
-<summary>공용 운영·투자 (326개)</summary>
+<summary>공용 운영·투자 (327개)</summary>
 
 - `.agents/`
   - `skills/`
@@ -681,6 +681,7 @@
 - `.streamlit/`
   - [config.toml](<../.streamlit/config.toml>)
 - [AGENTS.md](<../AGENTS.md>)
+- [CLAUDE.md](<../CLAUDE.md>)
 - [Dockerfile](<../Dockerfile>)
 - [PROJECT_STRUCTURE.md](<../PROJECT_STRUCTURE.md>)
 - [README.md](<../README.md>)
