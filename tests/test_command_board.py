@@ -56,8 +56,8 @@ def test_board_shows_only_what_helps_a_decision_and_uses_no_inline_style(tmp_pat
     assert "style=" not in html and html.count('data-watch') == 4 and html.count("data-revision=") == 4
     assert html.index("먼저 볼 일") < html.index(">b<") and "넷째" not in html and "외 1건 보기" in html
     assert "2개 계좌 합산" in html and "국내 장중" in html and "미국 장외" in html and "pulse-live" in html
-    assert "가설 철회 조건 도달" in html and "약세 값 아래" in html and 'class="track"' in html
-    assert "오늘 3.8% 하락" in html and "시세 확인 필요" in html          # ABCD 급락, 환산 못 한 ZZZ
+    assert "가설 철회 조건 도달" in html and 'class="track"' not in html and "비중" not in board.holdings(merged, ideas, "")
+    assert "▼ 3.85%" in html and "시세 확인 필요" in html          # ABCD 하락, 환산 못 한 ZZZ
     assert "11.30 거래일 기준" in html and "전일 종가 미확인" in html and "2/3종목" in html
     assert "자료 대기" in html and "적어 둔 일정 없음" in html and "오늘 기록 없음" in html
     assert "보유 종목이 없습니다" in board.holdings(board.merge([], RATES), [], "")
@@ -86,3 +86,34 @@ def test_today_move_ignores_the_ledger_change_and_reference_closes():
     assert board.merge(held, RATES, {})["rows"][0]["day_pct"] is None          # 일봉이 없으면 미확인, 원장 변동으로 채우지 않는다
     stale = {("KRX", "005930", "KRW"): [("2026-11-10", Decimal("150000"))]}
     assert board.merge(held, RATES, stale)["rows"][0]["day_pct"] is None        # 일주일 넘게 지난 종가는 전일 종가가 아니다
+
+
+def test_same_stock_across_accounts_shows_weighted_average_cost_price_return_and_today():
+    """계좌별 수량과 매입금액(평가액-손익)을 각각 더해 평균 매입가를 낸다. 단순 평균이 아니다."""
+    krx = ("KRX", "005935", "KRW")
+    def held(account, qty, value, gain):
+        return dict(provider="kis", account=account,
+                    marks=[dict(mark("삼성전자우", "KRW", value, None, gain, "158500", instrument=krx), qty=str(qty), price=Decimal("158500"))])
+    accts = [held("A", 10, 1585000, 185000), held("B", 30, 4755000, 255000), held("C", 20, 3170000, 470000)]
+    bars = {krx: [("2026-11-30", Decimal("160000")), ("2026-12-01", Decimal("164900"))]}
+    row = board.merge(accts, RATES, bars)["rows"][0]
+    assert row["qty"] == 60 and row["unit_currency"] == "KRW"
+    assert round(row["avg_cost"], 2) == Decimal("143333.33")        # 8,600,000 / 60 (단순 평균 141,666이 아니다)
+    assert row["price_now"] == 158500
+    assert round(row["unit_gain_pct"], 2) == Decimal("10.58")
+    html = board.holdings(board.merge(accts, RATES, bars), [], "")
+    for text in ("3개 계좌 합산 · 총 60주", "평균 매입가", "143,333원", "158,500원", "+10.58%", "▼ 3.88%", "12.02 거래일 기준"):
+        assert text in html, text
+    assert "style=" not in html
+
+
+def test_average_cost_is_unknown_when_a_line_lacks_cost_or_currencies_differ():
+    krx = ("KRX", "005935", "KRW")
+    known = dict(mark("가", "KRW", 1000, None, 100, "100", instrument=krx), qty="10", price=Decimal("100"))
+    blind = dict(mark("가", "KRW", 1000, None, None, "100", instrument=krx), qty="10", price=Decimal("100"))
+    row = board.merge([dict(provider="kis", account="A", marks=[known]), dict(provider="kis", account="B", marks=[blind])], RATES)["rows"][0]
+    assert row["avg_cost"] is None and row["price_now"] == 100 and row["qty"] == 20
+    usd = dict(mark("가", "USD", 10, None, 1, "1", instrument=krx), qty="10", price=Decimal("1"))
+    mixed = board.merge([dict(provider="kis", account="A", marks=[known]), dict(provider="kis", account="B", marks=[usd])], RATES)["rows"][0]
+    assert mixed["avg_cost"] is None and mixed["qty"] is None
+    assert "평균 매입가</dt><dd>미확인" in board.holdings(board.merge([dict(provider="kis", account="B", marks=[blind])], RATES), [], "")

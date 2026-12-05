@@ -14,7 +14,7 @@ def _reduced_blocks():
 
 def test_every_animated_class_stops_under_reduced_motion():
     reduced = " ".join(_reduced_blocks())
-    for name in ("board-block", "act", "hold", "bar-fill", "track-now", "pulse-live", "tick-up", "tick-down"):
+    for name in ("board-block", "act", "hold", "bar-fill", "pulse-live", "tick-up", "tick-down"):
         assert f".{name}" in reduced, name
     assert ".board-detail>summary::before" in reduced
 

@@ -13,7 +13,6 @@ from zoneinfo import ZoneInfo
 from agents import intelligence as intel
 
 RATE_PAIRS = {"KRW": (), "USD": ("USD/KRW",), "USDT": ("USDT/USD", "USD/KRW")}
-BIG_MOVE = Decimal("3")
 LEVELS = ("필수", "권장", "참고")
 
 
@@ -89,6 +88,21 @@ def day_move(mark, bars):
     return (price / close - 1) * 100, quote_day.isoformat()
 
 
+def _unit_summary(row):
+    """계좌를 합친 수량·평균 매입가·현재가(계좌 통화). 통화가 섞였거나 한 줄이라도 빠지면 그 값은 None."""
+    out = dict(unit_currency=None, qty=None, avg_cost=None, price_now=None, unit_gain_pct=None)
+    if len(row["units"]) != 1 or row["unit_lines"] != row["valued"]:
+        return out
+    currency, unit = next(iter(row["units"].items()))
+    out.update(unit_currency=currency, qty=unit["qty"])
+    if unit["costed"] == unit["lines"] and unit["cost"] > 0:
+        out["avg_cost"] = unit["cost"] / unit["qty"]
+        out["unit_gain_pct"] = (unit["value"] / unit["cost"] - 1) * 100
+    if unit["priced"] == unit["lines"]:
+        out["price_now"] = unit["value"] / unit["qty"]       # 계좌마다 같은 시세라면 그 시세와 같다
+    return out
+
+
 def merge(accounts, rates, bars=None):
     """계좌별 평가 행을 종목별로 합친다. 현금은 따로 더한다. 원화 환산이 안 되는 행은 금액 합계에서 뺀다.
 
@@ -109,7 +123,8 @@ def merge(accounts, rates, bars=None):
             key = _canonical_symbol(account["provider"], symbol)
             row = rows.setdefault(key, dict(key=key, name=symbol, accounts=set(), value=Decimal(0), valued=0, lines=0,
                                             change=Decimal(0), changed=0, moved_value=Decimal(0), gain=Decimal(0), gained=0,
-                                            prices=set(), stale=False, instrument=None, latest=None, session_days=set()))
+                                            prices=set(), stale=False, instrument=None, latest=None, session_days=set(),
+                                            units={}, unit_lines=0))
             row["accounts"].add((account["provider"], account["account"]))
             row["lines"] += 1
             if value is None:
@@ -117,6 +132,20 @@ def merge(accounts, rates, bars=None):
                 continue
             row["value"] += value
             row["valued"] += 1
+            # 평균 매입가·현재가는 계좌 통화 그대로 합친다: 매입금액(평가액-손익)과 수량을 각각 더해 나눈다.
+            qty, native, native_gain = _decimal(mark.get("qty")), _decimal(mark.get("value")), _decimal(mark.get("gain"))
+            if qty is not None and qty > 0 and native is not None:
+                unit = row["units"].setdefault(mark["currency"], dict(qty=Decimal(0), value=Decimal(0), cost=Decimal(0),
+                                                                     costed=0, priced=0, lines=0))
+                unit["qty"] += qty
+                unit["value"] += native
+                unit["lines"] += 1
+                if native_gain is not None:
+                    unit["cost"] += native - native_gain
+                    unit["costed"] += 1
+                if _decimal(mark.get("price")) is not None:
+                    unit["priced"] += 1
+                row["unit_lines"] += 1
             part = _krw(mark.get("gain"), mark["currency"], rates)
             if part is not None:
                 row["gain"] += part
@@ -140,7 +169,9 @@ def merge(accounts, rates, bars=None):
     for row in rows.values():
         base_day = row["moved_value"] - row["change"]
         base_cost = row["value"] - row["gain"]
+        unit = _unit_summary(row)
         row.update(
+            unit,
             weight=(row["value"] / total * 100) if total > 0 and row["valued"] else None,
             day_pct=(row["change"] / base_day * 100) if row["changed"] and row["changed"] == row["valued"] and base_day > 0 else None,
             gain_pct=(row["gain"] / base_cost * 100) if row["gained"] and row["gained"] == row["valued"] and base_cost > 0 else None)
@@ -220,24 +251,6 @@ def _bar(share, tone="accent"):
             f'<rect class="bar-track" width="100" height="6"/><rect class="bar-fill" width="{width:.2f}" height="6"/></svg>')
 
 
-def _move_bar(pct):
-    """가운데에서 좌우로 뻗는 등락 막대. ±5%에서 끝까지 찬다."""
-    if pct is None:
-        return '<svg class="move" viewBox="0 0 100 6" preserveAspectRatio="none" aria-hidden="true"><rect class="bar-track" width="100" height="6"/></svg>'
-    size = min(50.0, abs(float(pct)) * 10)
-    x = 50 if pct >= 0 else 50 - size
-    return (f'<svg class="move move-{_tone(pct)}" viewBox="0 0 100 6" preserveAspectRatio="none" aria-hidden="true">'
-            f'<rect class="bar-track" width="100" height="6"/><rect class="bar-fill" x="{x:.2f}" width="{size:.2f}" height="6"/>'
-            '<rect class="bar-axis" x="49.6" width="0.8" height="6"/></svg>')
-
-
-def _track_svg(track):
-    return ('<svg class="track" viewBox="0 0 100 10" preserveAspectRatio="none" aria-hidden="true">'
-            '<rect class="bar-track" y="3" width="100" height="4"/>'
-            f'<rect class="track-entry" x="{track["entry"] - 0.5:.2f}" y="1" width="1" height="8"/>'
-            f'<rect class="track-now" x="{max(0.0, min(98.4, track["now"] - 0.8)):.2f}" y="0" width="1.6" height="10" rx="0.8"/></svg>')
-
-
 def _revision(html):
     return hashlib.sha256(html.encode()).hexdigest()[:16]
 
@@ -300,54 +313,67 @@ def actions(items, base):
     return _section("board-actions", body)
 
 
+def _money(value, currency):
+    if value is None:
+        return "미확인"
+    if currency == "KRW":
+        return f"{value:,.0f}원"
+    digits = 2 if abs(value) >= 1 else 6
+    text = f"{value:,.{digits}f}"
+    return "$" + text if currency == "USD" else f"{text} {escape(currency)}"
+
+
+def _quantity(row):
+    qty = row.get("qty")
+    if qty is None:
+        return ""
+    stock = row.get("instrument") and row["instrument"][0] in ("KRX",) + US_VENUES
+    text = f"{qty:,.0f}" if qty == qty.to_integral_value() else f"{qty.normalize():,f}"
+    return f"총 {text}{'주' if stock else ''}"
+
+
 def holdings(merged, ideas, base):
     rows = merged["rows"]
-    head = (f'<div class="spread"><h2>보유 종목</h2><small>{len(rows)}종목 · 계좌가 달라도 종목별로 합침 · 비중 큰 순</small></div>')
+    head = (f'<div class="spread"><h2>보유 종목</h2><small>{len(rows)}종목 · 계좌가 달라도 종목별로 합침 · 평가액 큰 순</small></div>')
     if not rows:
         return _section("board-holdings", head + '<p class="board-empty">평가할 보유 종목이 없습니다. 원장과 시세 수신을 확인하세요.</p>')
     out = [head, '<ol class="hold-list">']
     for row in rows:
         chips = []
-        if len(row["accounts"]) > 1:
-            chips.append(f'<span class="chip">{len(row["accounts"])}개 계좌 합산</span>')
-        if row["day_pct"] is not None and abs(row["day_pct"]) >= BIG_MOVE:
-            chips.append(f'<span class="chip chip-{_tone(row["day_pct"])}">오늘 {abs(row["day_pct"]):.1f}% {"상승" if row["day_pct"] > 0 else "하락"}</span>')
         if row["stale"] or row["valued"] < row["lines"]:
             chips.append('<span class="chip chip-warn">시세 확인 필요</span>')
         idea = idea_for(row, ideas)
-        track = _track(row, idea)
-        idea_html = ""
-        if idea:
-            if track:
-                state = "약세 값 아래" if track["below"] else "강세 값 위" if track["above"] else "구간 안"
-                idea_html = (f'<div class="hold-idea"><small>가설 · 약세↔강세 · {state} · 평가 {escape(track["due"])}</small>'
-                             f'{_track_svg(track)}</div>')
-                if track["below"]:
-                    chips.append('<span class="chip chip-down">가설 철회 조건 도달</span>')
-            else:
-                chips.append(f'<span class="chip">가설 진행 중 · 평가 {escape(idea["due"])}</span>')
-        price = ""
-        if len(row["prices"]) == 1:
-            value, currency = next(iter(row["prices"]))
-            number = _decimal(value)
-            if number is not None:
-                price = f'{number:,.2f} {escape(currency)}' if currency != "KRW" else f"{number:,.0f}원"
+        track = _track(row, idea) if idea else None
+        if track and track["below"]:
+            chips.append('<span class="chip chip-down">가설 철회 조건 도달</span>')
         key = escape(row["key"])
-        day_value = "" if row["day_pct"] is None else format(row["day_pct"], ".2f")
-        weight_text = "미확인" if row["weight"] is None else format(row["weight"], ".1f") + "%"
+        currency = row["unit_currency"]
+        gain_pct = row["unit_gain_pct"] if row["unit_gain_pct"] is not None else row["gain_pct"]
+        accounts = len(row["accounts"])
+        sub = " · ".join(part for part in (f"{accounts}개 계좌 합산" if accounts > 1 else "1개 계좌", _quantity(row)) if part)
         days = sorted(row["session_days"])
-        day_note = ("전일 종가 대비" if days == [datetime.now(intel.KST).date().isoformat()] or not days
-                    else f"{days[-1][5:].replace('-', '.')} 거래일 기준")
         if row["day_pct"] is None:
             day_note = "전일 종가 미확인"
+        elif days == [datetime.now(intel.KST).date().isoformat()] or not days:
+            day_note = "전일 종가 대비"
+        else:
+            day_note = f"{days[-1][5:].replace('-', '.')} 거래일 기준"
+        day_tone = _tone(row["day_pct"])
+        arrow = {"up": "▲", "down": "▼"}.get(day_tone, "")
+        day_value = "" if row["day_pct"] is None else format(row["day_pct"], ".2f")
+        day_text = "미확인" if row["day_pct"] is None else f"{arrow} {abs(row['day_pct']):.2f}%".strip()
         out.append(
-            f'<li class="hold tone-{_tone(row["day_pct"])}" data-key="{key}">'
-            f'<div class="hold-name"><b>{escape(row["name"])}</b><span>{price or "현재가 미확인"}</span></div>'
-            f'<div class="hold-day"><b data-tick data-key="{key}:day" data-value="{day_value}">{_pct(row["day_pct"])}</b>'
-            f'{_move_bar(row["day_pct"])}<small>{escape(day_note)}</small></div>'
-            f'<div class="hold-weight"><small>비중 {weight_text}</small>{_bar(row["weight"] or 0)}</div>'
-            f'<div class="hold-gain tone-{_tone(row["gain_pct"])}"><small>평가손익</small><b>{_pct(row["gain_pct"], 1)}</b></div>'
-            f'<div class="hold-chips">{"".join(chips)}</div>{idea_html}</li>')
+            f'<li class="hold tone-{day_tone}" data-key="{key}">'
+            f'<div class="hold-name"><b>{escape(row["name"])}</b><small>{escape(sub)}</small></div>'
+            '<dl class="hold-stats">'
+            f'<div><dt>평균 매입가</dt><dd>{_money(row["avg_cost"], currency)}</dd></div>'
+            f'<div><dt>현재가</dt><dd>{_money(row["price_now"], currency)}</dd></div>'
+            f'<div class="tone-{_tone(gain_pct)}"><dt>수익률</dt><dd class="hold-big">{_pct(gain_pct, 2)}</dd></div>'
+            f'<div class="hold-today tone-{day_tone}"><dt>오늘</dt>'
+            f'<dd><span class="day-pill" data-tick data-key="{key}:day" data-value="{day_value}">{day_text}</span></dd>'
+            f'<small>{escape(day_note)}</small></div>'
+            '</dl>'
+            f'<div class="hold-chips">{"".join(chips)}</div></li>')
     out.append("</ol>")
     return _section("board-holdings", "".join(out))
 
