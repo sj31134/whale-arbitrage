@@ -133,7 +133,7 @@ def test_stress_does_not_duplicate_overlapping_roles():
     cockpit = page.action_cockpit(None, None, "/test", quote_book=monitor.live_valuation.QuoteBook(), accounts=fake_accs)
     assert "한눈에 보는 내 계좌 손실 복기" in cockpit and "본전 100" in cockpit and "행동 지침표" in cockpit
     # The second account has no evidence for its cash balance.
-    assert "전체 포트폴리오 현금 하한(35%) · 미확인" in cockpit
+    assert "전체 포트폴리오 현금 하한(5%) · 미확인" in cockpit
     assert all(word not in cockpit for word in ("추가 현금화 필요", "하한까지 부족액", "재배치 검토액", "하한 대비 여유액"))
     assert "절세계좌 보호" in cockpit and "다계좌 2곳 합산" in cockpit
     assert "가설 미등록 주요 보유주" in cockpit and "원클릭 가설 검증 채우기" in cockpit
@@ -153,19 +153,20 @@ def test_cockpit_uses_shared_limits_including_explicit_zero():
 
     incomplete = render(limits)
     assert 'id="action-cockpit" data-watch' in page.action_cockpit(None, None, "/test", quote_book=qb, accounts=[])
-    assert all(text in incomplete for text in ("현금 하한(35%) · 미확인", "예수금 근거 누락", "환율 원문 확인"))
+    assert all(text in incomplete for text in ("현금 하한(5%) · 미확인", "예수금 근거 누락", "환율 원문 확인"))
     assert 'id="action-cockpit" data-watch' in incomplete
     assert not any(text in incomplete for text in ("하한까지 부족액", "하한 대비 여유액", "예상 부족액", "예상 여유액"))
 
     # The account list passed to the renderer is deliberately unsuitable for independent aggregation.
+    # 하한 5%: 평가액 200원이면 하한 10원.
     for cash, state, mode, amount_label, amount in (
-        (0, "미달", "마감 확정", "하한까지 부족액", 70),
-        (100, "충족", "장중 추정", "하한 대비 여유액", 30),
+        (0, "미달", "마감 확정", "하한까지 부족액", 10),
+        (100, "충족", "장중 추정", "하한 대비 여유액", 90),
     ):
         complete = dict(limits, mode=mode, cash_floor=state, reasons=[], total_krw=Decimal(200),
                         cash_krw=Decimal(cash), currency_totals={"KRW": dict(total=Decimal(200), cash=Decimal(cash))})
         html = render(complete)
-        assert f"현금 하한(35%) · {state}" in html and mode in html
+        assert f"현금 하한(5%) · {state}" in html and mode in html
         assert f"{amount_label} <b>{amount}원" in html
         assert "예수금 근거 누락" not in html
         if not cash:
@@ -177,7 +178,8 @@ def test_cockpit_uses_shared_limits_including_explicit_zero():
                         price="10", feed="KOSPI", page=1, session="CLOSE", at=close, seen=close)])
             scenario = page.action_cockpit(None, None, "/test", quote_book=verified, accounts=smaller,
                                            limits=complete, now=datetime.fromisoformat(limits["checked"]))
-            assert "전량 정리 가정" in scenario and "현금 하한 대비 예상 부족액 60원" in scenario
+            # 부족액 10원에 축소 후보 10원을 정리하면 하한과 같아진다.
+            assert "전량 정리 가정" in scenario and "현금 하한 대비 예상 여유액 0원" in scenario
 
 
 def test_voc_prefill_crypto_form_url_and_networth_banner(journal, tmp_path):
@@ -521,7 +523,7 @@ def test_six_persona_institutional_factor_custody_and_combined_stress():
     missing = dict(reviewed, mode="확인 대기", cash_floor="미확인", ai_cap="미확인",
                    cash_krw=None, total_krw=None, tier3_pct=None, reasons=["환율 기준일 확인"], currency_totals={})
     strip = live_panel.institutional_risk_strip(missing)
-    assert "환율 기준일 확인" in strip and "현금 하한(35%) 미확인" in strip
+    assert "환율 기준일 확인" in strip and "현금 하한(5%) 미확인" in strip and "종목 집중(단일 25%·상위 3 50%) 미확인" in strip
     assert "수익 단순 가정" not in strip and "원화 환산 평가액" not in strip
     ov = live_panel.multi_account_overlap(accs, qb)
     assert "BTC (거래소·통화 통합)" in ov
@@ -539,7 +541,24 @@ def test_six_persona_institutional_factor_custody_and_combined_stress():
              symbol="USDT", tasks={"crypto": "보유 분석"}, weight_pct="100"),
     ]
     comb = monitor.stress_panel(pos, "/test", "combined")
-    assert "복합 위기" in comb and "-31.50%p" in comb and "-5.00%p" in comb
+    # 미분류 원화 증권(AI 종목)은 원화·AI 위기 가정 -50%로 보수 계산한다.
+    assert "복합 위기" in comb and "-45.00%p" in comb and "-5.00%p" in comb
+
+    # 복합 위기 가정: 원화·AI 종목 -50%, 그 밖의 주식 -35% (CLAUDE.md 2절).
+    split = [
+        dict(provider="kis", account="us", currency="USD", role="equities", as_of=stamp,
+             symbol="KO", tasks={"equities": "보유 분석"}, weight_pct="50"),
+        dict(provider="kis", account="us", currency="USD", role="equities", as_of=stamp,
+             symbol="NVDA", tasks={"equities": "보유 분석"}, weight_pct="50"),
+        dict(provider="kis", account="kr", currency="KRW", role="equities", as_of=stamp,
+             symbol="000270", tasks={"equities": "보유 분석"}, weight_pct="100"),
+    ]
+    buckets = monitor.stress_buckets(split, monitor.STRESS_PRESETS["combined"][1], True)
+    assert buckets[("kis", "us", "USD")]["change"] == Decimal("-42.5")
+    assert buckets[("kis", "kr", "KRW")]["change"] == Decimal("-50")
+    assert "주식 -35% (원화 -50% · AI 종목 -50%)" in monitor.stress_panel(split, "/test", "combined")
+    calm = monitor.stress_buckets(split, monitor.STRESS_PRESETS["severe"][1])
+    assert calm[("kis", "us", "USD")]["change"] == calm[("kis", "kr", "KRW")]["change"] == Decimal("-30")
 
     # Verify US 11/27 Mistake #1 (single-stock token overheat alert) & Mistake #3 (20/60D bull trend-hold upgrade)
     last_close = "2026-11-25T16:00:00-05:00"

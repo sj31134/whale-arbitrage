@@ -561,9 +561,9 @@ def action_cockpit(directory, package, base, quote_book=None, accounts=None, *, 
                 if sheltered else ""
             )
             timing_rule = (
-                "신규 추격 매수·패닉 손절은 개장 첫 30분 금지하되, <b>보유 비핵심주의 목표 지정가 매도(전일비 +1.5%↑ 갭업 Limit Ask)는 시초 갭업 유동성에 선제 게시</b>하거나 장 중반 반등 구간에 분할 매도해 달러 현금 버퍼로 바꾸세요(11/27 미국장 오답노트 반영)."
+                "신규 추격 매수·패닉 손절은 개장 첫 30분 금지하되, <b>보유 비핵심주의 목표 지정가 매도(전일비 +1.5%↑ 갭업 Limit Ask)는 시초 갭업 유동성에 선제 게시</b>하거나 장 중반 반등 구간에 분할 매도해, 기대값이 더 높은 교체 후보 자금으로 돌리세요(11/27 미국장 오답노트 반영)."
                 if ccy == "USD"
-                else "장 초반(09:00~09:30) 흔들기는 피하되, 반등일 오후장 또는 외인 수급 가속 시 <b>15:10~15:20 마감 동시호가</b>에 우선 매도해 현금 35%와 1순위 대장주 자금으로 바꾸세요."
+                else "장 초반(09:00~09:30) 흔들기는 피하되, 반등일 오후장 또는 외인 수급 가속 시 <b>15:10~15:20 마감 동시호가</b>에 우선 매도해 1순위 대장주 등 기대값이 더 높은 교체 후보 자금으로 돌리세요."
             )
             guide = (
                 f"<b>현금 버퍼 최우선 재원.</b> 기준 내재가치({_fmt_num(a_info['base'], native)} {e(native)}) 대비 기대수익({m_info['expected']:+.1f}%)·"
@@ -647,7 +647,7 @@ def action_cockpit(directory, package, base, quote_book=None, accounts=None, *, 
 
     if cash_ready:
         total, cash = limits["total_krw"], limits["cash_krw"]
-        difference = cash - total * Decimal("0.35")
+        difference = cash - total * Decimal(crash_risk.CASH_FLOOR_PCT) / 100
         label = "하한까지 부족액" if difference < 0 else "하한 대비 여유액"
         cash_summary = (
             f"평가자산의 법정통화 현금 <b>{cash / total * 100:.1f}%</b> · "
@@ -665,7 +665,7 @@ def action_cockpit(directory, package, base, quote_book=None, accounts=None, *, 
     else:
         cash_summary = e(" · ".join(limits["reasons"]) or "원장과 평가 근거를 확인하세요.")
     rebalance_html = (
-        '<div class="rebalance-bar" id="cockpit-cash"><b>전체 포트폴리오 현금 하한(35%) · '
+        f'<div class="rebalance-bar" id="cockpit-cash"><b>전체 포트폴리오 현금 하한({crash_risk.CASH_FLOOR_PCT}%) · '
         f'{e(limits["cash_floor"])}</b> · {e(limits["mode"])}<br>{cash_summary}'
         f'<br><small>점검 {e(limits["checked"])} · <a href="{e(base)}/risks">한도 점검 근거</a></small></div>'
     )

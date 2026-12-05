@@ -12,6 +12,8 @@ def test_limits_turn_into_inputs_with_links_and_no_duplicate_cash_reason():
     assert titles == ["예수금 미기재 6건", "예수금 기준시각 경과 1건", "원/달러 환율 미확인", "AI·반도체 상한 초과"]
     assert items[0]["link"] == "/r/risks#cash-statement" and items[0]["level"] == "필수"
     assert action_items.limit_items(None, "/r") == []
+    focus = action_items.limit_items(dict(cash_floor="충족", ai_cap="주의", concentration="초과"), "/r")
+    assert [item["title"] for item in focus] == ["종목 집중 한도 초과"] and focus[0]["level"] == "필수"
 
 
 def test_hypotheses_are_counted_by_due_date_and_missing_start():

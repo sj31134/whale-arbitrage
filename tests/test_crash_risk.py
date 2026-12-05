@@ -215,13 +215,43 @@ def test_unrounded_limits_and_unclassified_factor_bounds(tmp_path):
     intel.update_json(pkg, intel.NOTES, {}, lambda _: {"tags": {pid: ["factor:non_ai_semi"]}})
     def row(sym, v):
         return (sym, "KRW", str(v), str(v))
-    exact = check(0, [row("005930", 45), row("KRW", 35), row("NONAI", 20)])
-    assert exact["ai_cap"] == exact["cash_floor"] == "충족"
-    over = check(1, [row("005930", "45.01"), row("KRW", "34.99"), row("NONAI", 20)])
-    assert (over["ai_cap"], over["cash_floor"]) == ("초과", "미달")
-    ambiguous = check(2, [row("OTHER", 66), row("KRW", 34)])
+    # CLAUDE.md 2절: 현금 하한 5%, AI·반도체 주의 40% · 한도 45%.
+    exact = check(0, [row("005930", 40), row("KRW", 5), row("NONAI", 55)])
+    assert (exact["ai_cap"], exact["cash_floor"]) == ("충족", "충족")
+    caution = check(1, [row("005930", "40.01"), row("KRW", "4.99"), row("NONAI", 55)])
+    assert (caution["ai_cap"], caution["cash_floor"]) == ("주의", "미달")
+    over = check(2, [row("005930", "45.01"), row("KRW", 5), row("NONAI", "49.99")])
+    assert (over["ai_cap"], over["cash_floor"]) == ("초과", "충족")
+    ambiguous = check(3, [row("OTHER", 96), row("KRW", 4)])
     assert (ambiguous["ai_cap"], ambiguous["cash_floor"]) == ("미확인", "미달")
     assert len(crash_risk.read(pkg)["limit_history"]) == 1
+
+
+def test_concentration_lines_use_unrounded_single_and_top3_weights(tmp_path):
+    pkg, directory = tmp_path / "project", (tmp_path / "vault").resolve()
+    pkg.mkdir()
+    names = ("C1", "C2", "C3", "C4", "C5", "C6", "C7", "C8")
+    for symbol in names:
+        _bar(pkg, ("KRX", symbol, "KRW"), "2026-11-27", 1, NOW)
+    def check(minutes, values):
+        stamp = NOW + timedelta(minutes=minutes)
+        rows = [(s, "KRW", v, v) for s, v in zip(names, values)] + [("KRW", "KRW", "10", "10")]
+        with store.database(directory, True) as db:
+            store.save(db, "kis", "fixture", stamp.isoformat(), rows)
+        return crash_risk.refresh(pkg, directory, fetcher=_fake_macro_yahoo, now=stamp)
+    # 현금 10 + 보유 90. 단일 주의 20 · 한도 25, 상위 3종목 주의 45 · 한도 50 (경계값은 넘지 않은 것으로 본다).
+    calm = check(0, ["20", "13", "12", "12", "12", "11", "5", "5"])
+    assert calm["limits"]["concentration"] == "충족"
+    single_edge = check(1, ["25", "10", "10", "10", "10", "10", "10", "5"])
+    assert single_edge["limits"]["concentration"] == "주의"
+    single_over = check(2, ["25.01", "10", "10", "10", "10", "10", "9.99", "5"])
+    assert single_over["limits"]["concentration"] == "초과"
+    top3_over = check(3, ["20", "20", "10.01", "10", "10", "10", "4.99", "5"])
+    assert top3_over["limits"]["concentration"] == "초과"
+    rule, = (t for t in top3_over["triggers"] if t["name"] == "종목 집중")
+    assert rule["val"] == "초과" and rule["state"] == "red"
+    row, = (r for r in top3_over["risks"] if r["id"] == "MICRO-CONCENTRATION")
+    assert row["status"] == "발동 경보"
 
 
 def test_cash_omission_blocks_both_limits_and_empty_get_uses_no_network(tmp_path, monkeypatch):
@@ -349,7 +379,7 @@ def test_stablecoin_denominator_needs_both_rates_and_separate_fiat_evidence(tmp_
     pkg, vault = tmp_path / "project", (tmp_path / "vault").resolve()
     pkg.mkdir()
     ccy = dict(symbol="USDT", currency="USDT", qty="100", value="100")
-    usd = dict(symbol="USD", currency="USD", qty="10", value="10")
+    usd = dict(symbol="USD", currency="USD", qty="4", value="4")
     account = dict(provider="binance", account="fixture", source="snapshot", as_of=NOW.isoformat(), marks=[ccy, usd])
     fx = dict(venue="fx", symbol="USD/KRW", currency="KRW", at=NOW.isoformat(), seen=NOW.isoformat(), price="1000")
     usdt = dict(fx, symbol="USDT/USD", currency="USD", price="0.90")
@@ -357,7 +387,8 @@ def test_stablecoin_denominator_needs_both_rates_and_separate_fiat_evidence(tmp_
         return crash_risk.cash_limits(vault, pkg, [account], live_valuation.QuoteBook(rows), NOW)
 
     result = check([fx, usdt])
-    assert result["cash_krw"] == 10000 and result["total_krw"] == 100000
+    # 달러 현금 4,000원 / 분모 94,000원(USDT 포함) = 4.3%로 하한 5% 미달. USDT를 현금으로 셌다면 충족이 된다.
+    assert result["cash_krw"] == 4000 and result["total_krw"] == 94000
     assert result["currency_totals"]["USDT"]["cash"] == 0
     assert result["cash_floor"] == "미달" and result["usdt_at"] == usdt["at"]
     assert check([fx])["cash_floor"] == "미확인"
@@ -422,14 +453,15 @@ def test_cash_only_gap_exposes_verified_subtotal_without_promoting_incomplete_li
     assert crash_risk.cash_limits(directory, pkg, now=NOW)["cash_scenario"] is None
     _bar(pkg, ("KRX", "005930", "KRW"), "2026-11-27", 1, NOW)
     limits = crash_risk.cash_limits(directory, pkg, now=NOW)
-    assert limits["cash_scenario"] == dict(invested_krw=65, needed_krw=35)
+    # 하한 5%: (0 + x) / (65 + x) >= 5%를 만족하는 가장 작은 정수 x = 4 (3이면 4.4%로 미달).
+    assert limits["cash_scenario"] == dict(invested_krw=65, needed_krw=4)
     assert limits["total_krw"] is None and limits["cash_floor"] == "미확인"
     doc = crash_risk.refresh(pkg, directory, fetcher=_fake_macro_yahoo, now=NOW)
     assert "cash_scenario" not in doc["limits"] and "cash_targets" not in doc["limits"]
-    crash_risk.record_cash_statement(directory, pkg, dict(cash_key="kis|fixture|KRW", balance="35",
+    crash_risk.record_cash_statement(directory, pkg, dict(cash_key="kis|fixture|KRW", balance="4",
                                      as_of=NOW.isoformat()), NOW)
     after = crash_risk.cash_limits(directory, pkg, now=NOW)
-    assert after["cash_scenario"] is None and after["cash_floor"] == "충족" and after["total_krw"] == 100
+    assert after["cash_scenario"] is None and after["cash_floor"] == "충족" and after["total_krw"] == 69
 
 
 def test_simultaneous_cash_updates_preserve_other_statements_and_blanks(tmp_path):

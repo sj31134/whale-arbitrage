@@ -42,6 +42,9 @@ def limit_items(limits, base):
     if limits.get("ai_cap") == "초과":
         out.append(_item("필수", "AI·반도체 상한 초과", "편중 상한을 넘었습니다. 한도 점검 근거를 확인합니다.",
                          f"{base}/risks", "한도 보기"))
+    if limits.get("concentration") == "초과":
+        out.append(_item("필수", "종목 집중 한도 초과", "단일 종목이나 상위 3종목 합계가 한도를 넘었습니다. "
+                         "한도 점검 근거를 확인합니다.", f"{base}/risks", "한도 보기"))
     return out
 
 

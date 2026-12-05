@@ -16,6 +16,7 @@ KEEP = 200
 RULES = {
     "cash_floor": ("현금 하한 미달", "현금 비중이 정한 하한보다 낮습니다."),
     "ai_cap": ("AI·반도체 상한 초과", "편중 상한을 넘었습니다."),
+    "concentration": ("종목 집중 한도 초과", "단일 종목이나 상위 3종목 합계가 한도를 넘었습니다."),
     "overnight": ("미국 반도체 급락 경보", "한국 반도체 시초가 갭 하락 위험이 있습니다."),
 }
 
@@ -27,6 +28,8 @@ def evaluate(limits=None, watch=None):
         active.append("cash_floor")
     if limits and limits.get("ai_cap") == "초과":
         active.append("ai_cap")
+    if limits and limits.get("concentration") == "초과":
+        active.append("concentration")
     if watch and str(watch.get("state", "")).startswith("경보"):
         active.append("overnight")
     return active

@@ -33,6 +33,19 @@ MACRO_BENCHMARKS = (
     ("069500.KS", "KODEX 200 (KRX)", -0.15, "코스피 신용 반대매매·동반 급락"),
 )
 
+# 포트폴리오 한도 (CLAUDE.md 2절, 2026-12-05 사용자 인터뷰). 바꾸면 CLAUDE.md 표와 README를 같이 고친다.
+CASH_FLOOR_PCT = 5                       # 현금 하한 (사용자 결정)
+AI_CAUTION_PCT, AI_CAP_PCT = 40, 45      # AI·반도체·전력 룩스루 편중 주의선·한도
+TOP1_CAUTION_PCT, TOP1_LIMIT_PCT = 20, 25
+TOP3_CAUTION_PCT, TOP3_LIMIT_PCT = 45, 50
+TIER3_CAP_PCT = 15                       # 해외거래소·RWA 수탁 한도
+AI_TOKENS = frozenset({
+    "NVDA", "NVDAX", "NVDAB", "AVGO", "AVGOX", "AVGOB", "MU", "MUX", "MUB", "TSM", "TSMX", "TSMB",
+    "ASML", "SMH", "SOXX", "005930", "005935", "000660",
+    "267260", "010120", "034020", "058470", "240810", "ONTO", "CEG",
+    "삼성전자", "삼성전자우", "SK하이닉스", "HD현대일렉트릭", "리노공업", "원익IPS",
+})
+
 
 def _default_get(url):
     return intel.feeds.fetch({"kind": "quotes", "url": url})
@@ -333,7 +346,7 @@ def _portfolio_check(directory, package, now, completed_days, *, accounts=None, 
                      history=False, windows=None):
     windows = windows or _market_windows(package, now, completed_days)
     check = dict(checked=now.astimezone(intel.KST).isoformat(timespec="seconds"), cash_floor="미확인",
-                 ai_cap="미확인", mode="확인 대기", reasons=[], total_krw=None, cash_krw=None,
+                 ai_cap="미확인", concentration="미확인", mode="확인 대기", reasons=[], total_krw=None, cash_krw=None,
                  currency_totals={}, account_totals={}, tier3_pct=None, price_dates={}, balance_dates=[],
                  fx_at=None, usdt_at=None, cash_dates=[], cash_coverage={}, cash_targets={}, cash_scenario=None,
                  market_days={m: w[0] for m, w in windows.items()})
@@ -394,12 +407,7 @@ def _portfolio_check(directory, package, now, completed_days, *, accounts=None, 
     currency_totals = {}
     account_totals = {}
     observed_prices = {}
-    ai_tokens = {
-        "NVDA", "NVDAX", "NVDAB", "AVGO", "AVGOX", "AVGOB", "MU", "MUX", "MUB", "TSM", "TSMX", "TSMB",
-        "ASML", "SMH", "SOXX", "005930", "005935", "000660",
-        "267260", "010120", "034020", "058470", "240810", "ONTO", "CEG",
-        "삼성전자", "삼성전자우", "SK하이닉스", "HD현대일렉트릭", "리노공업", "원익IPS",
-    }
+    ai_tokens = AI_TOKENS
     total_krw = Decimal(0)
     cash_krw = ai_krw = kr_krw = us_krw = crypto_krw = tier3_krw = g2_krw = Decimal(0)
     unknown_ai = Decimal(0)
@@ -519,8 +527,9 @@ def _portfolio_check(directory, package, now, completed_days, *, accounts=None, 
         reasons.add("평가 분모 미확인 · 양의 자산 평가액이 있는지 확인하세요.")
     if reasons:
         if reasons == {missing_cash} and total_krw > 0:
-            # Solve (known_cash + x) / (known_total + x) >= 35% for unreported fiat.
-            gap = max(Decimal(0), (Decimal("0.35") * total_krw - cash_krw) / Decimal("0.65"))
+            # Solve (known_cash + x) / (known_total + x) >= floor for unreported fiat.
+            floor = Decimal(CASH_FLOOR_PCT) / 100
+            gap = max(Decimal(0), (floor * total_krw - cash_krw) / (1 - floor))
             check["cash_scenario"] = dict(invested_krw=total_krw - cash_krw,
                                           needed_krw=gap.to_integral_value(rounding=ROUND_CEILING))
         check["reasons"] = sorted(reasons)
@@ -546,11 +555,19 @@ def _portfolio_check(directory, package, now, completed_days, *, accounts=None, 
                 level *= (1.0 + ret)
                 port_series.append((d1, level))
 
+    known_ai, possible_ai = ai_krw * 100, (ai_krw + unknown_ai) * 100
+    top1_x100 = top_vals[0] * 100 if top_vals else Decimal(0)
+    top3_x100 = sum(top_vals[:3]) * 100 if top_vals else Decimal(0)
     exposure = dict(
         cash_pct=pct(cash_krw),
-        cash_floor=("충족" if cash_krw * 100 >= total_krw * 35 else "미달"),
-        ai_cap=("초과" if ai_krw * 100 > total_krw * 45 else
-                "충족" if (ai_krw + unknown_ai) * 100 <= total_krw * 45 else "미확인"),
+        cash_floor=("충족" if cash_krw * 100 >= total_krw * CASH_FLOOR_PCT else "미달"),
+        # 미분류 자산이 한도를 넘길 수 있으면 미확인, 주의선만 넘길 수 있으면 보수적으로 주의.
+        ai_cap=("초과" if known_ai > total_krw * AI_CAP_PCT else
+                "미확인" if possible_ai > total_krw * AI_CAP_PCT else
+                "주의" if possible_ai > total_krw * AI_CAUTION_PCT else "충족"),
+        concentration=("초과" if top1_x100 > total_krw * TOP1_LIMIT_PCT or top3_x100 > total_krw * TOP3_LIMIT_PCT else
+                       "주의" if top1_x100 > total_krw * TOP1_CAUTION_PCT or top3_x100 > total_krw * TOP3_CAUTION_PCT
+                       else "충족"),
         unclassified_pct=pct(unknown_ai),
         ai_semi_pct=pct(ai_krw),
         kr_eq_pct=pct(kr_krw),
@@ -564,7 +581,7 @@ def _portfolio_check(directory, package, now, completed_days, *, accounts=None, 
         series=port_series,
     )
     check.update(mode="장중 추정" if active else "마감 확정", cash_floor=exposure["cash_floor"],
-                 ai_cap=exposure["ai_cap"], total_krw=total_krw, cash_krw=cash_krw,
+                 ai_cap=exposure["ai_cap"], concentration=exposure["concentration"], total_krw=total_krw, cash_krw=cash_krw,
                  tier3_pct=exposure["tier3_pct"], currency_totals=currency_totals, account_totals=account_totals)
     if any(m.get("cash_as_of") for a in accounts for m in a.get("marks", ())) and any(
         not _cash_current(a.get("as_of"), m.get("currency"), now, windows) for a in accounts for m in a.get("marks", ())
@@ -689,7 +706,7 @@ def refresh(package, directory=None, *, fetcher=None, now=None, completed_days=N
     limits, exp = _portfolio_check(directory, package, stamp_dt, completed_days, history=True, windows=windows)
     port_series = exp.pop("series", []) if exp else []
     overnight = market_review.overnight_watch(package, stamp_dt, completed_day=days["US"])
-    check = {k: limits[k] for k in ("checked", "cash_floor", "ai_cap", "mode", "reasons", "market_days", "price_dates", "balance_dates", "cash_dates", "cash_coverage", "fx_at", "usdt_at")}
+    check = {k: limits[k] for k in ("checked", "cash_floor", "ai_cap", "concentration", "mode", "reasons", "market_days", "price_dates", "balance_dates", "cash_dates", "cash_coverage", "fx_at", "usdt_at")}
     check.update(us_day=overnight["day"], us_alert=overnight["state"])
 
     # A missing overlap or a constant series has no observable Pearson correlation.
@@ -739,16 +756,18 @@ def refresh(package, directory=None, *, fetcher=None, now=None, completed_days=N
             corr=soxx_rho, exposure_pct=ai_w,
             stress_loss_pct=round(-(0.20 * max(15.0, ai_w * 0.95 + us_w * 0.25) * (0.7 + abs(soxx_rho) * 0.5)), 1),
             trigger=f"SOXX 60일선 {soxx_ma:+.1f}% · 확인한 AI·반도체 노출 {ai_w:.1f}% 이상",
-            status={"초과": "발동 경보", "미확인": "미확인", "충족": "주의"}[exp["ai_cap"]],
-            action="AI·반도체 비핵심주 반등일 현금화 및 신규 편입은 SOXX ρ≈0 비AI 자산(NVO 등) 한정",
+            status={"초과": "발동 경보", "미확인": "미확인", "주의": "주의", "충족": "관찰"}[exp["ai_cap"]],
+            action=(f"{AI_CAP_PCT}% 초과 시 반도체·나스닥100 1배 인버스 헤지 검토안 · {AI_CAUTION_PCT}% 넘으면 "
+                    "AI 신규 편입은 한도까지 남은 폭 안에서만, 신규는 SOXX 상관 낮은 비AI 자산 우선"),
         ),
         dict(
             id="MACRO-VIX-LIQ", kind="매크로", title="VIX 30↑ 변동성 폭증 · 신용 반대매매",
             corr=vix_rho, exposure_pct=round(eq_w, 1),
             stress_loss_pct=round(-(0.18 * eq_w * (0.75 + abs(vix_rho) * 0.4)), 1),
             trigger=f"VIX {vix_cur:.1f}",
-            status=("발동 경보" if vix_cur >= 25.0 or cash_w < 15.0 else "주의"),
-            action="현금 버퍼 35%+ 확보 전 추격 매수 전면 금지 · 대칭 variance-cap 방어 모드 유지",
+            status=("발동 경보" if vix_cur >= 30.0 else "주의" if vix_cur >= 25.0 else "관찰"),
+            action=("VIX 25↑ 주의·30↑ 경계: 지수 1배 인버스 헤지 검토안(변동성 끌림 비용 병기) · "
+                    "신규 편입은 매수 기준 3개를 모두 넘고 1R 안일 때만"),
         ),
         dict(
             id="MACRO-TNX-5PCT", kind="매크로", title="미 10년물 국채금리 5.0%↑ 재돌파",
@@ -756,7 +775,7 @@ def refresh(package, directory=None, *, fetcher=None, now=None, completed_days=N
             stress_loss_pct=round(-(0.14 * (ai_w * 0.8 + us_w * 0.4) * (0.65 + abs(tnx_rho) * 0.4)), 1),
             trigger=f"US 10Y {tnx_cur:.2f}% (경계선 5.00%)",
             status=("발동 경보" if tnx_cur >= 4.90 else "관찰"),
-            action="5.0% 돌파 시 고PER 메가캡 축소 · 현금(SGOV 4.5%) & 무차입 고FCF 가치주 비중 확대",
+            action="5.0% 돌파 시 고PER 보유분 기대값 재평가(할인율 상향) · 나스닥100 1배 인버스 헤지 검토안",
         ),
         dict(
             id="MACRO-KR-FX", kind="매크로", title="원/달러 1,400원↑ · 외국인 현물 이탈",
@@ -764,31 +783,34 @@ def refresh(package, directory=None, *, fetcher=None, now=None, completed_days=N
             stress_loss_pct=round(-(0.15 * kr_w * (0.65 + abs(kr_rho) * 0.4)), 1),
             trigger=f"USD/KRW {fx_cur:,.1f}원 · KODEX200 60일선 하회",
             status=("주의" if kr_w >= 50.0 else "관찰"),
-            action="장 초반 09:00~09:30 투매 손절 금지 · 외인 3일 순매수 확인 전 Phase 1 유지",
+            action="장 초반 09:00~09:30 투매 금지 · 외국인 3일 순매수 확인 전 신규 편입 보류 · 코스피200 1배 인버스 헤지 검토",
         ),
         dict(
             id="MICRO-CASH-ZERO", kind="마이크로", title="현금(D+0) 버퍼 고갈 · 하락장 탄약 부재",
-            corr=-0.92 if cash_w < 15.0 else -0.45, exposure_pct=round(max(0.0, 35.0 - cash_w), 1),
-            stress_loss_pct=round(-max(3.0, (35.0 - cash_w) * 0.45), 1),
-            trigger=f"실현금 {cash_w:.1f}% vs Phase 1 권장 35.0% (부족 {max(0.0, 35.0 - cash_w):.1f}%p)",
-            status=("발동 경보" if cash_w < 15.0 else ("주의" if exp["cash_floor"] == "미달" else "안전")),
-            action="2순위 저탄력 비핵심주 반등일(시초 갭업/15:15) 매도로 RP(3.25%)·SGOV(4.5%) 충전",
+            corr=-0.92 if exp["cash_floor"] == "미달" else -0.45,
+            exposure_pct=round(max(0.0, CASH_FLOOR_PCT - cash_w), 1),
+            stress_loss_pct=round(-max(3.0, (CASH_FLOOR_PCT - cash_w) * 0.45), 1),
+            trigger=f"실현금 {cash_w:.1f}% vs 하한 {CASH_FLOOR_PCT:.1f}% (부족 {max(0.0, CASH_FLOOR_PCT - cash_w):.1f}%p)",
+            status=("발동 경보" if exp["cash_floor"] == "미달" else "안전"),
+            action=(f"{CASH_FLOOR_PCT}% 미만이면 신규 입금이나 기대값 재평가 교체분으로 채우는 안 검토 "
+                    "(자동 매도 없음) · 대기 현금은 RP(3.25%)·SGOV(4.5%)"),
         ),
         dict(
             id="MICRO-CONCENTRATION", kind="마이크로", title="상위 1~3종목 과집중 · 위기 시 ρ→1 동반하락",
             corr=round(min(0.95, 0.35 + exp["top3_pct"] * 0.008), 2), exposure_pct=exp["top3_pct"],
             stress_loss_pct=round(-(exp["top3_pct"] * 0.25), 1),
             trigger=f"상위 1종목 {exp['top1_pct']:.1f}% · 상위 3종목 {exp['top3_pct']:.1f}%",
-            status=("발동 경보" if exp["top1_pct"] > 35.0 or exp["top3_pct"] > 65.0 else "주의"),
-            action="Half-Kelly 상한(단일 ≤50% / G1 ≤35%) 엄수 · 비AI 역상관 2축 이상 분산",
+            status={"초과": "발동 경보", "주의": "주의", "충족": "안전"}[exp["concentration"]],
+            action=(f"단일 {TOP1_LIMIT_PCT}%·상위 3종목 {TOP3_LIMIT_PCT}% 한도(주의 {TOP1_CAUTION_PCT}%·"
+                    f"{TOP3_CAUTION_PCT}%) · 초과분은 기대값 재평가로 교체 후보 검토 · 비AI 역상관 자산으로 분산"),
         ),
         dict(
             id="MICRO-TIER3-RWA", kind="마이크로", title="해외거래소(Tier 3)·RWA 괴리/페그 이탈",
             corr=btc_rho, exposure_pct=exp["tier3_pct"],
             stress_loss_pct=round(-(exp["tier3_pct"] * 0.30), 1),
-            trigger=f"Tier 3 해외·RWA 비중 {exp['tier3_pct']:.1f}% vs 한도 ≤15.0%",
-            status=("발동 경보" if exp["tier3_pct"] > 15.0 else "안전"),
-            action="15% 초과 시 RWA 추가 매수 차단 → 제도권 증권사 본주로 이관 · 본장 전 +1.5%↑ 매수금지",
+            trigger=f"Tier 3 해외·RWA 비중 {exp['tier3_pct']:.1f}% vs 한도 ≤{TIER3_CAP_PCT:.1f}%",
+            status=("발동 경보" if exp["tier3_pct"] > TIER3_CAP_PCT else "안전"),
+            action=f"{TIER3_CAP_PCT}% 초과 시 RWA 추가 매수 차단 → 제도권 증권사 본주로 이관 · 본장 전 +1.5%↑ 매수금지",
         ),
         dict(
             id="MICRO-FUND-GOV", kind="마이크로", title="실적 감속(Piotroski≤2)·버블칼날·G2 거버넌스",
@@ -815,8 +837,13 @@ def refresh(package, directory=None, *, fetcher=None, now=None, completed_days=N
     worst_combo_dd = round(max(-45.0, sum(r["stress_loss_pct"] for r in risks[:3]) * 0.55), 1)
 
     triggers = market_triggers(macro_stats, days["US"]) + [
-        dict(name="AI·반도체 편중", val=exp["ai_cap"], rule="IPS 한도 ≤45%", state={"초과":"red", "미확인":"amber", "충족":"green"}[exp["ai_cap"]]),
-        dict(name="실현금 버퍼", val=exp["cash_floor"], rule="현금 하한 35%", state={"미달": "red", "미확인": "amber", "충족": "green"}[exp["cash_floor"]]),
+        dict(name="AI·반도체 편중", val=exp["ai_cap"], rule=f"IPS 한도 ≤{AI_CAP_PCT}% · 주의 {AI_CAUTION_PCT}%",
+             state={"초과": "red", "미확인": "amber", "주의": "amber", "충족": "green"}[exp["ai_cap"]]),
+        dict(name="종목 집중", val=exp["concentration"],
+             rule=f"단일 ≤{TOP1_LIMIT_PCT}% · 상위 3종목 ≤{TOP3_LIMIT_PCT}%",
+             state={"초과": "red", "주의": "amber", "충족": "green"}[exp["concentration"]]),
+        dict(name="실현금 버퍼", val=exp["cash_floor"], rule=f"현금 하한 {CASH_FLOOR_PCT}%",
+             state={"미달": "red", "미확인": "amber", "충족": "green"}[exp["cash_floor"]]),
     ]
 
     doc.update(

@@ -108,7 +108,7 @@ def concentration_panel(positions, package, route, limits):
     out = [
         '<section id="concentration-guide" data-watch class="guide-banner">'
         "<h2>소수 집중 · 현금 버퍼 실전 점검</h2>"
-        f'<p>전체 포트폴리오 현금 하한 35% · <b>{e(limits["cash_floor"])}</b> · '
+        f'<p>전체 포트폴리오 현금 하한 {crash_risk.CASH_FLOOR_PCT}% · <b>{e(limits["cash_floor"])}</b> · '
         f'{e(limits["mode"])}</p>'
         + (f"<p>{reasons}</p>" if reasons else "")
         + f'<div class="chips"><a class="chip" href="{e(route)}/research">'
@@ -143,7 +143,9 @@ def concentration_panel(positions, package, route, limits):
 STRESS_PRESETS = {
     "pullback": ("조정 가정", {"equities": -10, "crypto": -20, "real_estate": -5, "cash": 0}),
     "severe": ("급락 가정", {"equities": -30, "crypto": -50, "real_estate": -20, "cash": 0}),
-    "combined": ("복합 위기 (금리·상관1·디페깅)", {"equities": -35, "crypto": -55, "real_estate": -20, "cash": 0}),
+    # CLAUDE.md 2절 위기 가정: 원화·AI 주식 -50%, 그 밖의 주식 -35%, 코인 -70%, 스테이블코인 -5% 이탈.
+    "combined": ("복합 위기 (금리·상관1·디페깅)", {"equities": -35, "equities_krw": -50, "equities_ai": -50,
+                                                  "crypto": -70, "real_estate": -20, "cash": 0}),
 }
 # 비교판에만 쓰는 가정. 과거 급락의 대략적인 폭을 본뜬 값이며 예측이 아니다. 코인과 실물 값은 임의 가정이다.
 ERA_PRESETS = {
@@ -151,6 +153,22 @@ ERA_PRESETS = {
     "era2020": ("2020 급락형 가정", {"equities": -34, "crypto": -50, "real_estate": -10, "cash": 0}),
     "era2008": ("2008 위기형 가정", {"equities": -55, "crypto": -70, "real_estate": -20, "cash": 0}),
 }
+
+
+def _equity_shock(shocks, symbol, currency):
+    """AI 종목과 원화 주식에 따로 둔 가정이 있으면 그것을, 없으면 공통 주식 가정을 쓴다."""
+    if str(symbol).upper() in crash_risk.AI_TOKENS and "equities_ai" in shocks:
+        return shocks["equities_ai"]
+    if currency == "KRW" and "equities_krw" in shocks:
+        return shocks["equities_krw"]
+    return shocks["equities"]
+
+
+def _shock_text(shocks):
+    extra = [f"{name} {shocks[key]}%" for key, name in (("equities_krw", "원화"), ("equities_ai", "AI 종목"))
+             if key in shocks]
+    stock = f'주식 {shocks["equities"]}%' + (f' ({" · ".join(extra)})' if extra else "")
+    return f'{stock} / 코인 {shocks["crypto"]}% / 실물 {shocks["real_estate"]}% / 현금 0%'
 
 
 def stress_buckets(positions, shocks, is_combined=False):
@@ -182,10 +200,10 @@ def stress_buckets(positions, shocks, is_combined=False):
             b["missing"] += 1
             # Bank/Institutional conservative look-through: treat unconfirmed brokerage securities as equity shock
             if "equities" in p["tasks"]:
-                b["conservative"] += weight * shocks["equities"] / 100
+                b["conservative"] += weight * _equity_shock(shocks, p["symbol"], p["currency"]) / 100
             continue
         b["coverage"] += weight
-        row_shock = shocks[role]
+        row_shock = _equity_shock(shocks, p["symbol"], p["currency"]) if role == "equities" else shocks[role]
         if p["symbol"].upper() in ("USDT", "USDC"):
             row_shock = -5 if is_combined else 0
         b["change"] += weight * row_shock / 100
@@ -230,7 +248,7 @@ def scenario_board(positions, limits):
     else:
         out.append("</table></div><p><small>전체 평가액 변화와 충격 뒤 현금 비중은 원화 환산(환율·예수금 입력)이 끝나면 나옵니다.</small></p>")
     out.append('<details><summary>가정한 충격 폭</summary><ul>' + "".join(
-        f'<li>{e(label)} · 주식 {shocks["equities"]}% / 코인 {shocks["crypto"]}% / 실물 {shocks["real_estate"]}% / 현금 0%</li>'
+        f'<li>{e(label)} · {_shock_text(shocks)}</li>'
         for label, shocks in presets.values()) + "</ul></details>")
     return "".join(out) + "</section>"
 
@@ -243,8 +261,7 @@ def stress_panel(positions, route, scenario):
     out = ['<section id="stress" data-watch><h2>보유분 하방 스트레스</h2><div class="chips">']
     for k, (label, _) in presets.items():
         out.append(f'<a class="chip" href="{e(route)}/portfolio?stress={k}#stress">{label}</a>')
-    out.append(f'</div><p>{name} · 주식 {shocks["equities"]}% / 코인 {shocks["crypto"]}% / '
-               f'실물 {shocks["real_estate"]}% / 현금 0%'
+    out.append(f'</div><p>{name} · {_shock_text(shocks)}'
                + (" (복합 위기 시 스테이블코인 -5% 디페깅 및 미분류 증권 보수치 병기)." if is_combined else ". 가상 가격 충격이며 환율·차입·거래 비용은 고정합니다.")
                + '</p>')
     if not buckets:

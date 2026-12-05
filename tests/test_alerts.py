@@ -17,6 +17,9 @@ def package_dir(tmp_path):
 def test_unverified_states_are_not_alerts():
     assert alerts.evaluate(dict(cash_floor="미확인", ai_cap="미확인"), dict(state="판단 보류")) == []
     assert alerts.evaluate(dict(cash_floor="미달", ai_cap="초과"), dict(state="경보 · 갭 하락 위험")) == ["cash_floor", "ai_cap", "overnight"]
+    # 주의선은 알림이 아니고, 종목 집중은 한도를 넘을 때만 알린다.
+    assert alerts.evaluate(dict(cash_floor="충족", ai_cap="주의", concentration="주의")) == []
+    assert alerts.evaluate(dict(cash_floor="충족", ai_cap="충족", concentration="초과")) == ["concentration"]
 
 
 def test_only_changes_are_logged_and_only_new_alerts_are_returned(tmp_path):

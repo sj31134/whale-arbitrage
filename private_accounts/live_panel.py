@@ -190,7 +190,7 @@ def institutional_risk_strip(limits):
     """Display the same checked portfolio limits as the risk radar."""
     cash_state = limits["cash_floor"]
     ai_state = limits["ai_cap"]
-    ai_tone = {"충족": "pass", "초과": "warn"}.get(ai_state, "info")
+    ai_tone = {"충족": "pass", "초과": "warn"}.get(ai_state, "info")  # 주의·미확인은 info
     cash_tone = {"충족": "pass", "미달": "warn"}.get(cash_state, "info")
     details = [e(reason) for reason in limits["reasons"]]
     cash = limits["cash_krw"]
@@ -208,12 +208,16 @@ def institutional_risk_strip(limits):
                                "(원화 RP 3.25% · 달러 SGOV 4.5% 가정, 세금·비용 전)")
     custody = limits.get("tier3_pct")
     if custody is not None:
-        details.append(f"해외거래소·RWA 수탁 {custody:.1f}% · 권고 한도 15%")
+        details.append(f"해외거래소·RWA 수탁 {custody:.1f}% · 권고 한도 {crash_risk.TIER3_CAP_PCT}%")
+    focus = limits.get("concentration", "미확인")
+    focus_tone = {"충족": "pass", "초과": "warn"}.get(focus, "info")
     return (
         '<div class="networth-banner"><div><b>포트폴리오 한도 점검</b> · '
         f'{e(limits["mode"])} · {time(limits["checked"])} '
-        f'<span class="badge-{cash_tone}">현금 하한(35%) {e(cash_state)}</span> '
-        f'<span class="badge-{ai_tone}">IPS 팩터 상한(45%) {e(ai_state)}</span></div>'
+        f'<span class="badge-{cash_tone}">현금 하한({crash_risk.CASH_FLOOR_PCT}%) {e(cash_state)}</span> '
+        f'<span class="badge-{ai_tone}">IPS 팩터 상한({crash_risk.AI_CAP_PCT}%) {e(ai_state)}</span> '
+        f'<span class="badge-{focus_tone}">종목 집중(단일 {crash_risk.TOP1_LIMIT_PCT}%·상위 3 '
+        f'{crash_risk.TOP3_LIMIT_PCT}%) {e(focus)}</span></div>'
         f'<small>{" · ".join(details)}</small></div>'
     )
 
