@@ -257,14 +257,52 @@ def test_alternate_program_table_requires_matching_venue_date_and_money_unit():
         scan.daily_program(body.replace("백만원", "천주").encode(), "KOSPI", DAY)
 
 
-def test_program_collection_reads_shared_live_table_once_per_request():
+def test_program_collection_reads_each_shared_table_once_and_falls_back():
     calls = []
     def fetch(source):
         calls.append(source["url"])
         return b"<html></html>"
     result = scan.collect(DAYS, fetcher=fetch, selected={"프로그램 KOSPI", "프로그램 KOSDAQ"})
-    assert calls == [scan.PROGRAM_DAILY]
+    assert calls == [scan.PROGRAM_HANKYUNG, scan.PROGRAM_DAILY]
     assert {r["status"] for r in result.values()} == {"프로그램 일별 표 해당일 없음"}
+
+
+def _nuxt(day):
+    stamp = day.replace("-", "")
+    row = "{{mrg_asks_amt:{0},mrg_bids_amt:{1},nmg_asks_amt:b,nmg_bids_amt:{2},workdate:{3}}}"
+    kospi = row.format(100.4, 160.2, 900, "a") + "," + row.format(1, 2, 3, "c")
+    kosdaq = row.format(10, 4, 2, "a")
+    return ('<script>window.__NUXT__=(function(a,b,c,d){return {data:[{kospiProgramInvestments:{data:['
+            + kospi + ']},kosdaqProgramInvestments:{data:[' + kosdaq + ']}}]}}("'
+            + stamp + '",1000.5,"20000101",null));</script>').encode()
+
+
+def test_hankyung_program_reads_net_amounts_per_venue_and_date():
+    kospi = scan.hankyung_program(_nuxt(DAY), "KOSPI", DAY)
+    # 차익 160.2-100.4, 비차익 900-1000.5 (같은 값은 Nuxt 인자로 빠진다)
+    assert [r["net"] for r in kospi] == [60, -100, -41]
+    assert kospi[0]["sample_days"] == [DAY, "2000-01-01"] and kospi[0]["five_day_net"] is None
+    assert [r["net"] for r in scan.hankyung_program(_nuxt(DAY), "KOSDAQ", DAY)] == [-6, -998, -1004]
+    assert scan.hankyung_program(_nuxt(DAY), "KOSPI", "1999-12-31") == []
+
+
+def test_hankyung_program_rejects_unknown_state_shapes():
+    with pytest.raises(ValueError):
+        scan.hankyung_program(b"<html>no state</html>", "KOSPI", DAY)
+    odd = _nuxt(DAY).replace(b",null));", b",new Date()));")
+    with pytest.raises(ValueError):
+        scan.hankyung_program(odd, "KOSPI", DAY)
+
+
+def test_program_collection_prefers_hankyung_and_skips_old_source_when_confirmed():
+    calls = []
+    def fetch(source):
+        calls.append(source["url"])
+        return _nuxt(DAYS["KR"])
+    result = scan.collect(DAYS, fetcher=fetch, selected={"프로그램 KOSPI", "프로그램 KOSDAQ"})
+    assert calls == [scan.PROGRAM_HANKYUNG]
+    assert {r["status"] for r in result.values()} == {"확인"}
+    assert result["프로그램 KOSPI"]["rows"][0]["source"] == scan.PROGRAM_HANKYUNG
 
 
 def test_incomplete_fixed_token_book_records_only_received_quotes():

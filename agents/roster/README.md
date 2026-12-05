@@ -9,7 +9,7 @@
 | 에이전트 | 맡는 일 | 쓰는 스킬 | 결과 |
 | --- | --- | --- | --- |
 | [wt-manager](wt-manager.md) | 요청을 분야로 나누고 보고서를 종합, 금리·사건 영향 점검 | k-skill `market-event-impact`, `government-bond-analysis` | `publish-report manager` |
-| [wt-whale](wt-whale.md) | 온체인 대형 이동 | 저장소 수집기 | `publish-report whale` |
+| [wt-whale](wt-whale.md) | 온체인 대형 이동 (**2026-12-05부터 사용 중지**) | 저장소 수집기 | `publish-report whale` |
 | [wt-crypto](wt-crypto.md) | 코인 후보, 토큰화 주식 | 저장소 스크리너 | `publish-report crypto` |
 | [wt-real-estate](wt-real-estate.md) | 실거래·경매 권리·필요 현금 (요청 시) | `real-estate-subagent`, k-skill 경매·공시가격 | `publish-report real_estate` |
 | [wt-equities](wt-equities.md) | 주식·ETF 가치와 하방, 아침 브리핑 | `investor-principles`, k-skill 브리핑·기업 분석 | `publish-report equities` |

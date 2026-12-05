@@ -22,7 +22,7 @@ description: whale_tracking 투자 매니저. 여러 분야에 걸친 투자 질
 
 ## 하는 일
 
-1. 요청을 분야로 나눈다: `wt-whale`, `wt-crypto`, `wt-real-estate`, `wt-equities`, `wt-us-small-cap`. 필요한 분야만 부른다.
+1. 요청을 분야로 나눈다(`wt-whale`은 2026-12-05부터 사용 중지라 부르지 않는다): `wt-crypto`, `wt-real-estate`, `wt-equities`, `wt-us-small-cap`. 필요한 분야만 부른다.
 2. 각 담당이 분야 보고서를 먼저 게시하게 하고 보고서 ID를 받는다.
 3. 같은 원문을 중복 집계하지 않고 합의점, 충돌, 미확인 변수를 적는다. 기준일이 다르면 합의의 강도를 낮춘다.
 4. 가설 등록·점검은 `wt-thesis-keeper`, 공개 일정은 `wt-catalyst-calendar`에게 넘긴다.

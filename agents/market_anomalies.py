@@ -244,6 +244,77 @@ def daily_program(data, venue, day):
             for i, label in enumerate(("차익", "비차익", "전체"))]
 
 
+# 한국경제 마켓의 프로그램매매 화면. 로그인·키 없이 열리고, 페이지에 넣어 둔 Nuxt 초기 상태에
+# 코스피·코스닥 일별 차익·비차익 매수·매도 금액(백만원)이 들어 있다. 같은 자료의 JSON 주소는 403이라
+# 쓰지 않는다. 재배포 금지 조건이 있어 이 개인 화면 안에서만 쓰고 저장소·배포 자료에는 값을 싣지 않는다.
+# 2026-11-27 대조: 차익은 기존 원천(minemelon, LS t1633)과 같고 비차익은 0.1% 안에서 다르다.
+PROGRAM_HANKYUNG = "https://markets.hankyung.com/investment/program-trading"
+_JS_NUMBER = re.compile(r"-?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?")
+
+
+def _nuxt_state(html):
+    """Return (body, names) of window.__NUXT__=(function(<params>){...}(<literal args>)).
+
+    Only plain literals are accepted as arguments; anything else is a format change.
+    """
+    start = html.find("window.__NUXT__=(function(")
+    if start < 0:
+        raise ValueError("Nuxt 초기 상태 없음")
+    end = html.find("</script>", start)
+    blob = html[start:end if end > 0 else None]
+    params = blob[len("window.__NUXT__=(function("):blob.index(")")].split(",")
+    cut = blob.rfind("}(")
+    tail = blob[cut + 2:blob.rfind("))")]
+    tokens = re.findall(r'"(?:[^"\\]|\\.)*"|[^,]+', tail)
+    literals = {"true": True, "false": False, "null": None}
+    args = []
+    for tok in tokens:
+        if tok.startswith('"'):
+            args.append(json.loads(tok))
+        elif tok in literals:
+            args.append(literals[tok])
+        elif _JS_NUMBER.fullmatch(tok):
+            args.append(float(tok))
+        else:
+            raise ValueError("Nuxt 인자 형식 미확인")
+    if len(args) != len(params):
+        raise ValueError("Nuxt 인자 수 불일치")
+    return blob[:cut], dict(zip(params, args))
+
+
+def hankyung_program(data, venue, day):
+    body, names = _nuxt_state(data.decode("utf-8"))
+    key = {"KOSPI": "kospiProgramInvestments", "KOSDAQ": "kosdaqProgramInvestments"}[venue]
+    found = re.search(key + r":\{data:\[(.*?)\]\}", body)
+    if not found:
+        raise ValueError("프로그램매매 표 없음")
+    fields = ("mrg_bids_amt", "mrg_asks_amt", "nmg_bids_amt", "nmg_asks_amt")
+    dates = {}
+    for raw in re.findall(r"\{([^{}]*)\}", found[1]):
+        row = {}
+        for pair in raw.split(","):
+            name, value = pair.split(":", 1)
+            row[name] = float(value) if _JS_NUMBER.fullmatch(value) else names[value]
+        stamp = str(row["workdate"])
+        if not re.fullmatch(r"\d{8}", stamp) or not all(isinstance(row[f], (int, float)) for f in fields):
+            raise ValueError("프로그램매매 행 형식 미확인")
+        dt = f"{stamp[:4]}-{stamp[4:6]}-{stamp[6:]}"
+        if dt > day:
+            continue
+        if dt in dates:
+            raise ValueError("거래일 중복")
+        arb = row["mrg_bids_amt"] - row["mrg_asks_amt"]
+        rest = row["nmg_bids_amt"] - row["nmg_asks_amt"]
+        dates[dt] = [round(arb), round(rest), round(arb + rest)]
+    if day not in dates:
+        return []
+    days = sorted(dates, reverse=True)[:5]
+    return [dict(venue=venue, day=day, category=label, unit="백만원", net=dates[day][i],
+                 five_day_net=sum(dates[d][i] for d in days) if len(days) == 5 else None,
+                 sample_days=days, source=PROGRAM_HANKYUNG)
+            for i, label in enumerate(("차익", "비차익", "전체"))]
+
+
 def token_book(data, checked):
     obj = json.loads(data)
     if obj["error"]:
@@ -293,27 +364,34 @@ def collect(days, fetcher=feeds.fetch, *, selected=None):
     with ThreadPoolExecutor(max_workers=5) as pool:
         result = list(pool.map(run,jobs))
     observations = {k:dict(section=s,status=status,rows=rows) for k,s,status,rows in result}
-    # The former Naver programDealTrendDay endpoint returns 410. Both venues now
-    # share one dated HTML document; validate each venue independently.
-    programs = [v for v in market_prices.KOREA if selected is None or "프로그램 " + v in selected]
-    if programs:
+    # The former Naver programDealTrendDay endpoint returns 410. Both venues share one
+    # document per source; validate each venue independently. 한경 화면을 먼저 읽고,
+    # 확인되지 않은 시장만 예전 원천(minemelon)으로 한 번 더 시도한다.
+    pending = [v for v in market_prices.KOREA if selected is None or "프로그램 " + v in selected]
+    results = {}
+    for url, parse in ((PROGRAM_HANKYUNG, hankyung_program), (PROGRAM_DAILY, daily_program)):
+        if not pending:
+            break
         try:
-            raw = fetcher(dict(kind="quotes", url=PROGRAM_DAILY))
+            raw, error = fetcher(dict(kind="quotes", url=url)), None
         except HTTPError as exc:
             raw, error = None, f"HTTP {exc.code}"
         except (OSError, ValueError):
             raw, error = None, "프로그램 일별 표 수신 실패"
-        for venue in programs:
+        for venue in pending:
             rows = []
             if raw is None:
                 status = error
             else:
                 try:
-                    rows = daily_program(raw, venue, days["KR"])
+                    rows = parse(raw, venue, days["KR"])
                     status = "확인" if rows else "프로그램 일별 표 해당일 없음"
-                except (ValueError, KeyError, IndexError, TypeError, ArithmeticError):
+                except (ValueError, KeyError, IndexError, TypeError, ArithmeticError, UnicodeDecodeError):
                     status = "프로그램 일별 표 형식 미확인"
-            observations["프로그램 " + venue] = dict(section="program", status=status, rows=rows)
+            results[venue] = dict(section="program", status=status, rows=rows)  # 마지막으로 시도한 원천의 상태
+        pending = [v for v in pending if results[v]["status"] != "확인"]
+    for venue, value in results.items():
+        observations["프로그램 " + venue] = value
     return observations
 
 
