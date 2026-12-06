@@ -900,5 +900,5 @@ shared,tests/test_agent_roster.py,,shared
 shared,tests/test_monitor_motion.py,,shared
 shared,private_accounts/instruments.py,,shared
 shared,tests/test_instruments.py,,shared
-shared,private_accounts/risk_stage.py,,shared
-shared,tests/test_risk_stage.py,,shared
+shared,private_accounts/risk_stage.py,,research
+shared,tests/test_risk_stage.py,,tests

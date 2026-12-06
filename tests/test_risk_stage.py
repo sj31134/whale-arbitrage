@@ -330,3 +330,36 @@ def test_hedge_review_sizes_stay_local_and_check_public_semi_inverse(tmp_path, m
     calm_doc = risk_stage.refresh(pkg, accounts=calm_accounts, now=NOW)
     assert calm_doc["hedge"]["calculated"] is True and calm_doc["hedge"]["need_pct"] == 0.0
     assert "추가 헤지 불필요" in crash_risk_page._stage_panel(pkg)
+
+
+def test_scheduled_filing_signal_joins_local_accounts_and_counts_receipts(tmp_path, monkeypatch):
+    from agents import portfolio
+    from private_accounts import evidence_pipeline as filings
+
+    now = datetime.now(intel.KST)
+    published = (now - timedelta(hours=1)).isoformat()
+    def item(no, issuer, title):
+        return (f"<item><title>(코스닥){issuer} - {title}</title><category>코스닥</category>"
+                f"<link>https://dart.fss.or.kr/api/link.jsp?rcpNo=2026120400{no:04}</link>"
+                f"<dc:creator>{issuer}</dc:creator><dc:date>{published}</dc:date></item>")
+
+    hit = item(1, "가상회사", "주요사항보고서(전환사채권발행결정)")
+    rows = hit * 2 + item(2, "가상회사", "주식등의대량보유상황보고서") + item(3, "다른회사", "유상증자결정")
+    xml = ('<rss xmlns:dc="http://purl.org/dc/elements/1.1/"><channel>' + rows + '</channel></rss>').encode()
+    calls = []
+    assert filings.collect(tmp_path, lambda url: calls.append(url) or xml) == "수신"
+    assert calls == [filings.RSS]
+    checked = datetime.fromisoformat(filings.read(tmp_path)["risk_checked"])
+    account = dict(provider="kis", marks=[dict(symbol="가상회사", currency="KRW")])
+    monkeypatch.setattr(portfolio, "portfolio_accounts", lambda directory, package, quote_book: [account, account])
+    doc = risk_stage.refresh(tmp_path, now=checked, filing_directory=tmp_path)
+    signal = next(s for s in risk_stage.public(doc)["신호"] if s["이름"] == "보유분 공시")
+    assert signal["근거"] == "위험 공시 1건" and signal["상태"] == "경계"
+    assert "가상회사" not in json.dumps(doc, ensure_ascii=False)
+    empty = [dict(provider="kis", marks=[])]
+    assert risk_stage.filing_signal(tmp_path, empty, None, checked)["state"] == "정상"
+    assert risk_stage.filing_signal(tmp_path, [], None, checked)["state"] == "미확인"
+    assert filings.collect(tmp_path, lambda _: b"invalid") == "원천 미수신"
+    assert risk_stage.filing_signal(tmp_path, empty, None, checked)["state"] == "미확인"
+    assert risk_stage.filing_signal(tmp_path, [account], None, checked)["state"] == "경계"
+    assert risk_stage.filing_signal(tmp_path, [account], None, checked + timedelta(days=4))["state"] == "미확인"

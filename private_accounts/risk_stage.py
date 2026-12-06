@@ -14,6 +14,7 @@ from datetime import datetime, timedelta
 from decimal import Decimal, InvalidOperation
 
 from agents import intelligence as intel
+from . import evidence_pipeline, filing_calendar
 from . import crash_risk, live_valuation, market_review, price_history, public_schedule, rates, store
 
 FILE = "risk_stage.json"
@@ -54,7 +55,7 @@ NOT_COLLECTED = (
     "코인 펀딩비·미결제약정·청산",
     "금 헤지 상관",
     "실적 추정치 변경",
-    "보유 종목 증자·전환사채·감사의견·대주주 매도 공시",
+    "해외 보유분 공시 및 제목으로 확인되지 않는 공시 본문 사건",
 )
 
 
@@ -292,6 +293,57 @@ def holding_signal(counts):
     return _signal("보유분 재점검선", state,
                    f'이탈 {counts["breached"]}건 · 10% 이내 {counts["near"]}건 (점검 {counts["checked"]}건)',
                    "로컬 일봉 · 건수만")
+
+
+def filing_signal(package, accounts, book, now, directory=None):
+    """DART 최근 50건 RSS에서 보존한 접수번호를 국내 보유 발행사와 대조한다."""
+    from agents.portfolio import portfolio_accounts
+
+    source = "DART 최근 50건 RSS · 로컬 대조"
+    unknown = _signal("보유분 공시", "미확인", "대조 자료 부족", source)
+    try:
+        doc = evidence_pipeline.read(package)
+        checked = datetime.fromisoformat(doc["risk_checked"])
+        if not timedelta(0) <= now - checked <= HOLDINGS_REUSE:
+            return unknown
+        if accounts is None and directory is not None:
+            book = live_valuation.read(package)
+            accounts = portfolio_accounts(directory, package, quote_book=book)
+        if not accounts:
+            return unknown
+        if book is None:
+            book = live_valuation.read(package)
+        names = set()
+        complete = doc.get("status") == "수신" and doc.get("risk_complete") is True
+        for account in accounts:
+            if account.get("provider") not in store.BROKERS:
+                continue
+            if "marks" not in account:
+                complete = False
+            for mark in account.get("marks", ()):
+                symbol = mark["symbol"]
+                if store.fiat_cash(symbol, mark.get("currency")):
+                    continue
+                instrument = mark.get("instrument")
+                if instrument and instrument[0] != "KRX":
+                    continue
+                if not instrument and mark.get("currency") != "KRW":
+                    continue
+                quote = book.match(account["provider"], symbol, mark["currency"], mark.get("direct_ids", ()))
+                if quote and quote["venue"] == "KRX" and quote.get("name"):
+                    names.add(filing_calendar._plain(quote["name"]))
+                elif not quote or quote["venue"] == "KRX":
+                    complete = False
+                    if not mark.get("direct_ids") and re.search("[가-힣]", symbol):
+                        names.add(filing_calendar._plain(symbol))
+        matched = sum(filing_calendar._plain(row["company"]) in names
+                      and timedelta(0) <= now - datetime.fromisoformat(row["published"]) <= evidence_pipeline.FILING_WINDOW
+                      for row in doc["risk_filings"].values())
+    except (OSError, sqlite3.Error, KeyError, ValueError, TypeError):
+        return unknown
+    if not matched and not complete:
+        return unknown
+    return _signal("보유분 공시", "경계" if matched else "정상", f"위험 공시 {matched}건", source)
 
 
 def _unit(row):
@@ -789,7 +841,7 @@ def read(package):
     return doc if isinstance(doc, dict) else {}
 
 
-def refresh(package, *, accounts=None, quote_book=None, now=None):
+def refresh(package, *, accounts=None, quote_book=None, now=None, filing_directory=None):
     """신호와 헤지 검토안을 다시 계산해 저장하고 문서를 돌려준다. accounts가 없으면 36시간 안의 보유분 기록을 다시 쓴다."""
     now = (now or datetime.now(intel.KST)).astimezone(intel.KST)
     old = read(package)
@@ -806,6 +858,7 @@ def refresh(package, *, accounts=None, quote_book=None, now=None):
         if prior.get("at") and now - datetime.fromisoformat(prior["at"]) <= HOLDINGS_REUSE:
             counts = prior
     signals.append(holding_signal(counts))
+    signals.append(filing_signal(package, accounts, quote_book, now, filing_directory))
     market = market_stage(signals)
     portfolio = drawdown(package, series.get("KRW=X") or []) or dict(stage="미확인", days=0)
     basis = portfolio_stress(package, accounts, quote_book, series, now)

@@ -844,3 +844,10 @@ Claude 세션은 18:13 KST에 아래 상태로 작업을 넘긴다. 사용자가
 - **바꾼 것**: `.agents/skills/investor-principles/SKILL.md`, `branch/investor_agent/skills/investor-principles/SKILL.md`(동일 유지), `branch/investor_agent/src/strategy/barbell_optimizer.py`, `branch/investor_agent/src/strategy/risk_manager.py`, `branch/investor_agent/src/core/asset.py`, `branch/investor_agent/main.py`, `CLAUDE.md`(3·8절 불일치 해소).
 - **하지 않은 것**: 실주문·봇 시작·거래 권한 추가 없음. 재점검선 이탈 1건 종목 열람 없음.
 - **검증**: `check_agent_layout.py` 903개 및 투자 원칙 사본 일치 확인, `pytest -q tests` 431건 · `branch/investor_agent/tests` 28건 · `trading_bot/tests` 14건 통과, `git diff --check` 이상 없음.
+
+### 2026-12-06 · 예약 공시와 보유분 경보 연결 (Codex)
+
+- 개발 원장 `work-2f79dfbd092f4ccc8c71261c24137789`. KR·US 예약 회차가 수집하는 시장 전체 DART 최신 50건 RSS에서 제목으로 식별한 위험 공시의 접수번호·발행사·공개시각을 로컬에 보존한다. 회차 수집 이후 시각으로 국내 보유분과 대조해 일치 접수 1건부터 경계로 집계한다. 중복 수신·여러 계좌가 같은 접수의 건수를 늘리지 않는다.
+- 공시 공개 뒤 72시간, 성공 수신 뒤 36시간을 적용한다. 수신 실패 시 유효한 양성 근거를 유지하고 불완전한 조회를 0건으로 판정하지 않는다. 경보에는 상태와 건수만 남긴다.
+- 검증은 가짜 RSS·계좌로 정상 진입점, 중복 제거, 일반 지분 보고 제외, 조회 실패·만료·개인정보 미출력을 확인했다. Mac 전체 시험 432건, 투자 실행기 28건, 거래 모듈 14건 통과. 전체 시험의 첫 샌드박스 실행에서 로컬 서버 권한 관련 9건 실패·1건 건너뜀 후 Mac 재실행에서 모두 통과했다. 분류표·호환 경로 903개 일치.
+- 실회차 수동 실행·계좌 동기화·주문은 수행하지 않았다. 다음 예약 회차에서 새 코드의 첫 RSS 수신과 신호를 확인한다. 해외 공시, RSS 표본 밖 접수, 제목으로 식별할 수 없는 감사의견·지분 변동의 내용은 미확인이다.

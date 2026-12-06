@@ -1,6 +1,6 @@
 """Public research observations. Account information is never an input to collection."""
 
-from datetime import date, datetime, time
+from datetime import date, datetime, time, timedelta
 from decimal import Decimal, InvalidOperation
 from hashlib import sha256
 from html import escape
@@ -139,6 +139,15 @@ def ingest(package, rows):
     return len(batch)
 
 
+# RSS 제목만으로 위험 사건을 식별할 수 있는 경우. 일반 지분 보고는 매도를 확정하지 않는다.
+RISK_FILING = re.compile(
+    r"유상증자결정|전환사채권?발행결정|감사의견(?:거절|한정|부적정|비적정)|"
+    r"(?:한정|부적정|의견거절).*감사의견|(?:최대주주|대주주|주요주주).*(?:매도|주식처분)"
+)
+FILING_WINDOW = timedelta(days=3)
+DART_RECEIPT = re.compile(r"https?://dart\.fss\.or\.kr/(?:api/link\.jsp|dsaf001/main\.do)\?rcpNo=(\d{14})")
+
+
 def collect(package, fetch=None):
     """DART's public latest-filings RSS discovers leads; a filing title cannot establish approval."""
     now = datetime.now(intel.KST).isoformat()
@@ -154,6 +163,8 @@ def collect(package, fetch=None):
             raise ValueError("RSS 채널")
         leads = {}
         receipts = {}
+        risk_filings = {}
+        risk_complete = True
         for item in channel.findall("item"):
             title = (item.findtext("title") or "").strip()
             url = (item.findtext("link") or "").strip()
@@ -161,10 +172,22 @@ def collect(package, fetch=None):
             company = (item.findtext("{http://purl.org/dc/elements/1.1/}creator") or "").strip()
             category = (item.findtext("category") or "").strip()
             prefix = f"({category}){company} - "
+            if RISK_FILING.search(re.sub(r"\s+", "", title)):
+                receipt = DART_RECEIPT.fullmatch(url)
+                published = item.findtext("{http://purl.org/dc/elements/1.1/}date") or item.findtext("pubDate")
+                try:
+                    stamp = intel.feeds.normalized_time(published)
+                    age = datetime.fromisoformat(now) - datetime.fromisoformat(stamp)
+                except (TypeError, ValueError, OverflowError):
+                    age = None
+                if not receipt or not company or not title.startswith(prefix) or age is None or age < timedelta(0):
+                    risk_complete = False
+                elif age <= FILING_WINDOW and RISK_FILING.search(re.sub(r"\s+", "", title[len(prefix):])):
+                    risk_filings[receipt[1]] = dict(company=company, published=stamp)
             if company and title.startswith(prefix):
                 report = title[len(prefix):].strip()
                 if re.match(r"^(?:\[[^\]]+\]\s*)*(?:분기|반기|사업)보고서\s*\(", report):
-                    receipt = re.fullmatch(r"https?://dart\.fss\.or\.kr/(?:api/link\.jsp|dsaf001/main\.do)\?rcpNo=(\d{14})", url)
+                    receipt = DART_RECEIPT.fullmatch(url)
                     if not receipt:
                         raise ValueError("DART 정기공시 원문 주소")
                     origin = "https://dart.fss.or.kr/dsaf001/main.do?rcpNo=" + receipt[1]
@@ -195,6 +218,12 @@ def collect(package, fetch=None):
         if leads is not None:
             result["success"] = max(now, old.get("success") or "")
             result["leads"] = {**leads, **old.get("leads", {})}
+            cutoff = datetime.fromisoformat(result["success"]) - FILING_WINDOW
+            saved = {**old.get("risk_filings", {}), **risk_filings}
+            result["risk_filings"] = {key: row for key, row in saved.items()
+                                      if datetime.fromisoformat(row["published"]) >= cutoff}
+            if now >= (old.get("risk_checked") or ""):
+                result.update(risk_checked=now, risk_complete=risk_complete)
             result["rss_regular"] = {**old.get("rss_regular", {}), **receipts}
         return result
 

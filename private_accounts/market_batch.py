@@ -207,7 +207,8 @@ def refresh(package, market, *, fresh=False):
     # 경보 단계(CLAUDE.md 3절). 받아 둔 자료만 다시 읽으므로 회차 완료 판정(errors)에는 넣지 않는다.
     # 보유분 재점검선 건수는 36시간 안에 계좌와 대조한 기록을 다시 쓴다.
     try:
-        result["risk_stage"] = risk_stage.refresh(package, now=now)["stage"]
+        result["risk_stage"] = risk_stage.refresh(package, now=datetime.now(intelligence.KST),
+                                                  filing_directory=store.PRIVATE_DIR)["stage"]
     except Exception as exc:
         result["risk_stage"] = f"단계 미완료 ({type(exc).__name__})"
     result["errors"] = errors

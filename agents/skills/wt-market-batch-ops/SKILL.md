@@ -44,6 +44,8 @@ for sec in ("quotes", "screens", "macro_fetch", "analysts", "variables"):
 print(r["errors"], r["filings"], r["token_spread"], {k: v["status"] for k, v in r["analysis"]["stages"].items()})
 ```
 
+보유분 공시 신호는 회차의 DART RSS 수신 뒤 Mac에서 계산한다. 신호가 미확인이면 마지막 위험 공시 수집 성공 시각(36시간 이내), 최신 시도 상태, 국내 발행사 대조 가능 여부를 확인한다. 공개 RSS에는 보유 정보를 전달하지 않는다. 점검 출력에는 일치 접수 건수만 남긴다.
+
 ## 종료 코드 (0 완료 / 2 일부 미완료)
 
 미완료로 **세지 않는** 것: 키·연락처를 넣지 않은 원천(`DART_API_KEY`, `X_BEARER_TOKEN`, `SEC_USER_AGENT`, `KRX_AUTH_KEY`), 기준일이 지난 로컬 원천, 입력·이력 부족으로 '일부 자료'인 분석, 최신 배치에 넘긴 분석(`blocked · newer_batch`).
