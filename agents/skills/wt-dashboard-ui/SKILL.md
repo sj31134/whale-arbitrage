@@ -48,7 +48,7 @@ return "".join(out) + "</section>"
 /usr/bin/python3 agents/skills/wt-dashboard-ui/preview.py     # 가짜 원장 서버. 주소를 출력한다
 ```
 
-출력된 주소를 브라우저 도구로 열어 1440px과 390px에서 본다. 확인할 화면: `/desk/manager`, `/portfolio`, `/accounts`, `/research`, `/hold-replay`, `/quant`, `/strategies`, `/discover`, `/contrarian`, `/tournament`, `/risks`, `/desk/equities`, `/desk/crypto`. 실제 대시보드의 화면 캡처는 채팅이나 저장소에 넣지 않는다(`wt-privacy-guard`).
+출력된 주소를 브라우저 도구로 열어 320px·390px·768px·960px·1024px·1440px에서 본다. 상세 항목을 펼치고 같은 페이지의 너비를 바꿔 가며 문서 폭이 뷰포트 폭을 넘는지 확인한다. 확인할 화면: `/desk/manager`, `/portfolio`, `/accounts`, `/research`, `/hold-replay`, `/quant`, `/strategies`, `/discover`, `/contrarian`, `/tournament`, `/risks`, `/desk/equities`, `/desk/crypto`. 실제 대시보드의 화면 캡처는 채팅이나 저장소에 넣지 않는다(`wt-privacy-guard`).
 
 디자인 검토 도구(Impeccable, Taste, Playwright MCP 등)는 이 미리보기 주소에만 쓴다. 도구가 제안한 변경도 위 고정 규칙을 넘지 않는다.
 

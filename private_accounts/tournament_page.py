@@ -176,7 +176,7 @@ def render(package, base, csrf, query, css):
         '<title>트랙별 종목 선발 · Whale Tracking</title><style>',
         css,
         '.spread{display:flex;justify-content:space-between;align-items:center;gap:.8rem;flex-wrap:wrap}'
-        '.era-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:14px;margin:12px 0}'
+        '.era-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,280px),1fr));gap:14px;margin:12px 0}'
         '.era-card{background:white;border:1px solid #cbd7d5;border-radius:10px;padding:14px}'
         '.badge-pass{background:#e4f6ee;color:#0b5d46;padding:2px 8px;border-radius:999px;font-size:.8rem;font-weight:700}'
         '.badge-info{background:#e7f0fb;color:#17477a;padding:2px 8px;border-radius:999px;font-size:.8rem;font-weight:650}',

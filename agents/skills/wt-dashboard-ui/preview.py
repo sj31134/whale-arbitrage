@@ -17,7 +17,7 @@ sys.path.insert(0, str(repo))
 from openpyxl import Workbook  # noqa: E402
 from private_accounts import local_sources, view  # noqa: E402
 
-tmp = pathlib.Path(tempfile.mkdtemp(prefix="wt-demo-"))
+tmp = pathlib.Path(tempfile.mkdtemp(prefix="wt-demo-")).resolve()
 root = tmp / "project"
 package = root / "private_accounts"
 package.mkdir(parents=True)

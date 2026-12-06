@@ -696,3 +696,19 @@ svg.bar{display:block;width:100%;height:6px;border-radius:var(--r-pill);overflow
   nav.desk-tabs a:not(.nav-brand),.manager-jumps a,.signal-nav a,a.chip,.action-list a,.history-controls a,.act-more{display:inline-flex;align-items:center;min-height:44px}
   button,.btn{min-height:44px}
 }
+
+/* 좁은 본문에서도 상태 문구·입력값·보유 카드 숫자를 끝까지 읽을 수 있게 한다. */
+@media (max-width:960px){
+  :is(.badge-pass,.badge-warn,.badge-info,.badge-muted){
+    max-width:100%;white-space:normal;overflow-wrap:anywhere
+  }
+  form :is(select,input,textarea){min-width:0;max-width:100%}
+  .hold-name b,.hold-stats dd{
+    white-space:normal;overflow:visible;overflow-wrap:anywhere
+  }
+}
+@media (max-width:480px){
+  .desk-grid,.forms{grid-template-columns:minmax(0,1fr)}
+  .hold-stats{grid-template-columns:repeat(auto-fit,minmax(min(100%,8rem),1fr))}
+  .desk-tabs .nav-group a{flex-shrink:0}
+}
