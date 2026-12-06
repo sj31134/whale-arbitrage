@@ -39,6 +39,12 @@ def fred_csv(series, value):
     return (f"observation_date,{series}\n2026-11-27,4.0\n2026-11-28,.\n2026-11-30,{value}\n2026-12-01,{value + 0.1:.2f}\n").encode()
 
 
+def hy_csv(count=60):
+    days = business_days(date(2026, 12, 1), count)[::-1]
+    return ("observation_date,BAMLH0A0HYM2\n" + "".join(
+        f"{d:%Y-%m-%d},{3 + i / 100:.2f}\n" for i, d in enumerate(days))).encode()
+
+
 def fetcher(overrides=None):
     calls = []
     def fetch(source):
@@ -53,6 +59,8 @@ def fetcher(overrides=None):
             return treasury_csv()
         if "cboe.com" in url:
             return vix_csv()
+        if "BAMLH0A0HYM2" in url:
+            return hy_csv()
         return fred_csv("DGS2", 4.74) if "DGS2" in url else fred_csv("DGS10", 4.93)
     fetch.calls = calls
     return fetch
@@ -75,7 +83,10 @@ def test_official_curve_is_parsed_in_date_order_and_rejects_bad_files():
 
 def test_refresh_stores_three_sources_and_summary_cross_checks(tmp_path):
     fetch = fetcher()
-    assert rates.refresh(tmp_path, fetcher=fetch, now=NOW) == dict.fromkeys(("treasury", "vix", "fred"), "수집 완료")
+    assert rates.refresh(tmp_path, fetcher=fetch, now=NOW) == dict.fromkeys(("treasury", "vix", "fred", "hy"), "수집 완료")
+    # 하이일드는 약 3년 전부터 받는다(FRED는 이 계열을 3년치만 공개).
+    hy_url, = (url for url in fetch.calls if "BAMLH0A0HYM2" in url)
+    assert "cosd=2023-11-23" in hy_url
     assert sum("treasury.gov" in url for url in fetch.calls) == 1 and "par-yield-curve-rates-2026.csv" in fetch.calls[0]
     info = rates.summary(rates.read(tmp_path))
     assert (info["day"], info["y2"], info["y10"], info["slope"], info["origin"]) == ("2026-12-01", 4.84, 5.06, 0.22, "미 재무부")
@@ -84,13 +95,16 @@ def test_refresh_stores_three_sources_and_summary_cross_checks(tmp_path):
     assert 'id="rates-panel"' in html and "5.06%" in html and "한국은행 통계 키" in html and "style=" not in html
     saved = (tmp_path / ".local" / rates.FILE)
     assert saved.stat().st_mode & 0o777 == 0o600 and len(json.loads(saved.read_text())["treasury"]["rows"]) == 32
+    # 60일 동안 하루 0.01%p씩 올랐다: 지금 3.59%, 20영업일 전 3.39%, 저장 기간 중 가장 높다.
+    assert (info["hy"], info["hy_change"], info["hy_rank"], info["hy_count"]) == (3.59, 0.2, 100, 60)
+    assert "미 하이일드 스프레드" in html and "FRED(ICE BofA)" in html
 
 
 def test_a_failed_source_keeps_the_last_good_rows_and_names_the_reason(tmp_path):
     rates.refresh(tmp_path, fetcher=fetcher(), now=NOW)
     states = rates.refresh(tmp_path, fetcher=fetcher({"treasury.gov": URLError(TimeoutError()), "cboe.com": b"<html>"}),
                            now=NOW + timedelta(hours=1))
-    assert states == {"treasury": "원천 응답 시간 초과", "vix": "원천 형식·자료 확인 필요", "fred": "수집 완료"}
+    assert states == {"treasury": "원천 응답 시간 초과", "vix": "원천 형식·자료 확인 필요", "fred": "수집 완료", "hy": "수집 완료"}
     doc = rates.read(tmp_path)
     assert doc["treasury"]["rows"][-1][0] == "2026-12-01" and doc["treasury"]["success"] < doc["treasury"]["attempt"]
     assert "재무부 원천 응답 시간 초과" in rates.panel(tmp_path)

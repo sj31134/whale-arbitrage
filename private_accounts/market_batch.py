@@ -6,7 +6,7 @@ from http.client import HTTPException
 from time import sleep
 
 from agents import intelligence, market_anomalies, market_prices, public_variables
-from . import crash_risk, discovery, evidence_pipeline, live_valuation, market_analysis, market_review, price_history, rates, store
+from . import crash_risk, discovery, evidence_pipeline, live_valuation, market_analysis, market_review, price_history, rates, risk_stage, store
 
 RECENT_QUOTE = "최근 성공 시세 재사용"
 RECENT_SOURCE = "최근 성공 원천 재사용"
@@ -204,6 +204,12 @@ def refresh(package, market, *, fresh=False):
     result["history"] = run("history", lambda: price_history.refresh(package, retry_failed=retry_history), {})
     result["analysis"] = run("analysis", lambda: market_analysis.run(package, market, days, now, macro_snapshot),
                              dict(days=days, status="error", stages={}))
+    # 경보 단계(CLAUDE.md 3절). 받아 둔 자료만 다시 읽으므로 회차 완료 판정(errors)에는 넣지 않는다.
+    # 보유분 재점검선 건수는 36시간 안에 계좌와 대조한 기록을 다시 쓴다.
+    try:
+        result["risk_stage"] = risk_stage.refresh(package, now=now)["stage"]
+    except Exception as exc:
+        result["risk_stage"] = f"단계 미완료 ({type(exc).__name__})"
     result["errors"] = errors
     result["finished"] = datetime.now(intelligence.KST).isoformat()
     filename = f"market_batch_{market}_{now.date()}.json"
@@ -260,6 +266,8 @@ def report(result):
     rate_states = result.get("rates") or {}
     if rate_states:
         summary.append(f'금리·VIX 원천 {sum(s == "수집 완료" for s in rate_states.values())}/{len(rate_states)}')
+    if result.get("risk_stage"):
+        summary.append(f'경보 단계 {result["risk_stage"]}')
     analysis = result.get("analysis", {})
     stages = analysis.get("stages", {})
     finished = sum(row["status"] in ("complete", "partial", "unavailable") for row in stages.values())

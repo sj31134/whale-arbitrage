@@ -396,9 +396,18 @@ def _latest_attempt(package, market, day):
 
 
 def context(package, now, base):
-    from . import public_schedule, rates, reports
+    from . import public_schedule, rates, reports, risk_stage
 
     tiles = []
+    stage = risk_stage.read(package)
+    if stage.get("stage"):
+        raised = [s for s in stage.get("signals", []) if s.get("state") in ("경계", "주의")]
+        raised.sort(key=lambda s: s["state"] != "경계")
+        portfolio = stage.get("portfolio") or {}
+        sub = " · ".join(f'{s["name"]} {s["state"]}' for s in raised[:2]) or "주의 신호 없음"
+        if portfolio.get("drawdown_pct") is not None:
+            sub += f' · 기록 고점 대비 {portfolio["drawdown_pct"]:+.1f}%'
+        tiles.append(('경보 단계', stage["stage"], sub, f"{base}/risks#risk-stage"))
     info = rates.summary(rates.read(package))
     if info["day"]:
         tiles.append(('금리·변동성', f'미 10년 {info["y10"]:.2f}% · 2년 {info["y2"]:.2f}%',

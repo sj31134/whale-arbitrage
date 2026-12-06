@@ -668,7 +668,7 @@
 </details>
 
 <details>
-<summary>공용 운영·투자 (327개)</summary>
+<summary>공용 운영·투자 (331개)</summary>
 
 - `.agents/`
   - `skills/`
@@ -958,6 +958,7 @@
   - [full_update.py](<../private_accounts/full_update.py>)
   - [history_panel.py](<../private_accounts/history_panel.py>)
   - [holding_asymmetry.py](<../private_accounts/holding_asymmetry.py>)
+  - [instruments.py](<../private_accounts/instruments.py>)
   - [launcher.js](<../private_accounts/launcher.js>)
   - [live.js](<../private_accounts/live.js>)
   - [live_panel.py](<../private_accounts/live_panel.py>)
@@ -983,6 +984,7 @@
   - [research_archive.py](<../private_accounts/research_archive.py>)
   - [research_book.py](<../private_accounts/research_book.py>)
   - [research_page.py](<../private_accounts/research_page.py>)
+  - [risk_stage.py](<../private_accounts/risk_stage.py>)
   - [store.py](<../private_accounts/store.py>)
   - [view.py](<../private_accounts/view.py>)
   - [work.py](<../private_accounts/work.py>)
@@ -1057,6 +1059,7 @@
   - [test_filing_calendar.py](<../tests/test_filing_calendar.py>)
   - [test_full_update.py](<../tests/test_full_update.py>)
   - [test_holding_asymmetry.py](<../tests/test_holding_asymmetry.py>)
+  - [test_instruments.py](<../tests/test_instruments.py>)
   - [test_integration.py](<../tests/test_integration.py>)
   - [test_investment_pipeline.py](<../tests/test_investment_pipeline.py>)
   - [test_live_valuation.py](<../tests/test_live_valuation.py>)
@@ -1070,6 +1073,7 @@
   - [test_rates.py](<../tests/test_rates.py>)
   - [test_remote_access.py](<../tests/test_remote_access.py>)
   - [test_research_book.py](<../tests/test_research_book.py>)
+  - [test_risk_stage.py](<../tests/test_risk_stage.py>)
   - [test_scenario_board.py](<../tests/test_scenario_board.py>)
   - [test_work.py](<../tests/test_work.py>)
 - [whale_tracking_research.code-workspace](<../whale_tracking_research.code-workspace>)

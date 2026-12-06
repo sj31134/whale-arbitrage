@@ -18,7 +18,7 @@ from zoneinfo import ZoneInfo
 from agents import intelligence as intel, market_anomalies, market_prices
 from agents.equities.daily_bars import BSTOCKS
 from agents.portfolio import normalize, portfolio_accounts
-from . import contrarian, discovery, live_valuation, local_sources, market_review, price_history, store
+from . import contrarian, discovery, instruments, live_valuation, local_sources, market_review, price_history, store
 
 FILE = "crash_risk_radar.json"
 MACRO_SERIES_FILE = "macro_benchmark_series.json"
@@ -41,7 +41,7 @@ TOP3_CAUTION_PCT, TOP3_LIMIT_PCT = 45, 50
 TIER3_CAP_PCT = 15                       # 해외거래소·RWA 수탁 한도
 AI_TOKENS = frozenset({
     "NVDA", "NVDAX", "NVDAB", "AVGO", "AVGOX", "AVGOB", "MU", "MUX", "MUB", "TSM", "TSMX", "TSMB",
-    "ASML", "SMH", "SOXX", "005930", "005935", "000660",
+    "ASML", "SMH", "SOXX", "091160", "091230", "005930", "005935", "000660",
     "267260", "010120", "034020", "058470", "240810", "ONTO", "CEG",
     "삼성전자", "삼성전자우", "SK하이닉스", "HD현대일렉트릭", "리노공업", "원익IPS",
 })
@@ -412,6 +412,7 @@ def _portfolio_check(directory, package, now, completed_days, *, accounts=None, 
     cash_krw = ai_krw = kr_krw = us_krw = crypto_krw = tier3_krw = g2_krw = Decimal(0)
     unknown_ai = Decimal(0)
     by_sym_krw = {}
+    held = set()
     weighted_bars = []
 
     with live_valuation.connection(package) as db:
@@ -497,7 +498,17 @@ def _portfolio_check(directory, package, now, completed_days, *, accounts=None, 
                 if is_cash:
                     cash_krw += v_krw
                 else:
-                    by_sym_krw[up] = by_sym_krw.get(up, Decimal(0)) + v_krw
+                    code = (inst[1] if inst else up).upper()
+                    kind = instruments.lookup(code, sym)
+                    key = instruments.holding_key(sym, code)
+                    held.add(key)
+                    # 분산 ETF·금·지수 레버리지·인버스는 단일 종목 집중에서 빼고,
+                    # 단일종목 레버리지·인버스는 기초 종목 노출 × 배율로 센다.
+                    if kind["kind"] == "stock":
+                        by_sym_krw[key] = by_sym_krw.get(key, Decimal(0)) + v_krw
+                    elif kind["kind"] == "leveraged" and not kind["index"]:
+                        base = kind["underlying"]
+                        by_sym_krw[base] = by_sym_krw.get(base, Decimal(0)) + v_krw * kind["multiplier"]
                     is_rwa = prov == "binance" and up in BSTOCKS
                     if prov in ("upbit", "binance") and not is_rwa:
                         crypto_krw += v_krw
@@ -507,10 +518,14 @@ def _portfolio_check(directory, package, now, completed_days, *, accounts=None, 
                         kr_krw += v_krw
                     if prov == "binance":
                         tier3_krw += v_krw
-                    code = (inst[1] if inst else up).upper()
                     pid = intel.position_id(prov, acc["account"], sym, ccy)
                     tags = set(getattr(qb, "tags", {}).get(pid, ()))
-                    if "factor:ai_semi" in tags and "factor:non_ai_semi" in tags:
+                    levered = kind["kind"] == "leveraged"
+                    if levered and (kind["underlying"] in instruments.AI_INDEXES or kind["underlying"] in ai_tokens):
+                        ai_krw += v_krw * kind["multiplier"]      # 인버스면 AI 노출을 줄인다
+                    elif levered or kind["kind"] == "gold":
+                        pass                                       # 지수 레버리지·인버스와 금은 AI 팩터 밖
+                    elif "factor:ai_semi" in tags and "factor:non_ai_semi" in tags:
                         unknown_ai += v_krw
                     elif "factor:ai_semi" in tags or code in ai_tokens or up in ai_tokens or "반도체" in up:
                         ai_krw += v_krw
@@ -536,7 +551,7 @@ def _portfolio_check(directory, package, now, completed_days, *, accounts=None, 
         return check, None
 
     pct = lambda x: round(float(x / total_krw * 100), 1)
-    top_vals = sorted(by_sym_krw.values(), reverse=True)
+    top_vals = sorted((v for v in by_sym_krw.values() if v > 0), reverse=True)
     top1 = pct(top_vals[0]) if top_vals else 0.0
     top3 = pct(sum(top_vals[:3])) if top_vals else 0.0
 
@@ -577,7 +592,7 @@ def _portfolio_check(directory, package, now, completed_days, *, accounts=None, 
         top1_pct=top1,
         top3_pct=top3,
         g2_pct=pct(g2_krw),
-        count=len(by_sym_krw),
+        count=len(held),
         series=port_series,
     )
     check.update(mode="장중 추정" if active else "마감 확정", cash_floor=exposure["cash_floor"],
@@ -618,7 +633,7 @@ def refresh_macro(package, *, fetcher=None, now=None, completed_days=None, force
     series = {}
     stats = []
     for sym, title, shock, desc in MACRO_BENCHMARKS:
-        url = f"https://query1.finance.yahoo.com/v8/finance/chart/{quote(sym, safe='')}?range=6mo&interval=1d"
+        url = f"https://query1.finance.yahoo.com/v8/finance/chart/{quote(sym, safe='')}?range=1y&interval=1d"
         cutoff = _benchmark_day(sym, stamp_dt, completed_days)
         target = cutoff.isoformat()
         stored = []
@@ -683,7 +698,7 @@ def refresh_macro(package, *, fetcher=None, now=None, completed_days=None, force
 def market_triggers(rows, us_day):
     """Use dated public benchmark closes even when account cash coverage is incomplete."""
     rules = {"^TNX": ("미 10년물 금리", "4.85%↑ 주의 · 5.00%↑ 경보", 4.85, 5.0, ".2f", "%"),
-             "^VIX": ("공포지수 (VIX)", "23↑ 주의 · 30↑ 경보", 23, 30, ".1f", "")}
+             "^VIX": ("공포지수 (VIX)", "25↑ 주의 · 30↑ 경보", 25, 30, ".1f", "")}
     found = {row["symbol"]: row for row in rows if row.get("current_series")
              and row.get("as_of") == us_day and row.get("target_day") == us_day and row.get("cur") is not None}
     result = []

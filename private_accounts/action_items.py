@@ -124,12 +124,30 @@ def filing_items(package, now, base):
     return []
 
 
+STAGE_DETAIL = {
+    "주의": ("권장", "재점검 가격선과 한도에 다가간 보유분을 확인합니다."),
+    "경계": ("필수", "헤지 검토안을 보고, 신규 편입은 매수 기준 세 가지와 1R 안에서만 합니다."),
+    "위험": ("필수", "낙폭 여유로 헤지 규모를 계산하고 교체 후보를 정합니다."),
+    "한도": ("필수", "계속 보유·헤지·교체 가운데 하나를 다시 정합니다."),
+}
+
+
+def stage_items(stage, base):
+    """경보 단계(정상·주의·경계·위험·한도)를 행동 하나로 바꾼다. 정상과 미확인은 넣지 않는다."""
+    name = (stage or {}).get("stage")
+    if name not in STAGE_DETAIL:
+        return []
+    level, detail = STAGE_DETAIL[name]
+    return [_item(level, f"경보 단계 {name}", detail, f"{base}/risks#risk-stage", "단계 근거")]
+
+
 def collect(package, *, limits=None, base="", now=None):
-    from . import research_book
+    from . import research_book, risk_stage
 
     now = (now or datetime.now(intel.KST)).astimezone(intel.KST)
     items = []
-    for source in (lambda: limit_items(limits, base),
+    for source in (lambda: stage_items(risk_stage.read(package), base),
+                   lambda: limit_items(limits, base),
                    lambda: hypothesis_items(research_book.entries(package), now.date(), base),
                    lambda: batch_items(package, now, base),
                    lambda: briefing_items(package, now, base),

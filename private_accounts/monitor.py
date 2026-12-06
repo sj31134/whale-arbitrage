@@ -15,6 +15,7 @@ from . import (
     crash_risk,
     daily_review,
     history_panel,
+    instruments,
     live_panel,
     live_valuation,
     research_book,
@@ -143,9 +144,9 @@ def concentration_panel(positions, package, route, limits):
 STRESS_PRESETS = {
     "pullback": ("조정 가정", {"equities": -10, "crypto": -20, "real_estate": -5, "cash": 0}),
     "severe": ("급락 가정", {"equities": -30, "crypto": -50, "real_estate": -20, "cash": 0}),
-    # CLAUDE.md 2절 위기 가정: 원화·AI 주식 -50%, 그 밖의 주식 -35%, 코인 -70%, 스테이블코인 -5% 이탈.
+    # CLAUDE.md 2절 위기 가정: 원화·AI 주식 -50%, 그 밖의 주식 -35%, 금 -35%, 코인 -70%, 스테이블코인 -5% 이탈.
     "combined": ("복합 위기 (금리·상관1·디페깅)", {"equities": -35, "equities_krw": -50, "equities_ai": -50,
-                                                  "crypto": -70, "real_estate": -20, "cash": 0}),
+                                                  "gold": -35, "crypto": -70, "real_estate": -20, "cash": 0}),
 }
 # 비교판에만 쓰는 가정. 과거 급락의 대략적인 폭을 본뜬 값이며 예측이 아니다. 코인과 실물 값은 임의 가정이다.
 ERA_PRESETS = {
@@ -155,7 +156,7 @@ ERA_PRESETS = {
 }
 
 
-def _equity_shock(shocks, symbol, currency):
+def _class_shock(shocks, symbol, currency):
     """AI 종목과 원화 주식에 따로 둔 가정이 있으면 그것을, 없으면 공통 주식 가정을 쓴다."""
     if str(symbol).upper() in crash_risk.AI_TOKENS and "equities_ai" in shocks:
         return shocks["equities_ai"]
@@ -164,9 +165,26 @@ def _equity_shock(shocks, symbol, currency):
     return shocks["equities"]
 
 
+def _equity_shock(shocks, symbol, currency):
+    """금은 금 가정, 레버리지·인버스는 기초 충격 × 배율(손실은 -100%까지)로 근사한다."""
+    kind = instruments.profile(symbol)
+    if kind["kind"] == "gold":
+        return shocks.get("gold", _class_shock(shocks, symbol, currency))
+    if kind["kind"] != "leveraged":
+        return _class_shock(shocks, symbol, currency)
+    base = kind["underlying"]
+    if base in instruments.AI_INDEXES:
+        basis = shocks.get("equities_ai", shocks["equities"])
+    elif base in instruments.INDEXES:
+        basis = _class_shock(shocks, "", instruments.INDEXES[base])
+    else:
+        basis = _class_shock(shocks, base, currency)
+    return max(-100, basis * kind["multiplier"])
+
+
 def _shock_text(shocks):
-    extra = [f"{name} {shocks[key]}%" for key, name in (("equities_krw", "원화"), ("equities_ai", "AI 종목"))
-             if key in shocks]
+    extra = [f"{name} {shocks[key]}%" for key, name in (("equities_krw", "원화"), ("equities_ai", "AI 종목"),
+                                                        ("gold", "금")) if key in shocks]
     stock = f'주식 {shocks["equities"]}%' + (f' ({" · ".join(extra)})' if extra else "")
     return f'{stock} / 코인 {shocks["crypto"]}% / 실물 {shocks["real_estate"]}% / 현금 0%'
 

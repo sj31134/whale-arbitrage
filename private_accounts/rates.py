@@ -1,6 +1,7 @@
-"""미국 국채 금리와 변동성 지수를 공식 원천에서 받아 금리 패널에 쓴다.
+"""미국 국채 금리와 변동성 지수, 하이일드 신용 스프레드를 공식 원천에서 받아 금리 패널과 경보 단계에 쓴다.
 
 미 재무부의 연간 일별 수익률 곡선 CSV가 기준이고, FRED의 같은 계열로 교차 확인한다. VIX는 Cboe의 일별 CSV다.
+하이일드 스프레드는 FRED의 ICE BofA 계열(BAMLH0A0HYM2)을 약 3년치 받는다(FRED는 이 계열을 3년치만 공개한다).
 공개 시장 자료만 다루며 보유 목록을 입력으로 받지 않는다. 받지 못하면 마지막으로 받은 값을 그대로 둔다.
 """
 import csv
@@ -19,6 +20,8 @@ VIX = "https://cdn-api.cboe.com/api/global/us_indices/daily_prices/VIX_History.c
 VIX_PAGE = "https://www.cboe.com/tradable_products/vix/vix_historical_data/"
 FRED = "https://fred.stlouisfed.org/graph/fredgraph.csv?id={series}&cosd={start}"
 KEEP = 70
+HY = "BAMLH0A0HYM2"
+HY_KEEP = 800   # 약 3년치 영업일
 TOLERANCE = 0.03
 
 
@@ -93,8 +96,13 @@ def refresh(package, *, fetcher=feeds.fetch, now=None):
         long = dict(parse_fred(fetcher(dict(kind="fred", url=FRED.format(series="DGS10", start=start))), "DGS10"))
         return [[day, short[day], long[day]] for day in sorted(set(short) & set(long))][-KEEP:]
 
+    def hy():
+        since = (today - timedelta(days=3 * 365 + 10)).isoformat()
+        rows = parse_fred(fetcher(dict(kind="fred", url=FRED.format(series=HY, start=since))), HY)
+        return [list(row) for row in rows[-HY_KEEP:]]
+
     states, results = {}, {}
-    for name, job in (("treasury", treasury), ("vix", vix), ("fred", fred)):
+    for name, job in (("treasury", treasury), ("vix", vix), ("fred", fred), ("hy", hy)):
         try:
             rows = job()
             if not rows or rows[-1][0] > today.isoformat():
@@ -136,7 +144,8 @@ def _change(rows, index, back=20):
 def summary(doc):
     """패널과 명령이 함께 쓰는 요약. 자료가 없으면 None 값을 둔다."""
     out = dict(day=None, y2=None, y10=None, slope=None, y2_change=None, y10_change=None, slope_change=None,
-               cross="교차 확인 자료 없음", vix_day=None, vix=None, vix_change=None)
+               cross="교차 확인 자료 없음", vix_day=None, vix=None, vix_change=None,
+               hy_day=None, hy=None, hy_change=None, hy_rank=None, hy_count=0)
     rows = (doc.get("treasury") or {}).get("rows") or []
     origin = "미 재무부"
     if not rows:
@@ -155,6 +164,12 @@ def summary(doc):
     vix_rows = (doc.get("vix") or {}).get("rows") or []
     if vix_rows:
         out.update(vix_day=vix_rows[-1][0], vix=vix_rows[-1][1], vix_change=_change(vix_rows, 1))
+    hy_rows = (doc.get("hy") or {}).get("rows") or []
+    if hy_rows:
+        values = [row[1] for row in hy_rows]
+        # 백분위: 저장한 기간(최대 약 3년) 안에서 지금 값 이하인 날의 비율.
+        out.update(hy_day=hy_rows[-1][0], hy=values[-1], hy_change=_change(hy_rows, 1), hy_count=len(values),
+                   hy_rank=round(sum(v <= values[-1] for v in values) / len(values) * 100))
     return out
 
 
@@ -166,7 +181,7 @@ def panel(package):
     doc = read(package)
     info = summary(doc)
     out = ['<section id="rates-panel"><h2>금리와 변동성</h2>']
-    if info["day"] is None and info["vix"] is None:
+    if info["day"] is None and info["vix"] is None and info["hy"] is None:
         out.append('<p>아직 받은 자료가 없습니다. 예약 수집이 한 번 돌거나 '
                    '<code>python3 -m private_accounts rates --refresh</code>를 실행하면 채워집니다.</p>')
     else:
@@ -177,6 +192,9 @@ def panel(package):
                       ("10년−2년 기울기", f'{info["slope"]:+.2f}%p', f'20거래일 {_signed(info["slope_change"], "%p")}')]
         if info["vix"] is not None:
             cells.append(("VIX 종가", f'{info["vix"]:.2f}', f'20거래일 {_signed(info["vix_change"], "")}'))
+        if info["hy"] is not None:
+            cells.append(("미 하이일드 스프레드", f'{info["hy"]:.2f}%',
+                          f'20영업일 {_signed(info["hy_change"], "%p")} · {info["hy_count"]}일 중 백분위 {info["hy_rank"]}'))
         out.append('<div class="rate-grid">' + "".join(
             f'<div><small>{escape(label)}</small><b>{escape(value)}</b><small>{escape(note)}</small></div>'
             for label, value, note in cells) + '</div>')
@@ -185,9 +203,12 @@ def panel(package):
             notes.append(f'금리 기준일 {info["day"]} · 출처 {info["origin"]} · {info["cross"]}')
         if info["vix_day"] is not None:
             notes.append(f'VIX 기준일 {info["vix_day"]} · 출처 Cboe')
+        if info["hy_day"] is not None:
+            notes.append(f'하이일드 기준일 {info["hy_day"]} · 출처 FRED(ICE BofA)')
         out.append(f'<p><small>{escape(" · ".join(notes))}</small></p>')
     states = " · ".join(f'{label} {escape(str((doc.get(key) or {}).get("status", "기록 없음")))}'
-                        for key, label in (("treasury", "재무부"), ("fred", "FRED"), ("vix", "Cboe")))
+                        for key, label in (("treasury", "재무부"), ("fred", "FRED"), ("vix", "Cboe"),
+                                           ("hy", "FRED 하이일드")))
     out.append(f'<p><small>수집 상태: {states}. 한국 국채 금리와 한·미 금리차는 한국은행 통계 키가 있어야 받을 수 있어 표시하지 않습니다.</small></p>'
                f'<p><small><a href="{TREASURY_PAGE}" rel="noreferrer">재무부 원문</a> · '
                f'<a href="{VIX_PAGE}" rel="noreferrer">Cboe 원문</a></small></p>')

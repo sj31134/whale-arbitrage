@@ -17,12 +17,18 @@ RULES = {
     "cash_floor": ("현금 하한 미달", "현금 비중이 정한 하한보다 낮습니다."),
     "ai_cap": ("AI·반도체 상한 초과", "편중 상한을 넘었습니다."),
     "concentration": ("종목 집중 한도 초과", "단일 종목이나 상위 3종목 합계가 한도를 넘었습니다."),
+    "stage_alert": ("경보 단계 경계", "시장 신호나 포트폴리오 낙폭이 경계 단계입니다. 헤지 검토안을 확인합니다."),
+    "stage_danger": ("경보 단계 위험", "낙폭 여유로 헤지 규모와 교체 후보를 정할 단계입니다."),
+    "stage_limit": ("경보 단계 한도", "포트폴리오 낙폭이 한도에 닿았습니다. 계속 보유·헤지·교체를 다시 정합니다."),
     "overnight": ("미국 반도체 급락 경보", "한국 반도체 시초가 갭 하락 위험이 있습니다."),
 }
 
 
-def evaluate(limits=None, watch=None):
-    """지금 켜져 있는 경보의 키 목록을 돌려준다. 미확인 상태는 경보로 치지 않는다."""
+STAGE_KEYS = {"경계": "stage_alert", "위험": "stage_danger", "한도": "stage_limit"}
+
+
+def evaluate(limits=None, watch=None, stage=None):
+    """지금 켜져 있는 경보의 키 목록을 돌려준다. 미확인 상태와 주의 단계는 경보로 치지 않는다."""
     active = []
     if limits and limits.get("cash_floor") == "미달":
         active.append("cash_floor")
@@ -32,6 +38,8 @@ def evaluate(limits=None, watch=None):
         active.append("concentration")
     if watch and str(watch.get("state", "")).startswith("경보"):
         active.append("overnight")
+    if stage and stage.get("stage") in STAGE_KEYS:
+        active.append(STAGE_KEYS[stage["stage"]])
     return active
 
 

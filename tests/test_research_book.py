@@ -556,9 +556,23 @@ def test_six_persona_institutional_factor_custody_and_combined_stress():
     buckets = monitor.stress_buckets(split, monitor.STRESS_PRESETS["combined"][1], True)
     assert buckets[("kis", "us", "USD")]["change"] == Decimal("-42.5")
     assert buckets[("kis", "kr", "KRW")]["change"] == Decimal("-50")
-    assert "주식 -35% (원화 -50% · AI 종목 -50%)" in monitor.stress_panel(split, "/test", "combined")
+    assert "주식 -35% (원화 -50% · AI 종목 -50% · 금 -35%)" in monitor.stress_panel(split, "/test", "combined")
     calm = monitor.stress_buckets(split, monitor.STRESS_PRESETS["severe"][1])
     assert calm[("kis", "us", "USD")]["change"] == calm[("kis", "kr", "KRW")]["change"] == Decimal("-30")
+
+    # 금은 금 가정(-35%), 인버스는 기초 충격 × 음수 배율, 레버리지 손실은 -100%에서 멈춘다.
+    hedges = [
+        dict(provider="kis", account="kr", currency="KRW", role="equities", as_of=stamp,
+             symbol=symbol, tasks={"equities": "보유 분석"}, weight_pct=weight)
+        for symbol, weight in (("411060", "20"), ("114800", "10"), ("252670", "10"), ("122630", "10"), ("069500", "50"))
+    ]
+    hedged = monitor.stress_buckets(hedges, monitor.STRESS_PRESETS["combined"][1], True)
+    # 20×-35% + 10×+50% + 10×+100% + 10×-100% + 50×-50% = -7 + 5 + 10 - 10 - 25
+    assert hedged[("kis", "kr", "KRW")]["change"] == Decimal("-27")
+    soxl = [dict(provider="kis", account="us", currency="USD", role="equities", as_of=stamp,
+                 symbol="SOXL", tasks={"equities": "보유 분석"}, weight_pct="10")]
+    assert monitor.stress_buckets(soxl, monitor.STRESS_PRESETS["combined"][1], True)[
+        ("kis", "us", "USD")]["change"] == Decimal("-10")
 
     # Verify US 11/27 Mistake #1 (single-stock token overheat alert) & Mistake #3 (20/60D bull trend-hold upgrade)
     last_close = "2026-11-25T16:00:00-05:00"

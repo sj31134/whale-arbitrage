@@ -63,16 +63,45 @@ def _cash_form(limits, base, csrf):
 def _limits_panel(doc, limits):
     rows = "".join(
         f'<tr><td>{e(row["checked"])}</td><td>{e(row.get("mode", "기존 기록 · 마감 미검증"))}</td>'
-        f'<td>{e(row["ai_cap"])}</td><td>{e(row["cash_floor"])}</td>'
+        f'<td>{e(row["ai_cap"])}</td><td>{e(row.get("concentration", "—"))}</td><td>{e(row["cash_floor"])}</td>'
         f'<td>{e(row["us_day"])} · {e(row["us_alert"])}</td></tr>'
         for row in reversed(doc.get("limit_history", [])[-10:])
     )
     return ('<section><h2>현재 한도 점검</h2>' + _limits_summary(limits)
             + '<h3>저장한 한도 점검 이력</h3>'
-            + ('<table><thead><tr><th>점검 시각 (KST)</th><th>판정 기준</th><th>AI·반도체 ≤45%</th>'
-               '<th>현금 ≥35%</th><th>미국 거래일 · SOXX·NVDA 동반 급락</th></tr></thead>'
+            + ('<table><thead><tr><th>점검 시각 (KST)</th><th>판정 기준</th>'
+               f'<th>AI·반도체 ≤{crash_risk.AI_CAP_PCT}%</th>'
+               f'<th>종목 집중 ≤{crash_risk.TOP1_LIMIT_PCT}%·{crash_risk.TOP3_LIMIT_PCT}%</th>'
+               f'<th>현금 ≥{crash_risk.CASH_FLOOR_PCT}%</th><th>미국 거래일 · SOXX·NVDA 동반 급락</th></tr></thead>'
                f'<tbody>{rows}</tbody></table>' if rows else '<p>검증된 한도 점검 기록 대기</p>')
             + '</section>')
+
+
+def _stage_panel(package):
+    """경보 단계(CLAUDE.md 3절). 로컬 화면이라 포트폴리오 낙폭 수치도 보인다."""
+    from . import risk_stage
+    doc = risk_stage.read(package)
+    if not doc.get("stage"):
+        return ('<section id="risk-stage"><h2>경보 단계</h2><p>아직 계산하지 않았습니다. 예약 수집이 돌거나 '
+                '<code>python3 -m private_accounts risk-stage</code>를 실행하면 채워집니다.</p></section>')
+    portfolio, market, counts = doc.get("portfolio") or {}, doc.get("market") or {}, doc.get("holdings") or {}
+    if portfolio.get("drawdown_pct") is not None:
+        loss = (f'기록 고점({e(portfolio.get("peak_day"))}) 대비 {portfolio["drawdown_pct"]:+.1f}% · '
+                f'{e(portfolio.get("first_day"))}~{e(portfolio.get("last_day"))} {portfolio.get("days")}일 기록')
+    else:
+        loss = f'기록 {portfolio.get("days", 0)}일 · 낙폭 판정 보류'
+    rows = "".join(f'<tr><td>{e(s["name"])}</td><td>{e(s["state"])}</td><td>{e(s["evidence"])}</td>'
+                   f'<td>{e(s["source"])}</td></tr>' for s in doc.get("signals", []))
+    held = (f'재점검선 이탈 {counts.get("breached", 0)}건 · 10% 이내 {counts.get("near", 0)}건 · '
+            f'점검 {counts.get("checked", 0)}건 · 일봉 부족 {counts.get("no_bars", 0)}건'
+            if counts else "보유분 재점검선 미점검")
+    return (f'<section id="risk-stage"><h2>경보 단계 · {e(doc["stage"])}</h2>'
+            f'<p>시장 {e(market.get("stage", "미확인"))} (경계 {market.get("alert", 0)}개 · 주의 {market.get("caution", 0)}개)'
+            f' · 포트폴리오 {e(portfolio.get("stage", "미확인"))} · {loss}</p>'
+            f'<p>{held} · 점검 {e(doc.get("checked"))}</p>'
+            '<table><thead><tr><th>신호</th><th>상태</th><th>근거</th><th>출처</th></tr></thead>'
+            f'<tbody>{rows}</tbody></table>'
+            f'<p><small>받지 않는 신호: {e(" · ".join(doc.get("not_collected", [])))}</small></p></section>')
 
 
 def _rates_panel(package):
@@ -169,7 +198,7 @@ def render(directory, package, base, csrf, query, css):
         '<button type="submit">오늘 폭락 리스크 재스캔</button></form></div>'
     )
     live_limits = crash_risk.cash_limits(directory, package)
-    evidence = (_limits_panel(doc, live_limits) + _cash_form(live_limits, base, csrf)
+    evidence = (_stage_panel(package) + _limits_panel(doc, live_limits) + _cash_form(live_limits, base, csrf)
                 + _rates_panel(package) + _macro_panel(doc) + evidence_pipeline.factor_panel(package,directory))
     if not _current_ranking(doc, live_limits):
         return (header + '<style>' + css + '</style><main>' + chat_page.navigation(base, "risks")

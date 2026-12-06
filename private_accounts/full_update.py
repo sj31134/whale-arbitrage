@@ -154,7 +154,7 @@ def market(package, key, run_once=None):
 
 
 def alerts(package, directory, notify=True):
-    from . import alerts as _alerts, crash_risk, live_panel, live_valuation, market_review
+    from . import alerts as _alerts, crash_risk, live_panel, live_valuation, market_review, risk_stage
     book = live_valuation.read(package)
     held = live_panel.portfolio_accounts(directory, package, quote_book=book)
     now = datetime.now(intelligence.KST)
@@ -163,10 +163,14 @@ def alerts(package, directory, notify=True):
         watch = market_review.overnight_watch(package, now)
     except Exception:
         watch = None
-    raised = _alerts.record(package, _alerts.evaluate(limits, watch), now)
+    try:
+        stage = risk_stage.refresh(package, accounts=held, now=now)
+    except Exception:
+        stage = None
+    raised = _alerts.record(package, _alerts.evaluate(limits, watch, stage), now)
     if notify:
         _alerts.notify(raised)
-    return DONE, f"새 경보 {len(raised)}건"
+    return DONE, f"새 경보 {len(raised)}건" + (f" · 경보 단계 {stage['stage']}" if stage else "")
 
 
 def filings(package):

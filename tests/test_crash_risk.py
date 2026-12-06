@@ -497,3 +497,33 @@ def test_meritz_deposit_uses_current_krw_and_preserves_failure(tmp_path, monkeyp
         with pytest.raises(ValueError):
             exchanges.sync_meritz_deposit(tmp_path)
         assert ledger.read_bytes() == saved
+
+
+def test_index_etfs_leave_concentration_and_leverage_counts_through_underlying(tmp_path):
+    pkg, directory = tmp_path / "project", (tmp_path / "vault").resolve()
+    pkg.mkdir()
+    names = ("069500", "NVDL", "NVDA", "C1", "C2", "005930", "SOXS")
+    for symbol in names:
+        _bar(pkg, ("KRX", symbol, "KRW"), "2026-11-27", 1, NOW)
+
+    def check(minutes, values):
+        stamp = NOW + timedelta(minutes=minutes)
+        rows = [(s, "KRW", str(v), str(v)) for s, v in values] + [("KRW", "KRW", "10", "10")]
+        with store.database(directory, True) as db:
+            store.save(db, "kis", "fixture", stamp.isoformat(), rows)
+        return crash_risk.refresh(pkg, directory, fetcher=_fake_macro_yahoo, now=stamp)
+
+    # 분산 ETF 60%는 단일 종목이 아니다. 남은 종목은 20%·10%라 한도 안.
+    etf = check(0, [("069500", 60), ("C1", 20), ("C2", 10)])
+    assert etf["limits"]["concentration"] == "충족"
+    assert etf["exposures"]["top1_pct"] == 20.0
+    # 2배 단일종목 레버리지 10%는 기초 종목 20%로 세어 원주 6%와 합친다 → 26% > 25%.
+    levered = check(1, [("069500", 54), ("NVDL", 10), ("NVDA", 6), ("C1", 20)])
+    assert levered["limits"]["concentration"] == "초과"
+    assert levered["exposures"]["top1_pct"] == 26.0
+    # 반도체 3배 인버스 10%는 AI 노출을 30%p 줄인다 → 50 - 30 = 20%. C1은 비AI로 분류해 둔다.
+    pid = intel.position_id("kis", "fixture", "C1", "KRW")
+    intel.update_json(pkg, intel.NOTES, {}, lambda _: {"tags": {pid: ["factor:non_ai_semi"]}})
+    hedged = check(2, [("005930", 50), ("SOXS", 10), ("C1", 30)])
+    assert hedged["exposures"]["ai_semi_pct"] == 20.0
+    assert hedged["limits"]["ai_cap"] == "충족"
