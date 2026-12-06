@@ -6,7 +6,7 @@ from ..core.asset import Asset
 
 
 class RiskManager:
-    def __init__(self, max_portfolio_drawdown: float = 0.20):
+    def __init__(self, max_portfolio_drawdown: float = 0.25):
         self.max_portfolio_drawdown = max_portfolio_drawdown
 
     def stress_test_portfolio_bear_case(self, portfolio_allocation: List[Dict[str, Any]], asset_map: Dict[str, Asset]) -> Dict[str, Any]:

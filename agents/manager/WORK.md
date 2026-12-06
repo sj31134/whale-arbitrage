@@ -834,3 +834,13 @@ Claude 세션은 18:13 KST에 아래 상태로 작업을 넘긴다. 사용자가
   1. **12-07(월) 16:00 국내 마감 회차 · 12-08(화) 06:30 미국 회차 이후 점검**: `risk-stage`를 다시 실행해 `KODEX 200`·`SOXX` 1년치 일봉(200일선) 반영 여부와 경보 단계 변화를 보고한다(아침 브리핑은 그날 별도 원장 접수).
   2. **재점검선 이탈 1건 메모**: 사용자가 `/risks#recheck-lines`에서 종목명을 알려 주면 공개 자료로 가설 유지·훼손·자료 부족 초안을 작성한다.
   3. **사용자 결정 확인**: `.agents/skills/investor-principles` 동시 약세 한도 −25% 반영 여부, VKOSPI 공공데이터포털 키 발급 여부.
+
+### 2026-12-06 · 동시 약세 한도 −25% 통일 및 VKOSPI 대체 지표 확정 (Antigravity)
+
+- **원장 ID**: `work-b624a42df7dc4fabadefb8c5e692d474` (`audit --development`, 사용자 판단 위임에 따라 두 미결 항목을 확정·반영 후 `work verify` 완료).
+- **판단 및 근거**:
+  1. **동시 약세 시나리오 손실 한도 → 주의 `−20%` · 한도 `−25%`로 통일**: 현금 버퍼 `5%`(Master Barbell) 구조에서 `CLAUDE.md` 2절 원칙대로 약세 손실을 최근 3년 지수 최대 낙폭(SOX `−42.5%`, 코스피 `−48%`) 이상으로 잡으면 코어 `60%`(`−10%`) + 새틀라이트 `35%`(`−45%`) + 현금 `5%`(`0%`)만으로도 동시 약세가 `−21.75%`가 되어 기존 `−20%` 단일 한도는 정상 바벨 구성과 충돌한다. 포트폴리오 실현 낙폭 한도(`−25%`, 회복 필요 수익률 `+33%` · 기대수익률 12%로 2.5년) 및 `risk_stage.DRAWDOWN_LIMIT = 0.25`와 일관되게 주의 `−20%` · 한도 `−25%`로 통일했다.
+  2. **VKOSPI → 별도 공공데이터포털 키 미발급 · `Cboe VIX + KODEX 200 21일 실현변동성(32%·48%)` 확정 유지**: 전방 내재변동성은 키 없이 받는 `Cboe VIX`(25·30)와 3거래일 `일정` 신호가 포착하고, 국내 급변동 국면은 변동성 위험 프리미엄(0.8배, Carr & Wu 2009)을 반영한 `KODEX 200` 21일 실현변동성(`66.1%`로 경계 포착 중)이 결측 없이 잡아낸다. 인증키 의존 원천을 늘리면 만료·한도 장애로 예약 배치 미완료만 증가하므로 현행 무인증 조합을 공식 기준으로 확정했다.
+- **바꾼 것**: `.agents/skills/investor-principles/SKILL.md`, `branch/investor_agent/skills/investor-principles/SKILL.md`(동일 유지), `branch/investor_agent/src/strategy/barbell_optimizer.py`, `branch/investor_agent/src/strategy/risk_manager.py`, `branch/investor_agent/src/core/asset.py`, `branch/investor_agent/main.py`, `CLAUDE.md`(3·8절 불일치 해소).
+- **하지 않은 것**: 실주문·봇 시작·거래 권한 추가 없음. 재점검선 이탈 1건 종목 열람 없음.
+- **검증**: `check_agent_layout.py` 903개 및 투자 원칙 사본 일치 확인, `pytest -q tests` 431건 · `branch/investor_agent/tests` 28건 · `trading_bot/tests` 14건 통과, `git diff --check` 이상 없음.

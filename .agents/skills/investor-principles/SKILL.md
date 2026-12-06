@@ -188,7 +188,7 @@ During systemic macro/credit flash-crashes (e.g. CPI shocks, VKOSPI > 50, sideca
 | :--- | :---: | :--- | :---: | :--- |
 | **S1: Mean Reversion** | **45%** | CPI shock absorbed, 10Y yield < 5.1%, Futures short-covering | $R_{\text{Port}} \ge +12.0\%$ | 100% 영구 보유, 회복 향유 |
 | **S2: Credit Contagion** | **30%** | Neocloud default, Capex cut 20%, 10Y yield 5.4~5.5% | $R_{\text{Port}} \ge -8.0\%$ | 삼전우 PER 3.0x 진입 시 현금 50% 분할 매수 |
-| **S3: Black-Swan Freeze** | **10%** | 10Y yield 5.7%+, Global margin calls, Circuit breakers | $\text{MDD} \ge -20.0\%$ | 삼전우 청산가치 근접 시 비상현금 100% 집중 투입 |
+| **S3: Black-Swan Freeze** | **10%** | 10Y yield 5.7%+, Global margin calls, Circuit breakers | $\text{MDD} \ge -25.0\%$ | 삼전우 청산가치 근접 시 비상현금 100% 집중 투입 |
 | **S4: Supercycle Boom** | **15%** | 1선 빅테크 독점 심화, HBM4 쇼티지, KOSPI 7,000p 탈환 | $R_{\text{Port}} \ge +30.0\%$ | Stage 2 진입 및 실물 부동산 닻 전환 준비 |
 
 $$\text{Portfolio Expected Value } \mathbb{E}[V] = V_0 \cdot \left(1 + \sum_{k=1}^{4} P(S_k) \cdot R_{\text{Port}}(S_k)\right)$$
@@ -218,8 +218,8 @@ The Master Barbell Portfolio structures capital into two distinct buckets while 
 
 ### 🛡️ Downside Risk Protection Rules:
 1. **Core Bucket Volatility Dampening:** Core assets must experience maximum drawdown \(\le 10\%\) during severe stress.
-2. **Synchronized Bear Case Stress Test:** Under a simultaneous Bear Case event across all holdings, total portfolio drawdown **MUST NOT exceed 20.0%**:
-   $$\text{Max Bear Drawdown} = \sum_{i=1}^{N} w_i \cdot R_{\text{Bear}, i} \ge -20.0\%$$
+2. **Synchronized Bear Case Stress Test:** Under a simultaneous Bear Case event across all holdings, total portfolio drawdown **MUST NOT exceed 25.0%** (caution at **20.0%**):
+   $$\text{Max Bear Drawdown} = \sum_{i=1}^{N} w_i \cdot R_{\text{Bear}, i} \ge -25.0\% \quad (\text{Caution: } -20.0\%)$$
 3. **No Unhedged Ruin Exposure:** Zero allocation to structurally fragile companies (ROIC < WACC, balance-sheet debt traps, unbacked tokenomics).
 
 ---
@@ -234,7 +234,7 @@ graph TD
     S2 --> S3["3. Universal Skill Scoring & Core/Shell Decomposition<br/>(5 Universal Skills Scoring Engine)"]
     S3 --> S4["4. 3-Stage Probabilistic Scenario Modeling<br/>(Bull 30% / Base 50% / Bear 20%)"]
     S4 --> S5["5. Mathematical Cutoff Gates<br/>(E[R] >= 12%, Payoff >= 3.0x, MoS >= 20%)"]
-    S5 --> S6["6. Master Barbell Optimization & Stress Testing<br/>(Core 65% / Satellite 35% / Bear <= -20%)"]
+    S5 --> S6["6. Master Barbell Optimization & Stress Testing<br/>(Core 65% / Satellite 35% / Bear <= -25%)"]
     S6 --> S7["7. Dual-Layer Storage & Knowledge Graph Sync<br/>(Memos, memory_index.json, knowledge_graph.json)"]
 ```
 

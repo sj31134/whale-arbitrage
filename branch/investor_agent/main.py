@@ -145,7 +145,7 @@ def main():
     stress = results["bear_stress_test"]
     print(f"\n[5] SYNCHRONIZED BEAR CASE STRESS TEST:")
     print(f"  • Portfolio Bear Return: {stress['portfolio_bear_scenario_return_pct'] * 100:.2f}%")
-    print(f"  • Drawdown Limit Compliance (<= 20%): {'✅ PASSED' if stress['passes_max_drawdown_limit'] else '❌ FAILED'}")
+    print(f"  • Drawdown Limit Compliance (<= 25%): {'✅ PASSED' if stress['passes_max_drawdown_limit'] else '❌ FAILED'}")
 
     # Export Memos
     if args.export_memos:

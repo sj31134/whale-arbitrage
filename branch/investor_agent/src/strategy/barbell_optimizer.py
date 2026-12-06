@@ -104,6 +104,6 @@ class BarbellOptimizer:
             "cash_buffer_pct": self.cash_buffer,
             "portfolio_expected_return_pct": portfolio_expected_return,
             "portfolio_bear_return_pct": portfolio_bear_return,
-            "drawdown_limit_met": portfolio_bear_return >= -0.20  # Max acceptable loss is <= 20%
+            "drawdown_limit_met": portfolio_bear_return >= -0.25  # Max acceptable loss is <= 25% (caution at 20%)
         }
 

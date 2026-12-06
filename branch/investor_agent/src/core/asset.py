@@ -36,7 +36,7 @@ class Principles11Scorecard:
     # Level 2: Capital Velocity & Asymmetry (30%)
     p4_float_leverage_velocity: float = 9.0    # Weight 10%: Non-Callable Jeonse/Float & Re-rating Harvest
     p9_scenario_asymmetry_score: float = 9.0   # Weight 10%: Payoff >= 3.0x, Hurdle >= 12%, MoS >= 20%
-    p10_barbell_downside_protect: float = 9.0  # Weight 10%: Core 65% stability, Max Bear Drawdown <= 20%
+    p10_barbell_downside_protect: float = 9.0  # Weight 10%: Core 65% stability, Max Bear Drawdown <= 25% (caution 20%)
 
     # Level 3: Market Dynamics & Policy Harness (20%)
     p5_time_horizon_arbitrage: float = 9.0     # Weight 7%: Exploiting Quant/Algo/Pod Shop forced selling
