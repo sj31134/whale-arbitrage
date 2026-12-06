@@ -225,4 +225,108 @@ def test_cli_prints_stage_signals_and_counts_only(tmp_path, monkeypatch, capsys)
     out = json.loads(capsys.readouterr().out)
     assert out["단계"] == "위험" and out["시장 단계"] == "정상"
     assert set(out["보유분"]) == {"점검", "재점검선 이탈", "재점검선 10% 이내", "일봉 부족"}
+    assert out["헤지 검토"]["계산 완료"] is False
     assert "-23.3" not in json.dumps(out, ensure_ascii=False)
+
+
+def test_hedge_loss_room_and_volatility_drag_formulas():
+    assert risk_stage.loss_room(None) == (None, None)
+    assert risk_stage.loss_room(0.0) == (0.0, 0.25)
+    d, room = risk_stage.loss_room(-20.0)
+    assert round(d, 4) == 0.20 and round(room, 4) == 0.0625   # (0.25 - 0.20) / (1 - 0.20)
+    assert risk_stage.loss_room(-25.0)[1] == 0.0
+    assert risk_stage.loss_room(-30.0)[1] == 0.0
+
+    assert risk_stage.volatility_drag(None) == (None, None)
+    assert risk_stage.volatility_drag(40.0) == (-16.0, -1.3)   # 연 -16.0%, 월 약 -1.3%
+    assert risk_stage.volatility_drag(66.0) == (-43.6, -3.6)   # 연 -43.6%, 월 약 -3.6%
+
+
+def test_hedge_review_sizes_stay_local_and_check_public_semi_inverse(tmp_path, monkeypatch):
+    pkg = tmp_path / "hedge_pkg"
+    pkg.mkdir()
+    monkeypatch.setattr(risk_stage.rates, "summary", lambda doc: dict(vix=32.0, vix_day="2026-12-03"))
+    # KODEX 200 일봉 변동성을 넣어 공개 비용 추정이 계산되게 한다.
+    swings = [100.0]
+    for i in range(25):
+        swings.append(swings[-1] * (1.03 if i % 2 else 0.97))
+    monkeypatch.setattr(risk_stage, "macro_series", lambda package: {"069500.KS": _series(swings)})
+
+    # 1) 공개 상장 목록에 2배 반도체 인버스만 있고 1배 반도체 인버스는 없을 때 → '없음'.
+    with live_valuation.connection(pkg, write=True) as db:
+        db.execute("INSERT INTO quote VALUES ('KRX','114800','KRW','KODEX 인버스','','1250','2026-12-03T06:30:00+00:00','CLOSE','','KOSPI',1,'2026-12-03T06:31:00+00:00')")
+        db.execute("INSERT INTO quote VALUES ('KRX','520099','KRW','미래에셋 인버스 2X 반도체 ETN','','9000','2026-12-03T06:30:00+00:00','CLOSE','','KOSPI',1,'2026-12-03T06:31:00+00:00')")
+
+    # 기록 고점 100 → 80: 낙폭 -20.0% → d=0.20, R = 0.05/0.80 = 6.25% (화면 6.2%).
+    days = _days(6)
+    _marks(pkg, [(d, "P1", "KRW", "1", str(p), str(p)) for d, p in zip(days, (100, 100, 100, 90, 85, 80))])
+    # 총 1,000,000원: AI 주식 500,000원(-50%), 국내 일반 주식 450,000원(-50%), 원화 현금 50,000원(5.0%, 0%).
+    # 복합 위기 손실 C = 475,000원(47.5%), 필요분 C - R = 41.25% (412,500원).
+    accounts = [dict(
+        provider="kis", account="main", as_of="2026-12-03T15:30:00+09:00",
+        marks=[
+            dict(symbol="005930", currency="KRW", qty="10", price="50000", value="500000"),
+            dict(symbol="005380", currency="KRW", qty="2", price="225000", value="450000"),
+            dict(symbol="KRW", currency="KRW", qty="50000", price="1", value="50000"),
+        ],
+    )]
+    doc = risk_stage.refresh(pkg, accounts=accounts, now=NOW)
+    hedge = doc["hedge"]
+    assert hedge["calculated"] is True
+    assert (hedge["room_pct"], hedge["crisis_loss_pct"], hedge["need_pct"]) == (6.2, 47.5, 41.2)
+    assert (hedge["crisis_loss_krw"], hedge["need_krw"]) == (475000, 412500)
+    assert (hedge["cash_pct"], hedge["cash_excess_pct"], hedge["cash_excess_krw"]) == (5.0, 0.0, 0)
+    by_key = {r["key"]: r for r in hedge["instruments"]}
+    assert by_key["semi"]["available"] is False and by_key["semi"]["product"] == "없음"
+    assert by_key["semi"]["size_pct"] is None and by_key["semi"]["split_pct"] is None
+    assert by_key["kospi200"]["size_pct"] == 82.5 and by_key["kospi200"]["size_krw"] == 825000
+    assert by_key["ndx"]["size_pct"] == 117.9
+
+    # 공개 요약에는 계산 완료 여부와 공개 비용 추정만 있고 규모·금액·비중·낙폭·종목코드는 절대 없어야 한다.
+    pub = risk_stage.public(doc)
+    pub_text = json.dumps(pub, ensure_ascii=False)
+    assert pub["헤지 검토"]["계산 완료"] is True
+    assert any(item["지수"] == "반도체" and item["상품"] == "없음" for item in pub["헤지 검토"]["수단"])
+    assert any("월 -" in item["예상 변동성 끌림"] for item in pub["헤지 검토"]["수단"])
+    for secret in ("475000", "412500", "825000", "47.5", "41.2", "82.5", "117.9", "6.2", "-20.0", "005930", "005380"):
+        assert secret not in pub_text
+
+    # 2) 공개 상장 목록에 1배 반도체 인버스(491630)가 있고 가설 원장 약세 시나리오가 전 종목 매칭될 때.
+    with live_valuation.connection(pkg, write=True) as db:
+        db.execute("INSERT INTO quote VALUES ('KRX','491630','KRW','RISE 미국반도체인버스(합성 H)','','5840','2026-12-03T06:30:00+00:00','CLOSE','','KOSPI',1,'2026-12-03T06:31:00+00:00')")
+    monkeypatch.setattr("private_accounts.research_book.entries", lambda package: [
+        dict(id="i1", created="2026-12-01T09:00:00+09:00", due="2027-05-01", result=None,
+             a=dict(asset="삼성전자 (005930)", currency="KRW", bear="35000", entry="50000", bull="70000")),
+        dict(id="i2", created="2026-12-01T09:00:00+09:00", due="2027-05-01", result=None,
+             a=dict(asset="현대차 (005380)", currency="KRW", bear="180000", entry="225000", bull="280000")),
+    ])
+    doc2 = risk_stage.refresh(pkg, accounts=accounts, now=NOW)
+    hedge2 = doc2["hedge"]
+    by_key2 = {r["key"]: r for r in hedge2["instruments"]}
+    assert by_key2["semi"]["available"] is True and "491630" in by_key2["semi"]["product"]
+    # AI 500,000원(-30% → 150,000원) + 현대차 450,000원(-20% → 90,000원) = 동시 약세 240,000원 (24.0%)
+    assert hedge2["bear"] == dict(complete=True, matched=2, total=2, loss_pct=24.0, loss_krw=240000)
+    assert by_key2["semi"]["split_krw"] + by_key2["kospi200"]["split_krw"] == 825000
+
+    # 계좌 인자 없이 36시간 안에 돌면 저장된 포트폴리오 기준을 재사용하고, 36시간이 지나면 보류한다.
+    reused = risk_stage.refresh(pkg, now=NOW + timedelta(hours=2))
+    assert reused["hedge"]["calculated"] is True and reused["hedge"]["need_krw"] == 412500
+    expired = risk_stage.refresh(pkg, now=NOW + timedelta(days=2))
+    assert expired["hedge"]["calculated"] is False
+
+    # 로컬 화면(/risks)에는 규모·약세 시나리오·재원·해제/반증 조건이 모두 표시되고 인라인 스타일은 없다.
+    risk_stage.refresh(pkg, accounts=accounts, now=NOW)
+    html = crash_risk_page._stage_panel(pkg)
+    assert 'id="hedge-review"' in html and "412,500원" in html and "동시 약세 시나리오 -24.0%" in html
+    assert "해제 조건" in html and "반증 조건" in html and "재원 점검" in html
+    assert 'style="' not in html
+
+    # C <= R 이면 필요분 0, 추가 헤지 불필요.
+    calm_accounts = [dict(
+        provider="kis", account="main", as_of="2026-12-03T15:30:00+09:00",
+        marks=[dict(symbol="005380", currency="KRW", qty="1", price="50000", value="50000"),
+               dict(symbol="KRW", currency="KRW", qty="950000", price="1", value="950000")],
+    )]
+    calm_doc = risk_stage.refresh(pkg, accounts=calm_accounts, now=NOW)
+    assert calm_doc["hedge"]["calculated"] is True and calm_doc["hedge"]["need_pct"] == 0.0
+    assert "추가 헤지 불필요" in crash_risk_page._stage_panel(pkg)

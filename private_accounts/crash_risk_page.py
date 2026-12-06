@@ -77,8 +77,82 @@ def _limits_panel(doc, limits):
             + '</section>')
 
 
+def _hedge_panel(hedge_doc, stage):
+    if not hedge_doc:
+        return ""
+    active = stage in ("경계", "위험", "한도")
+    badge = (f'<span class="badge-warn">경보 {e(stage)} · 방어 검토 활성</span>'
+             if active else f'<span class="badge-info">경보 {e(stage)} · 사전 참고치</span>')
+    if hedge_doc.get("calculated"):
+        bear = hedge_doc.get("bear") or {}
+        if bear.get("complete"):
+            bear_txt = (f'동시 약세 시나리오 -{bear["loss_pct"]:.1f}% '
+                        f'({bear["loss_krw"]:,}원 · 전 종목 {bear["matched"]}/{bear["total"]} 확인)')
+        elif bear.get("matched"):
+            unmatched = bear["total"] - bear["matched"]
+            bear_txt = (f'보유분 약세 시나리오 확인분 -{bear["known_loss_pct"]:.1f}% '
+                        f'({bear["known_loss_krw"]:,}원 · {bear["matched"]}/{bear["total"]}종목, '
+                        f'미등록 {unmatched}종목 제외로 전체 합계 보류)')
+        else:
+            bear_txt = f'보유분 약세 시나리오 미등록 (0/{bear.get("total", 0)}종목)'
+        need = (f'<b>헤지 필요분(C − R) {hedge_doc["need_pct"]:.1f}%p ({hedge_doc["need_krw"]:,}원)</b>'
+                if hedge_doc["need_pct"] > 0
+                else "<b>헤지 필요분(C − R) 0.0%p · 복합 위기 손실이 낙폭 여유 안이라 추가 헤지 불필요</b>")
+        other_note = (f' · 비주식(코인·금·스테이블코인) 위기 손실 기여 {hedge_doc["other_crisis_loss_pct"]:.1f}%p'
+                      if hedge_doc.get("other_crisis_loss_pct") else "")
+        missing_cash = (f' (예수금 미기재 {hedge_doc["missing_cash_accounts"]}개 계좌는 보수적으로 0원 처리)'
+                        if hedge_doc.get("missing_cash_accounts") else "")
+        summary = (
+            f'<p>{badge} · 손실 여유 R = {hedge_doc["room_pct"]:.1f}% ((0.25 − d) ÷ (1 − d)) · '
+            f'복합 위기 손실 C = -{hedge_doc["crisis_loss_pct"]:.1f}% ({hedge_doc["crisis_loss_krw"]:,}원){other_note} · '
+            f'{need}</p><p>{e(bear_txt)}</p>'
+            f'<p><b>재원 점검</b>: 현금 {hedge_doc["cash_floor_pct"]}% 하한 유지 기준 현재 현금 {hedge_doc["cash_pct"]:.1f}%'
+            f'{e(missing_cash)} · 하한 초과 현금 여력 {hedge_doc["cash_excess_pct"]:.1f}%p '
+            f'({hedge_doc["cash_excess_krw"]:,}원)로 여력이 작으므로, 나머지는 보유분 기대값 재평가'
+            '(기대수익률 &lt; 8% 또는 손익비 &lt; 2배) 교체분에서 조달합니다. 2배 이상 인버스·옵션·단순 현금화 매도는 기본 제외합니다.</p>'
+        )
+    else:
+        room_txt = (f'손실 여유 R = {hedge_doc["room_pct"]:.1f}% · '
+                    if hedge_doc.get("room_pct") is not None else "")
+        summary = f'<p>{badge} · {room_txt}규모 산정 보류: {e(hedge_doc.get("reason") or "자료 대기")}</p>'
+
+    rows = []
+    for inst in hedge_doc.get("instruments", ()):
+        exp = f'{inst["exposure_pct"]:.1f}%' if inst.get("exposure_pct") is not None else "—"
+        if not inst.get("available"):
+            split_cell = size_cell = "— (상장 1배 없음)"
+        elif inst.get("size_pct") is None:
+            split_cell = size_cell = "산정 보류"
+        else:
+            split_cell = f'{inst["split_pct"]:.1f}% ({inst["split_krw"]:,}원)'
+            size_cell = f'{inst["size_pct"]:.1f}% ({inst["size_krw"]:,}원)'
+        if inst.get("vol_pct") is not None and inst.get("monthly_drag_pct") is not None:
+            cost_cell = (f'연 {inst["annual_drag_pct"]:+.1f}% · 월 {inst["monthly_drag_pct"]:+.1f}% '
+                         f'<small>({inst["vol_pct"]:.1f}%, {e(inst["vol_day"])} {e(inst["vol_basis"])})</small>')
+        else:
+            cost_cell = "미확인"
+        rows.append(
+            f'<tr><td><b>{e(inst["index"])}</b></td><td>{e(inst["product"])}</td>'
+            f'<td>{inst["shock_pct"]:+.0f}%</td><td>{exp}</td>'
+            f'<td>{split_cell}</td><td>{size_cell}</td><td>{cost_cell}</td></tr>'
+        )
+    release = " · ".join(e(item) for item in hedge_doc.get("release", ()))
+    invalidate = " · ".join(e(item) for item in hedge_doc.get("invalidate", ()))
+    return (
+        '<h3 id="hedge-review">헤지 검토안 · 낙폭 여유 기준 (이 Mac 화면 전용)</h3>'
+        + summary
+        + '<div class="comparison"><table><thead><tr><th>지수</th><th>공개 상장 1배 인버스</th><th>지수 위기 충격</th>'
+        '<th>보유 노출 비중</th><th>노출 비례 배분 규모</th><th>단독 환산 규모 (필요분÷충격)</th>'
+        '<th>예상 비용 (변동성 끌림)</th></tr></thead><tbody>'
+        + "".join(rows)
+        + '</tbody></table></div>'
+        + f'<p><small><b>해제 조건</b>: {release}</small></p>'
+        + f'<p><small><b>반증 조건</b>: {invalidate}</small></p>'
+    )
+
+
 def _stage_panel(package):
-    """경보 단계(CLAUDE.md 3절). 로컬 화면이라 포트폴리오 낙폭 수치도 보인다."""
+    """경보 단계(CLAUDE.md 3절). 로컬 화면이라 포트폴리오 낙폭 수치와 헤지 규모도 보인다."""
     from . import risk_stage
     doc = risk_stage.read(package)
     if not doc.get("stage"):
@@ -99,19 +173,20 @@ def _stage_panel(package):
     lines = ""
     if listed:
         lines = ('<h3 id="recheck-lines">재점검선에 닿거나 다가간 보유 종목 (이 Mac 화면 전용)</h3>'
-                 '<table><thead><tr><th>종목</th><th>상태</th><th>재점검선</th><th>가격</th><th>선 대비</th>'
+                 '<div class="comparison"><table><thead><tr><th>종목</th><th>상태</th><th>재점검선</th><th>가격</th><th>선 대비</th>'
                  '<th>일봉 기준일</th></tr></thead><tbody>'
                  + "".join(f'<tr><td>{e(r["symbol"])}</td><td>{e(r["state"])}</td><td>{e(r["line"])} {e(r["currency"])}</td>'
                            f'<td>{e(r["price"])}</td><td>{r["gap_pct"]:+.1f}%</td><td>{e(r["day"])}</td></tr>'
                            for r in listed)
-                 + '</tbody></table><p><small>재점검선 = 22거래일 최고가 − 3×ATR(22). 이탈은 자동 매도가 아니라 '
+                 + '</tbody></table></div><p><small>재점검선 = 22거래일 최고가 − 3×ATR(22). 이탈은 자동 매도가 아니라 '
                    '그날 안에 재점검 메모(가설 유지·훼손·자료 부족)를 쓰는 신호다.</small></p>')
+    hedge_html = _hedge_panel(doc.get("hedge"), doc["stage"])
     return (f'<section id="risk-stage"><h2>경보 단계 · {e(doc["stage"])}</h2>'
             f'<p>시장 {e(market.get("stage", "미확인"))} (경계 {market.get("alert", 0)}개 · 주의 {market.get("caution", 0)}개)'
             f' · 포트폴리오 {e(portfolio.get("stage", "미확인"))} · {loss}</p>'
             f'<p>{held} · 점검 {e(doc.get("checked"))}</p>'
-            '<table><thead><tr><th>신호</th><th>상태</th><th>근거</th><th>출처</th></tr></thead>'
-            f'<tbody>{rows}</tbody></table>' + lines +
+            '<div class="comparison"><table><thead><tr><th>신호</th><th>상태</th><th>근거</th><th>출처</th></tr></thead>'
+            f'<tbody>{rows}</tbody></table></div>' + hedge_html + lines +
             f'<p><small>받지 않는 신호: {e(" · ".join(doc.get("not_collected", [])))}</small></p></section>')
 
 

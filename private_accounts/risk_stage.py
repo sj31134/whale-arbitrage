@@ -8,6 +8,7 @@
 
 import bisect
 import math
+import re
 import sqlite3
 from datetime import datetime, timedelta
 from decimal import Decimal, InvalidOperation
@@ -17,8 +18,9 @@ from . import crash_risk, live_valuation, market_review, price_history, public_s
 
 FILE = "risk_stage.json"
 ORDER = ("정상", "주의", "경계", "위험", "한도")
-# 포트폴리오 낙폭(전고점 대비, 실현) 단계. CLAUDE.md 2절.
+# 포트폴리오 낙폭(전고점 대비, 실현) 단계와 한도 비율. CLAUDE.md 2·4절.
 DRAWDOWN_STEPS = ((-25.0, "한도"), (-20.0, "위험"), (-15.0, "경계"), (-10.0, "주의"))
+DRAWDOWN_LIMIT = 0.25
 DRAWDOWN_MIN_DAYS = 5
 VIX_LINES = (25.0, 30.0)
 # VKOSPI는 공식 원천이 로그인(KRX 정보데이터시스템)이나 공공데이터포털 키를 요구해 받지 않는다.
@@ -37,6 +39,15 @@ HEDGE_DAYS = 60
 SCHEDULE_KINDS = ("통화정책", "지표", "실적")
 NEAR_PCT = 10.0
 HOLDINGS_REUSE = timedelta(hours=36)
+HEDGE_RELEASE = (
+    "경보 단계가 주의 이하로 완화(시장 경계 1개 이하 및 실현 낙폭 -15% 이내)",
+    "3거래일 내 주요 일정(FOMC·CPI 등) 통과 후 변동성 안정(VIX < 25 · KODEX 200 21일 실현변동성 < 32%) 확인 시 단계적 해제",
+)
+HEDGE_INVALIDATE = (
+    "지수가 급락 대신 박스권 등락을 반복해 1배 인버스 변동성 끌림(연 ≈ -σ², 월 ≈ -σ²/12) 누적이 방어 효과를 넘을 때",
+    "지수는 버티고 보유 개별 종목 악재로만 하락해 지수 인버스 상관이 깨질 때(개별 재점검선·교체로 전환)",
+    "원화 강세·선물 롤오버·합성 스왑 비용으로 인버스 추적 괴리가 확대될 때",
+)
 NOT_COLLECTED = (
     "VKOSPI (KRX 로그인·공공데이터포털 키 필요, KODEX 200 실현변동성으로 대신)",
     "외국인 수급",
@@ -348,6 +359,418 @@ def drawdown(package, fx_points):
     return dict(stage=stage, drawdown_pct=pct, peak_day=peak_day, days=len(days), first_day=days[0], last_day=days[-1])
 
 
+def loss_room(drawdown_pct):
+    """기록 고점 대비 낙폭 비율 d(양수)와 한도(-25%)까지 남은 손실 여유 R = (0.25 - d) / (1 - d)."""
+    if drawdown_pct is None:
+        return None, None
+    d = max(0.0, -float(drawdown_pct) / 100.0)
+    room = max(0.0, (DRAWDOWN_LIMIT - d) / (1.0 - d)) if d < 1.0 else 0.0
+    return d, room
+
+
+def volatility_drag(vol_pct):
+    """-1배 일일 재조정 인버스의 예상 변동성 끌림(Cheng & Madhavan 2009): 연 ≈ -σ², 월 ≈ -σ²/12."""
+    if vol_pct is None or vol_pct < 0:
+        return None, None
+    sigma = float(vol_pct) / 100.0
+    return -round(sigma * sigma * 100.0, 1), -round(sigma * sigma / 12.0 * 100.0, 1)
+
+
+def _is_1x_inverse(symbol, name, english=""):
+    from . import instruments
+    text = f"{name or ''} {english or ''}"
+    if "롱" in (name or "") or re.search(r"\bLONG\b", english or "", re.IGNORECASE):
+        return None
+    if re.search(r"(?:[1-9]\.\d+|[2-9])\s*(?:X|배)|ULTRA\s*SHORT", text, re.IGNORECASE):
+        return None
+    prof = instruments.lookup(symbol, name)
+    if prof["kind"] == "leveraged" and prof["multiplier"] == -1 and prof["index"]:
+        return prof["underlying"]
+    return None
+
+
+def inverse_instruments(package, series):
+    """노출과 맞는 1배 인버스(코스피200·나스닥100·반도체)의 공개 상장 여부와 변동성 끌림을 계산한다."""
+    from . import monitor
+    shocks = monitor.STRESS_PRESETS["combined"][1]
+    listed = {}
+    bar_series = {}
+    try:
+        with live_valuation.connection(package) as db:
+            if db is not None:
+                if db.execute("SELECT 1 FROM sqlite_master WHERE name='quote'").fetchone():
+                    rows = db.execute(
+                        "SELECT venue, symbol, name, english FROM quote "
+                        "WHERE venue IN ('KRX','NASDAQ','NYSE','AMEX') "
+                        "AND (name LIKE '%인버스%' OR english LIKE '%INVERSE%' OR english LIKE '%SHORT%') "
+                        "ORDER BY CASE WHEN upper(name) LIKE '%ETN%' THEN 1 ELSE 0 END, venue, symbol"
+                    ).fetchall()
+                    for row in rows:
+                        under = _is_1x_inverse(row["symbol"], row["name"], row["english"])
+                        if under:
+                            label = f'{row["symbol"]} {row["name"]}'.strip() if row["name"] else row["symbol"]
+                            listed.setdefault(under, []).append(label)
+                if db.execute("SELECT 1 FROM sqlite_master WHERE name='price_bar'").fetchone():
+                    for key in (("KRX", "069500", "KRW"), ("NASDAQ", "QQQ", "USD"),
+                                ("KRX", "133690", "KRW"), ("NASDAQ", "SOXX", "USD")):
+                        bars, _ = price_history.series(db, key)
+                        pts = [(r["day"], float(r["closing"])) for r in bars[-30:] if _dec(r["closing"])]
+                        if len(pts) >= 22:
+                            bar_series[key] = pts
+    except sqlite3.Error:
+        pass
+
+    def vol_for(candidates):
+        for pts, basis in candidates:
+            vol = _realized_vol(pts or [])
+            if vol is not None:
+                return round(vol, 1), pts[-1][0], basis
+        return None, None, None
+
+    kospi_items = listed.get("KOSPI200") or ["114800 KODEX 인버스", "123310 TIGER 인버스"]
+    ndx_kr = listed.get("NDX") or []
+    ndx_items = ([*ndx_kr[:1], "PSQ"] if "PSQ" not in " ".join(ndx_kr) else ndx_kr[:2])
+    us_semi, kr_semi = listed.get("SOX") or [], listed.get("KR_SEMI") or []
+    if not us_semi and not kr_semi:
+        semi_avail, semi_prod = False, "없음"
+    elif us_semi and not kr_semi:
+        semi_avail, semi_prod = True, f"{us_semi[0]} (국내반도체 1배 없음)"
+    elif kr_semi and not us_semi:
+        semi_avail, semi_prod = True, f"{kr_semi[0]} (미국반도체 1배 없음)"
+    else:
+        semi_avail, semi_prod = True, f"{kr_semi[0]} · {us_semi[0]}"
+
+    specs = (
+        ("kospi200", "코스피200", True, " · ".join(kospi_items[:2]), float(shocks["equities_krw"]),
+         ((series.get("069500.KS"), "KODEX 200 21일"), (bar_series.get(("KRX", "069500", "KRW")), "KODEX 200 21일"))),
+        ("ndx", "나스닥100", True, " · ".join(ndx_items), float(shocks["equities"]),
+         ((series.get("QQQ"), "QQQ 21일"), (bar_series.get(("NASDAQ", "QQQ", "USD")), "QQQ 21일"),
+          (bar_series.get(("KRX", "133690", "KRW")), "TIGER 미국나스닥100 21일(환노출)"))),
+        ("semi", "반도체", semi_avail, semi_prod, float(shocks["equities_ai"]),
+         ((series.get("SOXX"), "SOXX 21일"), (bar_series.get(("NASDAQ", "SOXX", "USD")), "SOXX 21일"))),
+    )
+    out = []
+    for key, label, available, product, shock_pct, vol_sources in specs:
+        vol_pct, vol_day, vol_basis = vol_for(vol_sources)
+        annual_drag, monthly_drag = volatility_drag(vol_pct)
+        out.append(dict(
+            key=key, index=label, available=available, product=product, shock_pct=shock_pct,
+            vol_pct=vol_pct, vol_day=vol_day, vol_basis=vol_basis,
+            annual_drag_pct=annual_drag, monthly_drag_pct=monthly_drag,
+        ))
+    return out
+
+
+def portfolio_stress(package, accounts, quote_book, series, now):
+    """로컬 계좌 보유분으로 복합 위기 손실(C), 약세 시나리오 합계, 지수별 노출을 계산한다."""
+    if accounts is None:
+        return None
+    if not accounts:
+        return dict(ok=False, reason="보유 계좌 자료 없음", at=now.isoformat(timespec="seconds"))
+    from agents import portfolio as port_mod
+    from . import command_board, instruments, live_panel, local_sources, monitor, research_book
+
+    qb = quote_book if quote_book is not None else (live_valuation.read(package) if package is not None else None)
+    usd_krw = _dec((getattr(qb, "fx", None) or {}).get("price"))
+    if (usd_krw is None or usd_krw <= 0) and series.get("KRW=X"):
+        usd_krw = _dec(series["KRW=X"][-1][1])
+    usdt_usd = _dec((getattr(qb, "usdt_usd", None) or {}).get("price"))
+
+    def rate_krw(ccy):
+        if ccy == "KRW":
+            return Decimal(1)
+        if ccy == "USD":
+            return usd_krw if usd_krw and usd_krw > 0 else None
+        if ccy == "USDT":
+            return usd_krw * usdt_usd if usd_krw and usd_krw > 0 and usdt_usd and usdt_usd > 0 else None
+        return None
+
+    try:
+        roles = port_mod.load_roles(package) if package is not None else {}
+    except (OSError, ValueError):
+        roles = {}
+    try:
+        supplemental = local_sources.cash_observations(package, now) if package is not None else {}
+    except (OSError, ValueError):
+        supplemental = {}
+    tags_map = getattr(qb, "tags", None)
+    if not tags_map and package is not None:
+        try:
+            tags_map = intel.private_json(package, intel.NOTES, {}).get("tags", {})
+        except (OSError, ValueError):
+            tags_map = {}
+    tags_map = tags_map or {}
+    try:
+        ideas = sorted((r for r in research_book.entries(package) if r.get("result") is None),
+                       key=lambda r: r.get("created", ""), reverse=True) if package is not None else []
+    except (OSError, ValueError, sqlite3.Error):
+        ideas = []
+
+    _, shocks = monitor.STRESS_PRESETS["combined"]
+    positions, bucket_krw = [], {}
+    total_krw = cash_krw = Decimal(0)
+    track_exposure = {k: Decimal(0) for k in ("kospi200", "ndx", "semi", "other")}
+    track_loss = {k: Decimal(0) for k in ("kospi200", "ndx", "semi", "other")}
+    groups = {}
+    missing_cash_accounts = 0
+
+    for acc in accounts:
+        prov = acc.get("provider") or "kis"
+        alias = acc.get("account") or "main"
+        when = acc.get("as_of") or ""
+        try:
+            ledger_dt = datetime.fromisoformat(when) if when else None
+        except ValueError:
+            ledger_dt = None
+        marks = [dict(m) for m in acc.get("marks", ())]
+        for (sp_prov, sp_alias, sp_ccy), (obs_dt, cash_amt) in supplemental.items():
+            if (sp_prov, sp_alias) != (prov, alias):
+                continue
+            has_fiat = any(m.get("currency") == sp_ccy and store.fiat_cash(m.get("symbol", ""), sp_ccy) for m in marks)
+            if not has_fiat or (ledger_dt and obs_dt > ledger_dt):
+                marks = [m for m in marks if not (m.get("currency") == sp_ccy and store.fiat_cash(m.get("symbol", ""), sp_ccy))]
+                marks.append(dict(symbol=sp_ccy, currency=sp_ccy, qty=str(cash_amt), value=str(cash_amt), price="1"))
+        req_ccys = {"USD" if m.get("currency") == "USDT" else m.get("currency")
+                    for m in marks if not store.fiat_cash(m.get("symbol", ""), m.get("currency"))} & {"KRW", "USD"}
+        present_fiat = {m.get("currency") for m in marks if store.fiat_cash(m.get("symbol", ""), m.get("currency"))}
+        if req_ccys - present_fiat:
+            missing_cash_accounts += 1
+
+        by_ccy = {}
+        for m in marks:
+            sym = str(m.get("symbol", "")).strip()
+            ccy = m.get("currency")
+            if not sym or not ccy:
+                continue
+            if "환율 미확인" in str(m.get("state", "")):
+                return dict(ok=False, reason="보유 종목 평가액 또는 환율 미확인", at=now.isoformat(timespec="seconds"))
+            val = _dec(m.get("value"))
+            if val is None:
+                qty, px = _dec(m.get("qty")), _dec(m.get("price"))
+                val = qty * px if qty is not None and px is not None else None
+            fx = rate_krw(ccy)
+            if val is None or val < 0 or fx is None:
+                return dict(ok=False, reason="보유 종목 평가액 또는 환율 미확인", at=now.isoformat(timespec="seconds"))
+            by_ccy.setdefault(ccy, []).append((m, sym, val, fx))
+
+        for ccy, items in by_ccy.items():
+            bucket_native = sum((val for _, _, val, _ in items), Decimal(0))
+            if bucket_native <= 0:
+                continue
+            key = (prov, alias, ccy)
+            bucket_krw[key] = bucket_krw.get(key, Decimal(0)) + bucket_native * items[0][3]
+            for m, sym, val, fx in items:
+                v_krw = val * fx
+                total_krw += v_krw
+                w_pct = format(val / bucket_native * Decimal(100), "f")
+                explicit_role = roles.get((prov, alias, sym))
+                tasks = port_mod.responsibilities(prov, sym, explicit_role)
+                positions.append(dict(provider=prov, account=alias, currency=ccy, symbol=sym,
+                                      weight_pct=w_pct, role=explicit_role, tasks=tasks, as_of=when))
+                if store.fiat_cash(sym, ccy):
+                    cash_krw += v_krw
+                    continue
+                eff_role = "equities" if explicit_role == "us_small_cap_high_beta" else explicit_role
+                if not eff_role:
+                    if sym.upper() in port_mod.CASH_NAMES:
+                        eff_role = "cash"
+                    elif "crypto" in tasks:
+                        eff_role = "crypto"
+                    elif "real_estate" in tasks:
+                        eff_role = "real_estate"
+                    elif "equities" in tasks:
+                        eff_role = "equities"
+                if sym.upper() in ("USDT", "USDC"):
+                    row_shock = -5
+                elif eff_role == "equities":
+                    row_shock = monitor._equity_shock(shocks, sym, ccy)
+                else:
+                    row_shock = shocks.get(eff_role, 0)
+
+                inst = m.get("instrument")
+                code = (inst[1] if inst else sym).upper()
+                kind = instruments.lookup(code, sym)
+                pid = intel.position_id(prov, alias, sym, ccy)
+                row_tags = set(tags_map.get(pid, ()))
+                if sym.upper() in ("USDT", "USDC") or eff_role != "equities" or kind["kind"] == "gold":
+                    track, exp_delta = "other", v_krw
+                elif kind["kind"] == "leveraged":
+                    mult = Decimal(kind["multiplier"])
+                    under = kind["underlying"]
+                    if under in instruments.AI_INDEXES or under in crash_risk.AI_TOKENS:
+                        track = "semi"
+                    elif under in ("KOSPI200", "KOSDAQ150", "KR_INDEX"):
+                        track = "kospi200"
+                    elif under in ("NDX", "SPX"):
+                        track = "ndx"
+                    else:
+                        track = "kospi200" if ccy == "KRW" else "ndx"
+                    exp_delta = v_krw * mult
+                elif ("factor:ai_semi" in row_tags and "factor:non_ai_semi" not in row_tags) or (
+                    "factor:non_ai_semi" not in row_tags and (
+                        code in crash_risk.AI_TOKENS or sym.upper() in crash_risk.AI_TOKENS or "반도체" in sym.upper()
+                    )
+                ):
+                    track, exp_delta = "semi", v_krw
+                elif ccy == "KRW":
+                    track, exp_delta = "kospi200", v_krw
+                else:
+                    track, exp_delta = "ndx", v_krw
+                track_exposure[track] += exp_delta
+                track_loss[track] += -v_krw * Decimal(row_shock) / Decimal(100)
+
+                canon = live_panel._canonical_symbol(prov, sym)
+                grp = groups.setdefault(canon, dict(key=canon, value=Decimal(0), prices=set(), instrument=None))
+                grp["value"] += v_krw
+                grp["instrument"] = grp["instrument"] or inst
+                px = _dec(m.get("market_price")) or _dec(m.get("price"))
+                px_ccy = m.get("market_currency") or ccy
+                if px is not None and px > 0 and px_ccy:
+                    grp["prices"].add((px, px_ccy))
+
+    if total_krw <= 0:
+        return dict(ok=False, reason="양의 포트폴리오 평가액 없음", at=now.isoformat(timespec="seconds"))
+
+    buckets = monitor.stress_buckets(positions, shocks, is_combined=True)
+    crisis_change_krw = sum((bucket_krw[k] * buckets[k]["conservative"] / Decimal(100)
+                             for k in bucket_krw if k in buckets), Decimal(0))
+    crisis_loss_krw = max(Decimal(0), -crisis_change_krw)
+
+    matched, bear_loss_krw = 0, Decimal(0)
+    for grp in groups.values():
+        idea = command_board.idea_for(grp, ideas) if ideas else None
+        if not idea:
+            continue
+        bear_px = _dec(idea["a"].get("bear"))
+        idea_ccy = idea["a"].get("currency")
+        same_px = next((px for px, ccy in grp["prices"] if ccy == idea_ccy), None)
+        if bear_px is None or same_px is None or same_px <= 0:
+            continue
+        matched += 1
+        bear_loss_krw += grp["value"] * max(Decimal(0), Decimal(1) - bear_px / same_px)
+
+    non_cash = len(groups)
+    if non_cash > 0 and matched == non_cash:
+        bear = dict(complete=True, matched=matched, total=non_cash,
+                    loss_pct=round(float(bear_loss_krw / total_krw * 100), 1),
+                    loss_krw=round(float(bear_loss_krw)))
+    else:
+        bear = dict(complete=False, matched=matched, total=non_cash,
+                    known_loss_pct=round(float(bear_loss_krw / total_krw * 100), 1) if matched else None,
+                    known_loss_krw=round(float(bear_loss_krw)) if matched else None)
+
+    return dict(
+        ok=True,
+        at=now.isoformat(timespec="seconds"),
+        total_krw=float(total_krw),
+        cash_krw=float(cash_krw),
+        crisis_loss_krw=float(crisis_loss_krw),
+        crisis_loss_ratio=float(crisis_loss_krw / total_krw),
+        track_exposure_krw={k: float(v) for k, v in track_exposure.items()},
+        track_loss_krw={k: float(v) for k, v in track_loss.items()},
+        missing_cash_accounts=missing_cash_accounts,
+        bear=bear,
+    )
+
+
+def hedge_review(portfolio_dd, basis, instruments):
+    """낙폭 여유(R), 복합 위기 손실(C), 필요분(C - R), 1배 인버스 규모를 합쳐 로컬 문서를 만든다."""
+    d, room = loss_room((portfolio_dd or {}).get("drawdown_pct"))
+    base_rows = [dict(inst, exposure_pct=None, size_pct=None, size_krw=None, split_pct=None, split_krw=None)
+                 for inst in instruments]
+    meta = dict(
+        cash_floor_pct=crash_risk.CASH_FLOOR_PCT,
+        release=list(HEDGE_RELEASE),
+        invalidate=list(HEDGE_INVALIDATE),
+    )
+    if room is None:
+        return dict(calculated=False, reason="포트폴리오 낙폭 미확인 (일별 평가 기록 5일 미만)",
+                    instruments=base_rows, basis=basis, **meta)
+    if not basis or not basis.get("ok"):
+        reason = (basis or {}).get("reason") or "보유 평가 미확인 (계좌 대조 필요)"
+        return dict(calculated=False, reason=reason, room_pct=round(room * 100.0, 1),
+                    instruments=base_rows, basis=basis, **meta)
+
+    total_krw = basis["total_krw"]
+    cash_krw = basis["cash_krw"]
+    c_ratio = max(0.0, basis["crisis_loss_ratio"])
+    need_ratio = max(0.0, c_ratio - room)
+    cash_pct = round(cash_krw / total_krw * 100.0, 1)
+    cash_excess_krw = max(0.0, cash_krw - total_krw * (crash_risk.CASH_FLOOR_PCT / 100.0))
+    avail_eq_loss = sum(max(0.0, basis["track_loss_krw"].get(inst["key"], 0.0))
+                        for inst in instruments if inst["available"])
+
+    rows = []
+    for inst in instruments:
+        shock_abs = abs(inst["shock_pct"]) / 100.0
+        exp_krw = max(0.0, basis["track_exposure_krw"].get(inst["key"], 0.0))
+        exp_ratio = exp_krw / total_krw
+        row = dict(inst, exposure_pct=round(exp_ratio * 100.0, 1),
+                   size_pct=None, size_krw=None, split_pct=None, split_krw=None)
+        if inst["available"] and shock_abs > 0:
+            size_ratio = need_ratio / shock_abs
+            if need_ratio > 0 and avail_eq_loss > 0:
+                share = max(0.0, basis["track_loss_krw"].get(inst["key"], 0.0)) / avail_eq_loss
+                split_ratio = min(exp_ratio, (need_ratio * share) / shock_abs)
+            else:
+                split_ratio = 0.0
+            row.update(
+                size_pct=round(size_ratio * 100.0, 1),
+                size_krw=round(total_krw * size_ratio),
+                split_pct=round(split_ratio * 100.0, 1),
+                split_krw=round(total_krw * split_ratio),
+            )
+        rows.append(row)
+
+    other_loss_pct = round(max(0.0, basis["track_loss_krw"].get("other", 0.0)) / total_krw * 100.0, 1)
+    return dict(
+        calculated=True,
+        reason=None,
+        drawdown_pct=round(-d * 100.0, 1),
+        room_pct=round(room * 100.0, 1),
+        crisis_loss_pct=round(c_ratio * 100.0, 1),
+        crisis_loss_krw=round(basis["crisis_loss_krw"]),
+        need_pct=round(need_ratio * 100.0, 1),
+        need_krw=round(total_krw * need_ratio),
+        cash_pct=cash_pct,
+        cash_excess_pct=round(cash_excess_krw / total_krw * 100.0, 1),
+        cash_excess_krw=round(cash_excess_krw),
+        missing_cash_accounts=basis.get("missing_cash_accounts", 0),
+        other_crisis_loss_pct=other_loss_pct,
+        bear=basis.get("bear"),
+        instruments=rows,
+        basis=basis,
+        **meta,
+    )
+
+
+def public_hedge(hedge_doc):
+    """채팅·명령 출력용 헤지 요약. 계산 여부와 공개 비용 추정만 넣고 규모·금액·비중·낙폭 여유는 빼 둔다."""
+    h = hedge_doc or {}
+    items = []
+    for row in h.get("instruments", ()):
+        vol = (f'{row["vol_pct"]:.1f}%({row["vol_day"]}, {row["vol_basis"]})'
+               if row.get("vol_pct") is not None else "미확인")
+        drag = (f'연 {row["annual_drag_pct"]:+.1f}% · 월 {row["monthly_drag_pct"]:+.1f}%'
+                if row.get("monthly_drag_pct") is not None else "미확인")
+        items.append({
+            "지수": row["index"],
+            "상품": row["product"],
+            "위기 충격": f'{row["shock_pct"]:+.0f}%',
+            "실현변동성": vol,
+            "예상 변동성 끌림": drag,
+        })
+    done = bool(h.get("calculated"))
+    state = ("계산 완료 · 규모·금액·비중은 로컬(.local/risk_stage.json · /risks#hedge-review) 전용"
+             if done else f'계산 보류 · {h.get("reason") or "자료 대기"}')
+    return {
+        "계산 완료": done,
+        "상태": state,
+        "수단": items,
+        "원칙": "1배 인버스만 사용(2배 이상 기본 제외) · 변동성 끌림 ≈ -실현변동성²(연), -실현변동성²/12(월)",
+    }
+
+
 def market_stage(signals):
     alert = sum(s["state"] == "경계" for s in signals)
     caution = sum(s["state"] == "주의" for s in signals)
@@ -366,8 +789,8 @@ def read(package):
     return doc if isinstance(doc, dict) else {}
 
 
-def refresh(package, *, accounts=None, now=None):
-    """신호를 다시 계산해 저장하고 문서를 돌려준다. accounts가 없으면 36시간 안의 보유분 건수를 다시 쓴다."""
+def refresh(package, *, accounts=None, quote_book=None, now=None):
+    """신호와 헤지 검토안을 다시 계산해 저장하고 문서를 돌려준다. accounts가 없으면 36시간 안의 보유분 기록을 다시 쓴다."""
     now = (now or datetime.now(intel.KST)).astimezone(intel.KST)
     old = read(package)
     info = rates.summary(rates.read(package)) if package is not None else rates.summary({})
@@ -385,6 +808,12 @@ def refresh(package, *, accounts=None, now=None):
     signals.append(holding_signal(counts))
     market = market_stage(signals)
     portfolio = drawdown(package, series.get("KRW=X") or []) or dict(stage="미확인", days=0)
+    basis = portfolio_stress(package, accounts, quote_book, series, now)
+    if basis is None:
+        prior_basis = ((old.get("hedge") or {}).get("basis")) or {}
+        if prior_basis.get("at") and now - datetime.fromisoformat(prior_basis["at"]) <= HOLDINGS_REUSE:
+            basis = prior_basis
+    hedge_doc = hedge_review(portfolio, basis, inverse_instruments(package, series))
     doc = dict(
         checked=now.isoformat(timespec="seconds"),
         stage=_worst([market, portfolio["stage"]]),
@@ -393,6 +822,7 @@ def refresh(package, *, accounts=None, now=None):
         portfolio=portfolio,
         signals=signals,
         holdings=counts,
+        hedge=hedge_doc,
         flow_history=flow_history,
         not_collected=list(NOT_COLLECTED),
     )
@@ -402,7 +832,7 @@ def refresh(package, *, accounts=None, now=None):
 
 
 def public(doc):
-    """채팅·명령 출력용 요약. 포트폴리오 낙폭 수치와 고점 날짜, 수급 기록은 넣지 않는다."""
+    """채팅·명령 출력용 요약. 포트폴리오 낙폭·헤지 규모·보유 비중과 고점 날짜, 수급 기록은 넣지 않는다."""
     counts = doc.get("holdings") or {}
     return {
         "기준시각": doc.get("checked"),
@@ -413,5 +843,6 @@ def public(doc):
                  for s in doc.get("signals", [])],
         "보유분": {"점검": counts.get("checked", 0), "재점검선 이탈": counts.get("breached", 0),
                  "재점검선 10% 이내": counts.get("near", 0), "일봉 부족": counts.get("no_bars", 0)},
+        "헤지 검토": public_hedge(doc.get("hedge")),
         "미수집": doc.get("not_collected", []),
     }

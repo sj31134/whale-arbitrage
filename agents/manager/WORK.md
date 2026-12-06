@@ -814,3 +814,23 @@ Claude 세션은 18:13 KST에 아래 상태로 작업을 넘긴다. 사용자가
 **실행 환경**: Antigravity는 Mac에서 직접 실행하므로 Claude가 쓰던 원격 VM용 git 래퍼와 `/tmp/pydeps`는 필요 없다. Python은 `/usr/bin/python3`다. 원격 VM에서 `private_accounts` 명령 두 개를 동시에 돌렸을 때 `attempt to write a readonly database`가 난 적이 있으니 원장·평가 명령은 하나씩 돌린다. 원장에는 이전 세션의 매니저 브리핑 보류 2건이 있다(이번 인계 범위 밖).
 
 **하지 않은 것**: 헤지 규모 계산, 재점검 메모, 개발 후보. 보유 자료와 `.local`의 개인 값은 채팅·문서에 옮기지 않았다(단계·건수·공개 수치만).
+
+### 2026-12-06 · 헤지 검토 계산 구현 및 경보 단계 점검 (Antigravity)
+
+- **원장 ID**: `work-96b2d81dda0b493db1ee2b09da289687` (`audit --development`, Claude 인계분을 `--tool Antigravity`로 선점해 구현·회귀시험 후 `work verify` 완료).
+- **관측한 사실 (`2026-12-06 18:44 KST` `risk-stage` 실행, 공개 수치와 건수만)**:
+  - 경보 단계는 **위험**(시장 `위험`: 경계 4·주의 1, 포트폴리오 `정상`). 경계 4개는 변동성(KODEX 200 21일 실현변동성 66%, VIX 21.7), 추세(비트코인 200일선 −39.3%·50일선 하락, KODEX 200 126개·SOXX 127개는 200일선 보류), 신용(미 하이일드 스프레드 3.48%, 786일 중 백분위 91), 보유분 재점검선(이탈 1건, 10% 이내 12건, 점검 18건)이며 주의 1개는 일정(12-08 FOMC 시작·무역수지·노동생산성)이다.
+  - KRX 공개 상장 목록(`public_quotes.sqlite3`의 `quote`) 대조 결과 1배 인버스는 코스피200(`114800 KODEX 인버스` · `123310 TIGER 인버스`), 나스닥100(`409810 KODEX 미국나스닥100선물인버스(H)` · 미국 `PSQ`), 미국반도체(`491630 RISE 미국반도체인버스(합성 H)`)가 확인됐고 **국내반도체 1배 인버스는 없음**(2배 인버스 ETN 3종만 상장돼 2배 이상 기본 제외 규칙으로 제외)을 확인했다.
+  - 공개 일봉 21일 실현변동성 기준 1배 인버스 예상 변동성 끌림(`연 ≈ −σ²`, `월 ≈ −σ²/12`): 코스피200(KODEX 200 66.1%, 12-04) 연 −43.7% · 월 −3.6%, 나스닥100(TIGER 미국나스닥100 32.2%, 12-04 환노출 대리) 연 −10.4% · 월 −0.9%, 반도체(SOXX 100.6%, 12-04) 연 −101.2% · 월 −8.4%.
+- **바꾼 것**:
+  - `private_accounts/risk_stage.py`, `private_accounts/__main__.py`: 낙폭 여유 `R = (0.25 − d) ÷ (1 − d)`, 복합 위기 가정(`monitor.STRESS_PRESETS["combined"]`, `monitor.stress_buckets`) 포트폴리오 손실 `C`, 가설 연구장(`research_book`) 보유분 약세 시나리오 합계(전 종목 매칭 시 전체 합계, 일부 매칭 시 확인분만 적고 전체 합계 보류), 헤지 필요분 `max(0, C − R)`, 노출 비례 배분 및 `필요분 ÷ 지수 충격` 단독 환산 규모, 현금 5% 하한 초과 재원 여력 계산(`loss_room`, `volatility_drag`, `inverse_instruments`, `portfolio_stress`, `hedge_review`, `public_hedge`)을 추가했다. 계좌 인자 없이 도는 예약 배치에서는 36시간 이내 보유분 기준을 재사용한다. 규모·금액·비중·낙폭 여유는 `.local/risk_stage.json`에만 두고 `public()`과 `risk-stage` 출력에는 계산 완료 여부와 공개 비용 추정만 내보낸다.
+  - `private_accounts/crash_risk_page.py`: 위험 점검 화면(`/risks`)의 `#risk-stage` 안에 `#hedge-review` 표와 재원 점검(현금 5% 하한·기대값 재평가 교체분 원칙), 해제 조건, 반증 조건을 추가했다(인라인 스타일 없음, `.comparison` 가로 스크롤 적용).
+  - `tests/test_risk_stage.py`, `private_accounts/README.md`, `CLAUDE.md`: 낙폭 여유·변동성 끌림 산식, 반도체 1배 인버스 유무 분기, 약세 시나리오 합계, 36시간 재사용, 공개 출력 개인 수치 미포함 검증 시험 2개(총 10개) 추가 및 문서 갱신.
+- **하지 않은 것**:
+  - 사용자 결정 대기 항목 두 가지(`.agents/skills/investor-principles` 동시 약세 한도 −20% → −25% 변경, 공공데이터포털 VKOSPI 인증키 발급)는 건드리지 않았다.
+  - 재점검선 이탈 1건 메모 작성(보유 종목 미열람 원칙에 따라 사용자가 `/risks#recheck-lines`에서 종목을 알려 준 뒤 공개 자료로 작성), 실주문·봇 시작·거래 권한 변경은 수행하지 않았다. 대시보드 프로세스 재기동은 사용자가 원할 때 `dashboard --open`으로 적용한다.
+- **검증**: Mac(`/usr/bin/python3`)에서 `check_agent_layout.py` 903개 일치, `pytest -q tests` **431건 통과**(실패·건너뜀 0건), `pytest -q branch/investor_agent/tests` **28건 통과**, `pytest -q trading_bot/tests` **14건 통과**, 가짜 원장 대시보드 14개 경로 HTTP 200 및 `/risks#hedge-review` 렌더링 확인, `git diff --check` 및 스테이징 비밀정보 검사 이상 없음.
+- **남은 일**:
+  1. **12-07(월) 16:00 국내 마감 회차 · 12-08(화) 06:30 미국 회차 이후 점검**: `risk-stage`를 다시 실행해 `KODEX 200`·`SOXX` 1년치 일봉(200일선) 반영 여부와 경보 단계 변화를 보고한다(아침 브리핑은 그날 별도 원장 접수).
+  2. **재점검선 이탈 1건 메모**: 사용자가 `/risks#recheck-lines`에서 종목명을 알려 주면 공개 자료로 가설 유지·훼손·자료 부족 초안을 작성한다.
+  3. **사용자 결정 확인**: `.agents/skills/investor-principles` 동시 약세 한도 −25% 반영 여부, VKOSPI 공공데이터포털 키 발급 여부.

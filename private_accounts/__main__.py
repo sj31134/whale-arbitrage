@@ -216,7 +216,7 @@ def run(argv, directory, source_root=None):
         from . import live_panel as _live, live_valuation as _quotes, risk_stage as _stage
         book = _quotes.read(package)
         accounts = _live.portfolio_accounts(directory, package, quote_book=book)
-        doc = _stage.refresh(package, accounts=accounts, now=datetime.now(_intel.KST))
+        doc = _stage.refresh(package, accounts=accounts, quote_book=book, now=datetime.now(_intel.KST))
         print(json.dumps(_stage.public(doc), ensure_ascii=False, indent=2))
     elif args.cmd == "alerts":
         # 함수 안에서 모듈 수준 이름을 가리지 않도록 별칭으로 가져온다.
@@ -233,7 +233,7 @@ def run(argv, directory, source_root=None):
             watch = None
         from . import risk_stage as _stage
         try:
-            stage = _stage.refresh(package, accounts=accounts, now=now)
+            stage = _stage.refresh(package, accounts=accounts, quote_book=book, now=now)
         except Exception:
             stage = None
         raised = _alerts.record(package, _alerts.evaluate(limits, watch, stage), now)
