@@ -47,7 +47,7 @@
 | 2 | 공개 수집 기반, 계좌 평가, 일봉, 시장 점검 | `data/analysts/`, `agents/*.py`, `agents/equities/daily_bars.py`, `private_accounts/{live_valuation,price_history,market_review,reports}.py` 등 |
 | 3 | 퀀트 SMA, 전략 레지스트리, 토큰화 주식 일봉 | `private_accounts/{quant,strategy_catalog,strategy_registry,equity_screen,binance_daily,spot_history_import}.py`, `agents/equities/cash_review.py`, `agents/equities/memos/` |
 | 4 | 일일 검토, 가설 연구장, 계좌 성과, 로컬 모델 | `private_accounts/{daily_review,account_performance,research_book,research_archive,desk_feedback,local_model,chat_service}.py` |
-| 5 | 운영 지침과 작업 접수 문서 | `AGENTS.md`, `agents/INVESTMENT_MANDATE.md`, `agents/manager/`, 분야별 README |
+| 5 | 운영 지침과 작업 접수 문서 | `AGENTS.md`, `CLAUDE.md`(Claude), `GEMINI.md`(Antigravity), `agents/INVESTMENT_MANDATE.md`, `agents/manager/`, 분야별 README |
 | 6 | 대시보드 화면, CLI, 작업 원장, 분류표 | `private_accounts/{view,__main__,monitor,chat_page,quant_page,strategy_page,research_page,dashboard_launcher,work}.py`, `tests/`, `agents/FILE_MAP.csv`, `agents/FILE_TREE.md` |
 
 ## 이전 구조 변경 이력 (958d5a5)

@@ -6,7 +6,7 @@
 
 다섯 분야의 보유·후보 목표, 가설을 재검토할 조건과 공통 정보 10개 범주는 [투자 운영 기준](agents/INVESTMENT_MANDATE.md)을 따른다. 기준시각·근거 원문·영향 경로·반증 조건을 한 건씩 남긴다. 포트폴리오와의 대조는 로컬에서 수행한다.
 
-Claude 전용 지침(역할, 2026-12-05 인터뷰로 정한 리스크 한도·조기 경보·방어 수단·보고 형식)은 [CLAUDE.md](CLAUDE.md)에 있다. 그 한도 가운데 일부는 아직 코드·투자 원칙 문서와 다르다(CLAUDE.md 8절).
+투자자 역할과 2026-12-05 인터뷰로 정한 리스크 한도·조기 경보·방어 수단·보고 형식은 [CLAUDE.md](CLAUDE.md)에 있다. Claude용으로 만들었지만 Antigravity도 [GEMINI.md](GEMINI.md)로 같은 기준을 불러와 따른다. 그 한도 가운데 일부는 아직 코드·투자 원칙 문서와 다르다(CLAUDE.md 8절).
 
 투자 작업 지시는 Codex·Claude·Cowork·Antigravity의 [공통 작업 접수](agents/manager/WORK.md)로 받는다. 요청 범위에 맞는 `agents/<담당>/README.md`, [투자 운영 기준](agents/INVESTMENT_MANDATE.md), 해당 연구 지침을 읽고 관측 원문과 기준시각을 확인한다. 공개 자료 확보와 개인 계좌 대조는 분리하고 개인 데이터는 로컬 코드 안에서 처리한다. 개인 보유 행이나 금액을 Codex 입력·명령 출력에 싣지 않는다.
 

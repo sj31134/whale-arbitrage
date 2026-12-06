@@ -668,7 +668,7 @@
 </details>
 
 <details>
-<summary>공용 운영·투자 (331개)</summary>
+<summary>공용 운영·투자 (332개)</summary>
 
 - `.agents/`
   - `skills/`
@@ -683,6 +683,7 @@
 - [AGENTS.md](<../AGENTS.md>)
 - [CLAUDE.md](<../CLAUDE.md>)
 - [Dockerfile](<../Dockerfile>)
+- [GEMINI.md](<../GEMINI.md>)
 - [PROJECT_STRUCTURE.md](<../PROJECT_STRUCTURE.md>)
 - [README.md](<../README.md>)
 - `agents/`

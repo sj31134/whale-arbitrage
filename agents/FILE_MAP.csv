@@ -354,6 +354,7 @@ shared,.gitignore,,shared
 shared,.streamlit/config.toml,,shared
 shared,AGENTS.md,,shared
 shared,CLAUDE.md,,shared
+shared,GEMINI.md,,shared
 shared,Dockerfile,,shared
 shared,PROJECT_STRUCTURE.md,,shared
 shared,README.md,,shared
