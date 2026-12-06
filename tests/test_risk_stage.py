@@ -155,12 +155,25 @@ def test_holdings_report_counts_against_atr_line(tmp_path):
         return [dict(provider="kis", marks=[dict(symbol="C1", currency="KRW", instrument=key, price=price),
                                             dict(symbol="C2", currency="KRW", instrument=("KRX", "C2", "KRW"), price="5"),
                                             dict(symbol="KRW", currency="KRW", price="1")])]
-    assert risk_stage.holdings(tmp_path, marks("95")) == dict(checked=1, near=1, breached=0, no_bars=1)
-    assert risk_stage.holdings(tmp_path, marks("89.9")) == dict(checked=1, near=0, breached=1, no_bars=1)
-    assert risk_stage.holdings(tmp_path, marks("120")) == dict(checked=1, near=0, breached=0, no_bars=1)
+    def counted(price):
+        found = risk_stage.holdings(tmp_path, marks(price))
+        return {k: v for k, v in found.items() if k != "rows"}, found["rows"]
+    near, rows = counted("95")
+    assert near == dict(checked=1, near=1, breached=0, no_bars=1)
+    assert rows == [dict(symbol="C1", currency="KRW", state="10% 이내", day=_days(23)[-1], line="90", price="95",
+                         gap_pct=5.6)]
+    breached, rows = counted("89.9")
+    assert breached == dict(checked=1, near=0, breached=1, no_bars=1) and rows[0]["state"] == "이탈"
+    assert counted("120") == (dict(checked=1, near=0, breached=0, no_bars=1), [])
     assert risk_stage.holdings(tmp_path, None) is None
-    signal = risk_stage.holding_signal(dict(checked=1, near=0, breached=1, no_bars=1))
+    signal = risk_stage.holding_signal(dict(checked=1, near=0, breached=1, no_bars=1, rows=rows))
     assert signal["state"] == "경계" and "C1" not in signal["evidence"]
+    # 종목 목록은 로컬 화면에만: 공개 요약에는 건수만, 행동 목록에는 이탈 건수만 남는다.
+    doc = dict(stage="경계", holdings=dict(breached, rows=rows), signals=[signal])
+    assert "C1" not in json.dumps(risk_stage.public(doc), ensure_ascii=False)
+    must = [item for item in action_items.stage_items(doc, "/base") if item["title"].startswith("재점검선")]
+    assert [(m["level"], m["title"], m["link"]) for m in must] == [("필수", "재점검선 이탈 1건", "/base/risks#recheck-lines")]
+    assert "C1" not in json.dumps(must, ensure_ascii=False)
 
 
 def test_refresh_keeps_drawdown_local_and_feeds_alerts_items_and_page(tmp_path, monkeypatch):
@@ -193,6 +206,12 @@ def test_refresh_keeps_drawdown_local_and_feeds_alerts_items_and_page(tmp_path, 
     assert action_items.stage_items(dict(stage="정상"), "/base") == []
     html = crash_risk_page._stage_panel(pkg)     # 로컬 화면에는 낙폭 수치를 보인다
     assert 'id="risk-stage"' in html and "-23.3%" in html and "받지 않는 신호" in html
+    assert 'id="recheck-lines"' not in html     # 보유분 점검 기록이 비어 있으면 목록도 없다
+    rows = [dict(symbol="C1", currency="KRW", state="이탈", day="2026-12-03", line="90", price="89.9", gap_pct=-0.1)]
+    risk_stage.intel.update_json(pkg, risk_stage.FILE, {}, lambda old: dict(
+        old, holdings=dict(checked=1, near=0, breached=1, no_bars=0, rows=rows, at=NOW.isoformat())))
+    listed = crash_risk_page._stage_panel(pkg)
+    assert 'id="recheck-lines"' in listed and "C1" in listed and "-0.1%" in listed
 
 
 def test_cli_prints_stage_signals_and_counts_only(tmp_path, monkeypatch, capsys):

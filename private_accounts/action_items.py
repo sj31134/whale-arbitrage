@@ -133,12 +133,18 @@ STAGE_DETAIL = {
 
 
 def stage_items(stage, base):
-    """경보 단계(정상·주의·경계·위험·한도)를 행동 하나로 바꾼다. 정상과 미확인은 넣지 않는다."""
+    """경보 단계(정상·주의·경계·위험·한도)와 재점검선 이탈을 행동으로 바꾼다. 정상과 미확인은 넣지 않는다."""
+    items = []
     name = (stage or {}).get("stage")
-    if name not in STAGE_DETAIL:
-        return []
-    level, detail = STAGE_DETAIL[name]
-    return [_item(level, f"경보 단계 {name}", detail, f"{base}/risks#risk-stage", "단계 근거")]
+    if name in STAGE_DETAIL:
+        level, detail = STAGE_DETAIL[name]
+        items.append(_item(level, f"경보 단계 {name}", detail, f"{base}/risks#risk-stage", "단계 근거"))
+    breached = ((stage or {}).get("holdings") or {}).get("breached") or 0
+    if breached:
+        items.append(_item("필수", f"재점검선 이탈 {breached}건",
+                           "자동 매도가 아닙니다. 그날 안에 가설 유지·훼손·자료 부족 가운데 하나로 재점검 메모를 씁니다.",
+                           f"{base}/risks#recheck-lines", "이탈 종목 보기"))
+    return items
 
 
 def collect(package, *, limits=None, base="", now=None):

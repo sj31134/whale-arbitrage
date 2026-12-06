@@ -218,22 +218,25 @@ def schedule(package, now):
 
 
 def recheck_line(rows):
-    """22거래일 최고가 − 3×ATR(22). 일봉이 23개보다 적거나 값이 비정상이면 None."""
+    """(22거래일 최고가 − 3×ATR(22), 마지막 종가, 마지막 일봉 날짜). 일봉이 23개보다 적거나 값이 비정상이면 None."""
     bars = [(_dec(r["high"]), _dec(r["low"]), _dec(r["closing"])) for r in rows[-23:]]
     if len(bars) < 23 or any(v is None or v <= 0 for bar in bars for v in bar):
         return None
     ranges = [max(h - l, abs(h - prev), abs(l - prev)) for (h, l, _), (_, _, prev) in zip(bars[1:], bars[:-1])]
-    return max(h for h, _, _ in bars[1:]) - 3 * sum(ranges) / len(ranges), bars[-1][2]
+    return max(h for h, _, _ in bars[1:]) - 3 * sum(ranges) / len(ranges), bars[-1][2], rows[-1]["day"]
 
 
 def holdings(package, accounts):
-    """보유 종목마다 재점검 가격선까지 거리를 보고 건수만 돌려준다. 종목·가격은 돌려주지 않는다.
+    """보유 종목마다 재점검 가격선까지 거리를 잰다.
 
+    건수와 함께 선에 닿거나 다가간 종목 목록(rows)을 돌려준다. rows는 로컬 저장과 이 Mac의 위험 점검
+    화면에만 쓰고, public()과 명령 출력에는 건수만 남긴다(CLAUDE.md 7절).
     가설 철회 가격은 연구 원장에 종목별로 있지 않아 기술적 선(22거래일 최고가 − 3×ATR)만 쓴다.
     """
     if accounts is None:
         return None
     counts = dict(checked=0, near=0, breached=0, no_bars=0)
+    rows = []
     seen = set()
     with live_valuation.connection(package) as db:
         for account in accounts:
@@ -253,16 +256,21 @@ def holdings(package, accounts):
                 if found is None:
                     counts["no_bars"] += 1
                     continue
-                line, close = found
+                line, close, last_day = found
                 # 평가가는 원장 통화로 환산돼 있다. 일봉 통화와 다르면(원화 계좌의 해외 종목 등) 원래 통화의
                 # 시세(market_price)를 쓰고, 그것도 없으면 마지막 일봉 종가로 잰다.
                 same = key[2] == mark.get("currency")
                 price = _dec(mark.get("price") if same else mark.get("market_price")) or close
                 counts["checked"] += 1
-                if price < line:
-                    counts["breached"] += 1
-                elif price <= line * (1 + Decimal(NEAR_PCT) / 100):
-                    counts["near"] += 1
+                state = ("이탈" if price < line else
+                         "10% 이내" if price <= line * (1 + Decimal(NEAR_PCT) / 100) else None)
+                if state:
+                    counts["breached" if state == "이탈" else "near"] += 1
+                    rows.append(dict(symbol=symbol, currency=key[2], state=state, day=last_day,
+                                     line=format(line.quantize(Decimal("0.0001")).normalize(), "f"),
+                                     price=format(price.normalize(), "f"),
+                                     gap_pct=round(float((price / line - 1) * 100), 1)))
+    counts["rows"] = sorted(rows, key=lambda row: row["gap_pct"])
     return counts
 
 

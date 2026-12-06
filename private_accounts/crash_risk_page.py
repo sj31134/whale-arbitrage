@@ -95,12 +95,23 @@ def _stage_panel(package):
     held = (f'재점검선 이탈 {counts.get("breached", 0)}건 · 10% 이내 {counts.get("near", 0)}건 · '
             f'점검 {counts.get("checked", 0)}건 · 일봉 부족 {counts.get("no_bars", 0)}건'
             if counts else "보유분 재점검선 미점검")
+    listed = counts.get("rows") or []
+    lines = ""
+    if listed:
+        lines = ('<h3 id="recheck-lines">재점검선에 닿거나 다가간 보유 종목 (이 Mac 화면 전용)</h3>'
+                 '<table><thead><tr><th>종목</th><th>상태</th><th>재점검선</th><th>가격</th><th>선 대비</th>'
+                 '<th>일봉 기준일</th></tr></thead><tbody>'
+                 + "".join(f'<tr><td>{e(r["symbol"])}</td><td>{e(r["state"])}</td><td>{e(r["line"])} {e(r["currency"])}</td>'
+                           f'<td>{e(r["price"])}</td><td>{r["gap_pct"]:+.1f}%</td><td>{e(r["day"])}</td></tr>'
+                           for r in listed)
+                 + '</tbody></table><p><small>재점검선 = 22거래일 최고가 − 3×ATR(22). 이탈은 자동 매도가 아니라 '
+                   '그날 안에 재점검 메모(가설 유지·훼손·자료 부족)를 쓰는 신호다.</small></p>')
     return (f'<section id="risk-stage"><h2>경보 단계 · {e(doc["stage"])}</h2>'
             f'<p>시장 {e(market.get("stage", "미확인"))} (경계 {market.get("alert", 0)}개 · 주의 {market.get("caution", 0)}개)'
             f' · 포트폴리오 {e(portfolio.get("stage", "미확인"))} · {loss}</p>'
             f'<p>{held} · 점검 {e(doc.get("checked"))}</p>'
             '<table><thead><tr><th>신호</th><th>상태</th><th>근거</th><th>출처</th></tr></thead>'
-            f'<tbody>{rows}</tbody></table>'
+            f'<tbody>{rows}</tbody></table>' + lines +
             f'<p><small>받지 않는 신호: {e(" · ".join(doc.get("not_collected", [])))}</small></p></section>')
 
 
