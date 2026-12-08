@@ -66,6 +66,7 @@ print(r["errors"], r["filings"], r["token_spread"], {k: v["status"] for k, v in 
 | FRED 여러 건 `원천 응답 시간 초과` | 7초 제한 + 동시 요청 | FRED만 20초, 오늘 받은 값 6시간 재사용 |
 | 미국 섹터 ETF 일부 `원천 형식·자료 확인 필요` | Yahoo 일봉의 마지막 종가가 null | 정규장 종료 후 메타 가격으로 보완(`market_anomalies._fill_closed_bar`), `close_note` 표시 |
 | `프로그램 KOSPI/KOSDAQ` `프로그램 일별 표 수신 실패` | 옛 원천(stock.minemelon.com) 연결 불가, 네이버 예전 주소 410 | 2026-12-05부터 한경 마켓 화면(`market_anomalies.PROGRAM_HANKYUNG`, Nuxt 초기 상태)을 먼저 읽고 확인되지 않은 시장만 minemelon으로 다시 시도한다. 상태는 마지막으로 시도한 원천의 것이다. 한경에서 `형식 미확인`이 나오면 페이지 구조가 바뀐 것이다. 재배포 금지 조건이 있어 값은 개인 화면에만 둔다 |
+| 국내 회차 `program_flow.errors` 2, 홈 수급 칸 `원천 재확인`, 마감 집계(`close`) 미저장 | 장 종료 뒤 한경 지수 원문의 체결시각(`chetime`)이 `888100` 같은 종료 표지로 바뀌어 시각 파싱 예외(2026-12-08 16:00) | `4350cde`부터 종료 표지면 네이버 지수의 같은 날 마감 시각을 관측시각으로 쓴다. 지수 마감 원문은 다음 개장(09:00) 때 바뀌므로 그 전에 `program_flow.refresh`로 다시 받는다. 고친 코드는 대시보드 서버를 다시 띄워야 회차에 반영된다 |
 | 화면에 "일부 미완료"인데 08:00에 자료는 들어옴 | 상태 코드 2는 실패가 아니라 일부 원천 미수신 | 사유 묶음을 본다 |
 
 금리·VIX(`rates` 단계, `private_accounts/rates.py`, `.local/public_rates.json`)는 완료 판정에 넣지 않는다. 실패하면 화면 사유 묶음에 "미 재무부 금리", "FRED 금리", "Cboe VIX"로 나온다. 미 재무부는 2026년에 주소 체계를 바꿨다. 예전 `daily-treasury-rates.csv/<연도>/all`과 `pages/xml`은 404이고 `daily-treasury-rate-archives/par-yield-curve-rates-<연도>.csv`가 응답한다. Cboe는 `cdn.cboe.com`이 `cdn-api.cboe.com`으로 넘긴다(수집기는 넘김을 따라가지 않으므로 새 주소를 직접 쓴다).
