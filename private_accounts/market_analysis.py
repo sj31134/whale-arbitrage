@@ -6,13 +6,13 @@ from datetime import datetime
 
 from agents import intelligence
 from . import (contrarian, crash_risk, daily_review, discovery, evidence_pipeline,
-               hold_replay, live_valuation, local_sources, market_review, price_history,
+               hold_replay, live_valuation, local_sources, market_events, market_review, price_history,
                research_book, store, strategy_registry, tournament)
 
 
 FILE = "market_analysis_state.json"
 STAGES = ("overnight", "snapshots", "crosscheck", "event_study", "hold_replay", "strategies",
-          "discovery", "contrarian", "tournament", "risk", "daily_review")
+          "discovery", "contrarian", "tournament", "event_strategy", "risk", "daily_review")
 
 
 def _now():
@@ -161,6 +161,18 @@ def _tournament(package, days, now):
                 post_close_valuations=len(board.get("post_close_reviews", ())))
 
 
+def _event_strategy(directory, package, days, now):
+    reviews, rows = market_events.assess(package, days, now)
+    ready = sum(row["priority"] in ("검토", "우선 재점검", "체결 여건 검토") for row in reviews.values())
+    sources = market_events.read(package)
+    all_received = all(sources.get(name, {}).get("status") == "수신" for name in market_events.SOURCES)
+    priced = all(not row["benchmark"] or row["ma200_gap_pct"] is not None for row in reviews.values())
+    matches = market_events.local_matches(directory, package)
+    complete = all_received and priced and ready == len(reviews) and matches is not None
+    return dict(status="complete" if complete else "partial" if rows else "unavailable",
+                observed=len(rows), review_categories=ready, total_categories=len(reviews), local=matches)
+
+
 def _risk(directory, package, days, now, macro_snapshot):
     if macro_snapshot is None:
         return dict(status="blocked", reason="macro_stage_failed")
@@ -230,6 +242,7 @@ def run(package, market, days, batch_started, macro_snapshot, *, directory=None,
         stage("discovery", lambda: _candidates(discovery.refresh, package, days, clock()))
         stage("contrarian", lambda: _candidates(contrarian.refresh, package, days, clock()))
         stage("tournament", lambda: _tournament(package, days, clock()), requires=("discovery", "contrarian"))
+        stage("event_strategy", lambda: _event_strategy(directory, package, days, clock()))
         stage("risk", lambda: _risk(directory, package, days, clock(), macro_snapshot))
         stage("daily_review", lambda: _daily(directory, package, clock))
         statuses = {item["status"] for item in stages.values()}

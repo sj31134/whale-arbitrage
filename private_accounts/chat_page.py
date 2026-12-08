@@ -362,12 +362,17 @@ def manager_sections(directory, package, base, screen, *, ordered=None, research
     todo = action_items.collect(package, limits=limits, base=base, now=now)
     actions = action_items.panel(todo, now=now)
     from . import command_board
-    from . import full_update
+    from . import discovery, full_update, market_analysis, market_events
     summary_board = (full_update.panel(package, base, csrf)
                      + command_board.render(package, accounts, book, todo, base, now=now))
     filings = filing_calendar.panel(package, accounts, now=now)
     filings += public_schedule.panel(package, now=now)
-    panel = (actions + alerts.panel(package) + decision + banner + risks_bar + tax_bar + cockpit + filings
+    us_day = discovery.price_window("US", now)[0]
+    analysis = intel.private_json(package, market_analysis.FILE, {})
+    matched = (analysis.get("stages", {}).get("event_strategy", {}).get("local")
+               if analysis.get("days", {}).get("US") == us_day else None)
+    events = market_events.panel(package, {"US": us_day}, now, matched)
+    panel = (actions + alerts.panel(package) + decision + banner + risks_bar + tax_bar + cockpit + filings + events
              + '<div class="account-workspace">' + panel + "</div>")
     if board is not None:
         panel += daily_market_panel.batch_status(package, base=base, csrf=csrf)
@@ -403,7 +408,7 @@ def render(directory, package, base, csrf, room, css, show_all=False, feedback_o
         f'<p>{e(persona.reconsider)}</p></details></div>',
         ('<nav class="manager-jumps" aria-label="매니저 화면 섹션"><a href="#today-actions">오늘 확인할 일</a><a href="#tournament-champions">트랙별 선발</a>'
          '<a href="#risk-alert-strip">폭락 리스크</a>'
-         '<a href="#action-cockpit">오늘 행동 답안지</a><a href="#filing-calendar">공시 일정</a><a href="#public-schedule">공개 일정</a>'
+         '<a href="#action-cockpit">오늘 행동 답안지</a><a href="#filing-calendar">공시 일정</a><a href="#public-schedule">공개 일정</a><a href="#market-events">공개 이벤트</a>'
          f'<a href="{e(base)}/discover">포트폴리오 외 신규 대장주 발굴</a>'
          f'<a href="{e(base)}/contrarian">역발상·1종목 비대칭 설계</a>'
          f'<a href="{e(base)}/portfolio#tax-audit">2026 절세·12월 점검</a>'

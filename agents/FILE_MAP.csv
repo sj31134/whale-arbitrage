@@ -902,3 +902,5 @@ shared,private_accounts/instruments.py,,shared
 shared,tests/test_instruments.py,,shared
 shared,private_accounts/risk_stage.py,,research
 shared,tests/test_risk_stage.py,,tests
+equities,private_accounts/market_events.py,,research
+equities,tests/test_market_events.py,,tests

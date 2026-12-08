@@ -514,7 +514,7 @@
 </details>
 
 <details>
-<summary>주식 (101개)</summary>
+<summary>주식 (103개)</summary>
 
 - `agents/`
   - `equities/`
@@ -597,6 +597,7 @@
   - [hold_replay.py](<../private_accounts/hold_replay.py>)
   - [market_analysis.py](<../private_accounts/market_analysis.py>)
   - [market_batch.py](<../private_accounts/market_batch.py>)
+  - [market_events.py](<../private_accounts/market_events.py>)
   - [market_launchd.py](<../private_accounts/market_launchd.py>)
   - [market_schedule.py](<../private_accounts/market_schedule.py>)
   - [quant.py](<../private_accounts/quant.py>)
@@ -623,6 +624,7 @@
   - [test_hold_replay.py](<../tests/test_hold_replay.py>)
   - [test_market_analysis.py](<../tests/test_market_analysis.py>)
   - [test_market_batch.py](<../tests/test_market_batch.py>)
+  - [test_market_events.py](<../tests/test_market_events.py>)
   - [test_market_launchd.py](<../tests/test_market_launchd.py>)
   - [test_market_schedule.py](<../tests/test_market_schedule.py>)
   - [test_quant.py](<../tests/test_quant.py>)

@@ -8,7 +8,7 @@ description: whale_tracking의 한국·미국 공개시장 예약 수집·분석
 ## 구조
 
 - 회차(KST): 국내 08:00, 11:30, 16:00 / 미국 06:30, 21:00 (06:30은 미국장 마감이 겨울 06:00·여름 05:00 KST라서. 2026-12-03 이전에는 05:00이라 겨울에는 전전일 자료였다) (`market_schedule.SLOTS`)
-- 한 회차 = 수집(시세, 시장 표본, 매크로, 분석 원천, 공개 변수, 공시, 금리·VIX, 일봉) → 분석 11단계(미국장 표본, 계좌 평가, 시장·계좌 대조, 공시 성과, 보유 복기, 전략, 발굴, 역발상, 선발, 위험, 일일 검토). `market_batch.refresh()` → `market_analysis.run()`
+- 한 회차 = 수집(시세, 시장 표본, 매크로, 분석 원천, 공개 변수, 공시, 공개 이벤트, 금리·VIX, 일봉) → 분석 12단계(미국장 표본, 계좌 평가, 시장·계좌 대조, 공시 성과, 보유 복기, 전략, 발굴, 역발상, 선발, 공개 이벤트 전략, 위험, 일일 검토). `market_batch.refresh()` → `market_analysis.run()`
 - 실행 주체는 셋이고 같은 회차 기록을 읽어 한 번만 처리한다.
 
 | 주체 | 어디서 도나 | 특징 |
@@ -32,7 +32,7 @@ description: whale_tracking의 한국·미국 공개시장 예약 수집·분석
 모두 `private_accounts/.local/`에 있다. 원천 이름과 상태 문자열만 읽는다(`wt-privacy-guard`).
 
 1. **회차가 돌았나**: `market_slots_{KR,US}_<날짜>.json` → 회차 시각별 시도 목록. `owner`, `state`, `exit_code`, `received_public_data`, `retryable`, `batch_started`
-2. **무엇이 미완료인가**: `market_batch_{KR,US}_<날짜>.json` → `batch_started`와 같은 키의 기록. `errors`, `quotes`, `screens`, `macro_fetch`, `analysts`, `variables`, `filings`, `token_spread`, `history`, `analysis.stages`
+2. **무엇이 미완료인가**: `market_batch_{KR,US}_<날짜>.json` → `batch_started`와 같은 키의 기록. `errors`, `quotes`, `screens`, `macro_fetch`, `analysts`, `variables`, `filings`, `market_events`, `token_spread`, `history`, `analysis.stages`
 3. **누가 살아 있나**: `/usr/bin/python3 -m private_accounts.market_launchd status`, `market_standalone_worker.json`(PID, 갱신 시각), `market_launchd_tick.json`(없으면 launchd가 한 번도 못 돈 것), `market_offline.json`(네트워크 없음 확인 기록)
 4. **수동 실행**: `market_manual_run.json`
 
@@ -45,6 +45,8 @@ print(r["errors"], r["filings"], r["token_spread"], {k: v["status"] for k, v in 
 ```
 
 보유분 공시 신호는 회차의 DART RSS 수신 뒤 Mac에서 계산한다. 신호가 미확인이면 마지막 위험 공시 수집 성공 시각(36시간 이내), 최신 시도 상태, 국내 발행사 대조 가능 여부를 확인한다. 공개 RSS에는 보유 정보를 전달하지 않는다. 점검 출력에는 일치 접수 건수만 남긴다.
+
+공개 이벤트는 SEC 제출 목록, 미 하원 보도자료, Nasdaq·NYSE 공식 페이지를 수집한다. 원천별 수신과 전략 분석 단계는 배치 기록에서 확인한다. 상세 원문과 200일선 대조는 매니저의 공개 이벤트 영역에서 확인한다.
 
 ## 종료 코드 (0 완료 / 2 일부 미완료)
 

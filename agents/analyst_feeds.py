@@ -117,7 +117,8 @@ def fetch(source):
     global _FRED_PLAIN_FIRST
     headers = {"User-Agent": "whale-tracking/1.0 local public research"}
     endpoint = source["url"]
-    credential_hosts = {"x": "api.x.com", "dart": "opendart.fss.or.kr", "atom": "www.sec.gov"}
+    credential_hosts = {"x": "api.x.com", "dart": "opendart.fss.or.kr", "atom": "www.sec.gov",
+                        "sec_submissions": "data.sec.gov"}
     host = credential_hosts.get(source["kind"])
     if host and (urlsplit(endpoint).scheme, urlsplit(endpoint).netloc) != ("https", host):
         raise SourceUnavailable("공식 조회 주소 확인")
@@ -149,7 +150,7 @@ def fetch(source):
                 page_no=source["page_no"] if isinstance(source.get("page_no"), int) and 1 <= source["page_no"] <= 50 else 1,
             )
         )
-    if source["kind"] == "atom":
+    if source["kind"] in ("atom", "sec_submissions"):
         sec_agent = _source_setting("SEC_USER_AGENT")
         if sec_agent:
             headers["User-Agent"] = sec_agent
@@ -180,7 +181,7 @@ def fetch(source):
             if isinstance(exc, HTTPError):
                 if exc.fp is not None:
                     exc.close()
-                if source["kind"] == "atom" and exc.code == 403 and not sec_agent:
+                if source["kind"] in ("atom", "sec_submissions") and exc.code == 403 and not sec_agent:
                     raise SourceUnavailable("HTTP 403 · SEC_USER_AGENT 운영 연락처 설정 확인") from None
             if attempt or delay is None:
                 if isinstance(exc, IncompleteRead):

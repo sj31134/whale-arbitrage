@@ -6,7 +6,7 @@ from http.client import HTTPException
 from time import sleep
 
 from agents import intelligence, market_anomalies, market_prices, public_variables
-from . import crash_risk, discovery, evidence_pipeline, live_valuation, market_analysis, market_review, price_history, rates, risk_stage, store
+from . import crash_risk, discovery, evidence_pipeline, live_valuation, market_analysis, market_events, market_review, price_history, rates, risk_stage, store
 
 RECENT_QUOTE = "최근 성공 시세 재사용"
 RECENT_SOURCE = "최근 성공 원천 재사용"
@@ -195,6 +195,7 @@ def refresh(package, market, *, fresh=False):
     result["analysts"] = run("analysts", get_analysts, {})
     result["variables"] = run("variables", get_variables, {})
     result["filings"] = run("filings", get_filings, "단계 미완료")
+    result["market_events"] = run("market_events", lambda: market_events.collect(package, fresh=fresh), {})
     # 금리·변동성 패널용 공식 원천. 회차 완료 판정에는 넣지 않고 상태만 남긴다.
     result["rates"] = run("rates", lambda: rates.refresh(package), {})
     # A runner that cannot resolve any quote host should retry the existing
@@ -269,6 +270,9 @@ def report(result):
         summary.append(f'금리·VIX 원천 {sum(s == "수집 완료" for s in rate_states.values())}/{len(rate_states)}')
     if result.get("risk_stage"):
         summary.append(f'경보 단계 {result["risk_stage"]}')
+    event_sources = result.get("market_events") or {}
+    if event_sources:
+        summary.append(f'공개 이벤트 원천 수신 {sum(s == "수신" for s in event_sources.values())}/{len(event_sources)}')
     analysis = result.get("analysis", {})
     stages = analysis.get("stages", {})
     finished = sum(row["status"] in ("complete", "partial", "unavailable") for row in stages.values())

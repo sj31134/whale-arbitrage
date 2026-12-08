@@ -125,7 +125,7 @@ def batch_status(package, *, now=None, base=None, csrf=None):
     local = (now or datetime.now(intel.KST)).astimezone(intel.KST)
     labels = {"discovery": "후보 발굴", "contrarian": "역발상", "tournament": "트랙 선발",
               "risk": "하방 위험", "daily_review": "일일 검토", "strategies": "전략 검증",
-              "hold_replay": "보유 복기", "crosscheck": "시장·계좌 대조", "event_study": "공시 성과",
+              "hold_replay": "보유 복기", "crosscheck": "시장·계좌 대조", "event_study": "공시 성과", "event_strategy": "공개 이벤트 전략",
               "snapshots": "계좌 평가", "overnight": "미국장 표본"}
     states = {"complete": "완료", "partial": "일부 자료", "error": "오류", "blocked": "선행 자료 대기",
               "unavailable": "자료 대기"}

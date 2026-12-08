@@ -46,12 +46,14 @@ def test_scheduled_entry_point_records_each_stage_and_retry(tmp_path, monkeypatc
     monkeypatch.setattr(batch.public_variables, "refresh", lambda _, **kw: {"depth": "수집 완료"})
     monkeypatch.setattr(batch.intelligence, "collect", lambda _, **kw: {"fundamentals": "수집 완료"})
     monkeypatch.setattr(batch.evidence_pipeline, "collect", lambda _: "수신")
+    monkeypatch.setattr(batch.market_events, "collect", lambda *a, **kw: {"공개 원천": "수신"})
     monkeypatch.setattr(batch.rates, "refresh", lambda _: {"treasury": "수집 완료", "vix": "수집 완료", "fred": "원천 응답 시간 초과"})
     monkeypatch.setattr(batch.price_history, "refresh", lambda _, **kw: dict(
         attempted=2, completed=2, failed=0, partial=0, listing_checked=True, listing_status="수집 완료",
         etn=dict(status="수집 완료", checked=True, day=days["KR"])))
 
     result = batch.refresh(tmp_path, market, fresh=fresh)
+    assert result["market_events"] == {"공개 원천": "수신"}
     assert calls[1] == ("fx",)
     if fresh:
         # 단추로 누른 실행은 방금 받은 시세도 다시 부른다.
