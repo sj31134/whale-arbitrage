@@ -92,6 +92,11 @@ def test_hankyung_market_close_requires_same_day_time_venue_and_breadth():
     assert parsed == dict(up=3, down=2, flat=1, turnover=123000000, observed=DAY+"T15:30:00+09:00")
     assert hankyung_close(raw.replace(b"153000", b"152959"), "KOSPI", DAY) is None
     assert hankyung_close(raw, "KOSPI", "2026-12-08") is None
+    # 장 종료 뒤 체결시각 칸은 종료 표지가 된다. 시각은 비워 두고 교차 원천으로 채운다.
+    final = hankyung_close(raw.replace(b"153000", b"888100"), "KOSPI", DAY)
+    assert final == dict(parsed, observed=None)
+    with pytest.raises(ValueError):
+        hankyung_close(raw.replace(b"153000", b"999100"), "KOSPI", DAY)
     for invalid in (raw.replace(b"totcount:6", b"totcount:7"), raw.replace(b'"1001"', b'"2001"')):
         with pytest.raises(ValueError):
             hankyung_close(invalid, "KOSPI", DAY)
@@ -127,3 +132,8 @@ def test_independent_index_close_is_required(monkeypatch):
     assert confirmed("OPEN", seen) is None
     assert confirmed("CLOSE", DAY+"T16:30:00+09:00") is None
     assert confirmed("CLOSE", seen) == {"observed": seen}
+    later = DAY+"T16:15:00+09:00"
+    monkeypatch.setattr(flow.market_anomalies, "hankyung_close", lambda *_: {"observed": None, "up": 1})
+    assert confirmed("OPEN", later) is None
+    assert confirmed("CLOSE", "2026-12-08T16:15:00+09:00") is None
+    assert confirmed("CLOSE", later) == {"observed": later, "up": 1}

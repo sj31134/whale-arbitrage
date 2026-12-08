@@ -61,6 +61,9 @@ def confirmed_close(fetcher, venue, day):
     at = datetime.fromisoformat(index["localTradedAt"])
     if at.utcoffset() is None or at.astimezone(intel.KST).date().isoformat() != day:
         return None
+    if close["observed"] is None:
+        # 한경이 장 종료 표지만 줄 때는 교차 원천의 같은 날 마감 시각을 관측시각으로 쓴다.
+        return dict(close, observed=at.astimezone(intel.KST).isoformat())
     if datetime.fromisoformat(close["observed"]) < at.replace(second=0, microsecond=0):
         return None
     return close

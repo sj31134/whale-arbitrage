@@ -304,9 +304,14 @@ def hankyung_close(data, venue, day):
         raise ValueError("마감 시장 식별 불일치")
     if str(trade["workdate"]) != day.replace("-", ""):
         return None
-    at = datetime.strptime(str(trade["workdate"]) + str(trade["chetime"]), "%Y%m%d%H%M%S")
-    if at.strftime("%H%M") < "1530":
-        return None
+    stamp = str(trade["chetime"])
+    # 장 종료 뒤에는 체결시각 칸이 '888100' 같은 종료 표지로 바뀐다(2026-12-08 16:00·16:30 KST 관측).
+    # 시각이 없으므로 observed는 비우고 호출자가 독립 원천의 같은 날 마감 시각으로 채운다.
+    at = None
+    if not re.fullmatch(r"888\d{3}", stamp):
+        at = datetime.strptime(str(trade["workdate"]) + stamp, "%Y%m%d%H%M%S")
+        if at.strftime("%H%M") < "1530":
+            return None
     up, down, flat, total, upper, lower = (int(stats[k]) for k in
         ("upcnt", "downcnt", "nochgcnt", "totcount", "topcnt", "botcnt"))
     amount = int(trade["amount"])
@@ -314,7 +319,7 @@ def hankyung_close(data, venue, day):
             or up + down + flat != total or upper > up or lower > down):
         raise ValueError("시장 폭·거래대금 확인")
     return dict(turnover=amount * 1_000_000, up=up, down=down, flat=flat,
-                observed=at.replace(tzinfo=ZONE["KR"]).isoformat())
+                observed=at and at.replace(tzinfo=ZONE["KR"]).isoformat())
 
 
 def hankyung_program(data, venue, day):
