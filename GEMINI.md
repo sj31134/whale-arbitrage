@@ -17,4 +17,4 @@ Antigravity는 이 파일과 루트 `AGENTS.md`를 함께 읽는다. 공용 규�
 
 ## 이어받을 일
 
-`agents/manager/WORK.md`의 "2026-12-06 Claude → Antigravity 인계" 항목에 현재 경보 단계, 할 일 순서, 사용자 결정을 기다리는 항목, 넘겨받은 원장 ID가 있다.
+[공통 작업 접수와 인계](agents/manager/WORK.md) 앞부분의 **현재 운영 인계**에서 마지막 완료 작업과 다음 확인 항목을 읽는다. Mac의 로컬 원장 상태와 관측 기준시각을 확인한 뒤 새 업무를 선점한다.
