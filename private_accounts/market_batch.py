@@ -196,6 +196,8 @@ def refresh(package, market, *, fresh=False):
     result["variables"] = run("variables", get_variables, {})
     result["filings"] = run("filings", get_filings, "단계 미완료")
     result["market_events"] = run("market_events", lambda: market_events.collect(package, fresh=fresh), {})
+    result["event_benchmark"] = run("event_benchmark",
+                                    lambda: market_events.refresh_benchmark(package, days["US"]), "단계 미완료")
     # 금리·변동성 패널용 공식 원천. 회차 완료 판정에는 넣지 않고 상태만 남긴다.
     result["rates"] = run("rates", lambda: rates.refresh(package), {})
     # A runner that cannot resolve any quote host should retry the existing
@@ -273,6 +275,8 @@ def report(result):
     event_sources = result.get("market_events") or {}
     if event_sources:
         summary.append(f'공개 이벤트 원천 수신 {sum(s == "수신" for s in event_sources.values())}/{len(event_sources)}')
+    if result.get("event_benchmark"):
+        summary.append(f'이벤트 기준 일봉 {result["event_benchmark"]}')
     analysis = result.get("analysis", {})
     stages = analysis.get("stages", {})
     finished = sum(row["status"] in ("complete", "partial", "unavailable") for row in stages.values())

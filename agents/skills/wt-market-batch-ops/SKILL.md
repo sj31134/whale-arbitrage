@@ -32,7 +32,7 @@ description: whale_tracking의 한국·미국 공개시장 예약 수집·분석
 모두 `private_accounts/.local/`에 있다. 원천 이름과 상태 문자열만 읽는다(`wt-privacy-guard`).
 
 1. **회차가 돌았나**: `market_slots_{KR,US}_<날짜>.json` → 회차 시각별 시도 목록. `owner`, `state`, `exit_code`, `received_public_data`, `retryable`, `batch_started`
-2. **무엇이 미완료인가**: `market_batch_{KR,US}_<날짜>.json` → `batch_started`와 같은 키의 기록. `errors`, `quotes`, `screens`, `macro_fetch`, `analysts`, `variables`, `filings`, `market_events`, `token_spread`, `history`, `analysis.stages`
+2. **무엇이 미완료인가**: `market_batch_{KR,US}_<날짜>.json` → `batch_started`와 같은 키의 기록. `errors`, `quotes`, `screens`, `macro_fetch`, `analysts`, `variables`, `filings`, `market_events`, `event_benchmark`, `token_spread`, `history`, `analysis.stages`
 3. **누가 살아 있나**: `/usr/bin/python3 -m private_accounts.market_launchd status`, `market_standalone_worker.json`(PID, 갱신 시각), `market_launchd_tick.json`(없으면 launchd가 한 번도 못 돈 것), `market_offline.json`(네트워크 없음 확인 기록)
 4. **수동 실행**: `market_manual_run.json`
 

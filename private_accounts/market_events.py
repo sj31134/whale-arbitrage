@@ -2,7 +2,7 @@
 import json
 import re
 import sqlite3
-from datetime import datetime, time, timedelta
+from datetime import date, datetime, time, timedelta
 from html import escape
 from http.client import HTTPException
 from html.parser import HTMLParser
@@ -14,6 +14,7 @@ from agents import intelligence as intel
 FILE = "market_events.json"
 REUSE = timedelta(minutes=30)
 LOOKBACK = timedelta(days=14)
+BENCHMARK = "https://query1.finance.yahoo.com/v8/finance/chart/TSLA?range=1y&interval=1d"
 FORMS = {"8-K", "8-K/A", "NT 10-Q", "10-Q"}
 ISSUERS = {"NVDA": "1045810", "TSLA": "1318605", "SPCX": "1181412"}
 NASDAQ = "https://www.nasdaq.com/23-5-trading"
@@ -178,6 +179,31 @@ def collect(package, *, fresh=False, fetch=None, clock=None):
     return {name: saved.get(name, {}).get("status", "미수신") for name in SOURCES}
 
 
+def refresh_benchmark(package, day, *, now=None, fetch=None):
+    """Fetch the fixed public TSLA benchmark if the completed day is missing."""
+    from .crash_risk import _default_get, _yahoo_closes
+
+    now = now or datetime.now(intel.KST)
+    old = read(package).get("TSLA 일봉", {})
+    target = old.get("day")
+    if target and target >= day and old.get("points"):
+        return "기준일 저장본"
+    try:
+        points = _yahoo_closes("TSLA", BENCHMARK, date.fromisoformat(day), now, fetch or _default_get)
+        if len(points) < 200 or points[-1][0] != day:
+            return "완료 일봉 미확인"
+    except (OSError, ValueError, TypeError, KeyError, IndexError, HTTPException):
+        return "완료 일봉 미수신"
+
+    def save(saved):
+        if saved.get("TSLA 일봉", {}).get("day", "") <= day:
+            saved["TSLA 일봉"] = dict(day=day, points=points, success=now.isoformat(), url=BENCHMARK)
+        return saved
+
+    intel.update_json(package, FILE, {}, save)
+    return "수신"
+
+
 RULES = {
     "통제·수출": ("SOXX", "10-Q·출하 재검토 및 공식 규제 조치를 확인하고 반도체 노출을 재점검"),
     "합병": ("TSLA", "새 8-K나 실적 공시로 지분 조건·현금흐름 가정이 바뀔 때 재평가"),
@@ -195,8 +221,12 @@ def assess(package, days, now):
     with live_valuation.connection(package) as db:
         bars = (price_history.series(db, ("NASDAQ", "TSLA", "USD"))[0]
                 if db is not None else [])
-        series["TSLA"] = [(row["day"], float(row["closing"])) for row in bars
-                          if row["day"] <= days.get("US", "") and row.get("closing")]
+        local_bars = [(row["day"], float(row["closing"])) for row in bars
+                  if row["day"] <= days.get("US", "") and row["closing"] is not None]
+    fetched = saved.get("TSLA 일봉", {})
+    public_bars = (fetched["points"] if fetched.get("day") == days.get("US")
+                   and fetched.get("success") and datetime.fromisoformat(fetched["success"]) <= now else [])
+    series["TSLA"] = public_bars if len(public_bars) >= 200 else local_bars
     rows = {}
     for name in SOURCES:
         receipt = saved.get(name, {})

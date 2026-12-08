@@ -1,8 +1,10 @@
 import json
+import sqlite3
+from contextlib import nullcontext
 from datetime import datetime, timedelta, timezone
 
 from agents import portfolio
-from private_accounts import market_events as events, risk_stage
+from private_accounts import live_valuation, market_events as events, price_history, risk_stage
 
 NOW = datetime(2026, 12, 8, 1, tzinfo=timezone.utc)
 
@@ -44,6 +46,11 @@ def test_collect_only_public_sources_and_keep_success_across_failure(tmp_path):
 
 def test_completed_benchmark_changes_priority_but_future_day_stays_unconfirmed(tmp_path, monkeypatch):
     day = "2026-12-07"
+    with sqlite3.connect(":memory:") as db:
+        db.row_factory = sqlite3.Row
+        price = db.execute("SELECT ? AS day, 80 AS closing", (day,)).fetchone()
+    monkeypatch.setattr(live_valuation, "connection", lambda _: nullcontext(object()))
+    monkeypatch.setattr(price_history, "series", lambda *_: ([price], None))
     bars = [((NOW - timedelta(days=200-i)).date().isoformat(), 100) for i in range(199)]
     monkeypatch.setattr(risk_stage, "macro_series", lambda _: {"SOXX": [*bars, (day, 80)]})
     reviews, _ = events.assess(tmp_path, {"US": day}, NOW)
@@ -60,3 +67,20 @@ def test_local_match_returns_counts_only(tmp_path, monkeypatch):
              dict(symbol="test unidentified", currency="USD")]
     monkeypatch.setattr(portfolio, "portfolio_accounts", lambda *args, **kwargs: [dict(marks=marks)])
     assert events.local_matches(tmp_path, tmp_path) == {"checked": 2, "direct": 1, "unidentified": 1}
+
+
+def test_fixed_benchmark_reuses_completed_day_and_preserves_history(tmp_path, monkeypatch):
+    from private_accounts import crash_risk
+
+    day = "2026-12-07"
+    points = [((NOW - timedelta(days=200-i)).date().isoformat(), 100) for i in range(200)]
+    calls = []
+    def closes(symbol, url, target, now, fetch):
+        calls.append((symbol, url, target.isoformat()))
+        return points
+    monkeypatch.setattr(crash_risk, "_yahoo_closes", closes)
+    assert events.refresh_benchmark(tmp_path, day, now=NOW) == "수신"
+    assert events.refresh_benchmark(tmp_path, day, now=NOW) == "기준일 저장본"
+    assert calls == [("TSLA", events.BENCHMARK, day)]
+    assert events.refresh_benchmark(tmp_path, "2026-12-08", now=NOW) == "완료 일봉 미확인"
+    assert events.read(tmp_path)["TSLA 일봉"]["day"] == day
