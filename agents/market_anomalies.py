@@ -240,7 +240,8 @@ def daily_program(data, venue, day):
     days = sorted(dates, reverse=True)[:5]
     return [dict(venue=venue, day=day, category=label, unit="백만원", net=dates[day][i],
                  five_day_net=sum(dates[d][i] for d in days) if len(days) == 5 else None,
-                 sample_days=days, source=PROGRAM_DAILY)
+                 sample_days=days, source=PROGRAM_DAILY,
+                 daily_net={d: dates[d][i] for d in sorted(dates)[-10:]})
             for i, label in enumerate(("차익", "비차익", "전체"))]
 
 
@@ -282,6 +283,40 @@ def _nuxt_state(html):
     return blob[:cut], dict(zip(params, args))
 
 
+def hankyung_close(data, venue, day):
+    """지수 마감 원문의 거래대금(백만원)과 상승·하락·보합 합계만 읽는다."""
+    html = data.decode("utf-8")
+    if "거래대금(백만)" not in html:
+        raise ValueError("지수 거래대금 단위 확인")
+    body, names = _nuxt_state(html)
+    def fields(key):
+        match = re.search(key + r":\{([^{}]*)\}", body)
+        if not match:
+            raise ValueError("지수 원문 형식 확인")
+        result = {}
+        for pair in match[1].split(","):
+            name, token = pair.split(":", 1)
+            result[name] = names.get(token, token.strip('"'))
+        return result
+    trade, stats = fields("index_trader"), fields("index_updown")
+    code = {"KOSPI": "1001", "KOSDAQ": "2001"}[venue]
+    if str(trade["upcode"]) != code or str(stats["upcode"]) != code:
+        raise ValueError("마감 시장 식별 불일치")
+    if str(trade["workdate"]) != day.replace("-", ""):
+        return None
+    at = datetime.strptime(str(trade["workdate"]) + str(trade["chetime"]), "%Y%m%d%H%M%S")
+    if at.strftime("%H%M") < "1530":
+        return None
+    up, down, flat, total, upper, lower = (int(stats[k]) for k in
+        ("upcnt", "downcnt", "nochgcnt", "totcount", "topcnt", "botcnt"))
+    amount = int(trade["amount"])
+    if (amount <= 0 or min(up, down, flat, upper, lower) < 0 or total <= 0
+            or up + down + flat != total or upper > up or lower > down):
+        raise ValueError("시장 폭·거래대금 확인")
+    return dict(turnover=amount * 1_000_000, up=up, down=down, flat=flat,
+                observed=at.replace(tzinfo=ZONE["KR"]).isoformat())
+
+
 def hankyung_program(data, venue, day):
     body, names = _nuxt_state(data.decode("utf-8"))
     key = {"KOSPI": "kospiProgramInvestments", "KOSDAQ": "kosdaqProgramInvestments"}[venue]
@@ -311,7 +346,8 @@ def hankyung_program(data, venue, day):
     days = sorted(dates, reverse=True)[:5]
     return [dict(venue=venue, day=day, category=label, unit="백만원", net=dates[day][i],
                  five_day_net=sum(dates[d][i] for d in days) if len(days) == 5 else None,
-                 sample_days=days, source=PROGRAM_HANKYUNG)
+                 sample_days=days, source=PROGRAM_HANKYUNG,
+                 daily_net={d: dates[d][i] for d in sorted(dates)[-10:]})
             for i, label in enumerate(("차익", "비차익", "전체"))]
 
 

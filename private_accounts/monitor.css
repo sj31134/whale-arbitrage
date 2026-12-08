@@ -712,3 +712,6 @@ svg.bar{display:block;width:100%;height:6px;border-radius:var(--r-pill);overflow
   .hold-stats{grid-template-columns:repeat(auto-fit,minmax(min(100%,8rem),1fr))}
   .desk-tabs .nav-group a{flex-shrink:0}
 }
+
+/* 국내 수급 근거 펼침 */
+.program-detail > summary{min-height:44px;box-sizing:border-box;align-content:center}

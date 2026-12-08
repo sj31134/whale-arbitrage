@@ -550,6 +550,7 @@ shared,private_accounts/live.js,,shared
 shared,private_accounts/live_panel.py,,shared
 shared,private_accounts/market_panel.py,,shared
 shared,private_accounts/market_review.py,,shared
+shared,private_accounts/program_flow.py,,shared
 shared,private_accounts/live_valuation.py,,shared
 shared,private_accounts/local_sources.py,,shared
 shared,private_accounts/local_model.py,,shared
@@ -621,6 +622,7 @@ shared,tests/test_integration.py,,tests
 shared,tests/test_investment_pipeline.py,,tests
 shared,tests/test_live_valuation.py,,shared
 shared,tests/test_market_review.py,,shared
+shared,tests/test_program_flow.py,,shared
 shared,tests/test_price_history.py,,shared
 shared,tests/test_research_book.py,,shared
 shared,tests/test_private_accounts.py,,shared

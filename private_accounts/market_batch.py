@@ -6,7 +6,7 @@ from http.client import HTTPException
 from time import sleep
 
 from agents import intelligence, market_anomalies, market_prices, public_variables
-from . import crash_risk, discovery, evidence_pipeline, live_valuation, market_analysis, market_events, market_review, price_history, rates, risk_stage, store
+from . import crash_risk, discovery, evidence_pipeline, live_valuation, market_analysis, market_events, market_review, price_history, program_flow, rates, risk_stage, store
 
 RECENT_QUOTE = "최근 성공 시세 재사용"
 RECENT_SOURCE = "최근 성공 원천 재사용"
@@ -189,6 +189,9 @@ def refresh(package, market, *, fresh=False):
     result["quotes"] = run("quotes", get_quotes, dict.fromkeys(quotes, "단계 미완료"))
     result["last_trade"] = run("last_trade", last_trades, {})
     result["screens"] = run("screens", get_screens, dict.fromkeys(sorted(keys), "단계 미완료"))
+    if market == "KR":
+        result["program_flow"] = run("program_flow", lambda: program_flow.refresh(
+            package, days["KR"], fresh=fresh), dict(matched=0, errors=1))
     result["screen_available"] = run("screen_available", screen_coverage, {})
     result["token_spread"] = run("token_spread", spreads, "단계 미완료")
     result["macro"] = run("macro", macro_status, {s: "단계 미완료" for s, *_ in crash_risk.MACRO_BENCHMARKS})
@@ -267,6 +270,10 @@ def report(result):
                     f'토큰 호가 {result["token_spread"]}', f'DART RSS {result["filings"]}',
                     f'일봉 원천 요청 성공 {history.get("completed", 0)}/{history.get("attempted", 0)} · 2년 전체 거래일 확보 여부 미확인',
                     f'KRX ETN {etn.get("day", "대상일 미기록")} {etn_status}'))
+    flow = result.get("program_flow")
+    if flow:
+        summary.append(f'국내 마감 수급 {flow["matched"]}/2개 시장')
+        complete = complete and not flow["errors"]
     rate_states = result.get("rates") or {}
     if rate_states:
         summary.append(f'금리·VIX 원천 {sum(s == "수집 완료" for s in rate_states.values())}/{len(rate_states)}')

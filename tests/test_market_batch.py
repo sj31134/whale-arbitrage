@@ -53,7 +53,14 @@ def test_scheduled_entry_point_records_each_stage_and_retry(tmp_path, monkeypatc
         attempted=2, completed=2, failed=0, partial=0, listing_checked=True, listing_status="수집 완료",
         etn=dict(status="수집 완료", checked=True, day=days["KR"])))
 
+    flow_calls = []
+    def flow(package, day, *, fresh):
+        flow_calls.append((day, fresh))
+        return dict(matched=0, errors=0)
+    monkeypatch.setattr(batch.program_flow, "refresh", flow)
     result = batch.refresh(tmp_path, market, fresh=fresh)
+    assert flow_calls == ([(days["KR"], fresh)] if market == "KR" else [])
+
     assert result["market_events"] == {"공개 원천": "수신"}
     assert result["event_benchmark"] == days["US"]
     assert calls[1] == ("fx",)

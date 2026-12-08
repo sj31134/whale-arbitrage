@@ -396,7 +396,7 @@ def _latest_attempt(package, market, day):
 
 
 def context(package, now, base):
-    from . import public_schedule, rates, reports, risk_stage
+    from . import discovery, program_flow, public_schedule, rates, reports, risk_stage
 
     tiles = []
     stage = risk_stage.read(package)
@@ -408,6 +408,9 @@ def context(package, now, base):
         if portfolio.get("drawdown_pct") is not None:
             sub += f' · 기록 고점 대비 {portfolio["drawdown_pct"]:+.1f}%'
         tiles.append(('경보 단계', stage["stage"], sub, f"{base}/risks#risk-stage"))
+    target, _ = discovery.price_window("KR", now)
+    flow, note, _ = program_flow.display(package, target)
+    tiles.append(("국내 프로그램 수급", flow, note, f"{base}/desk/manager?screen=KR#flow-evidence"))
     info = rates.summary(rates.read(package))
     if info["day"]:
         tiles.append(('금리·변동성', f'미 10년 {info["y10"]:.2f}% · 2년 {info["y2"]:.2f}%',

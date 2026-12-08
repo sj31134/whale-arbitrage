@@ -251,10 +251,12 @@ def cross_panel(package, snap, base):
 
 def render(package, base, selected="all"):
     selected = selected if selected in VIEWS else "all"
+    from . import discovery, program_flow
+
     snap = market_review.snapshot(package)
     out = ['<section id="market-desk" data-watch class="signal-desk" aria-label="시장 브리핑">']
     if not snap:
-        return out[0]+'<div class="signal-hero"><h2>오늘의 시장 브리핑</h2><p>첫 공개 시장 점검을 기다리고 있습니다.</p></div></section>'
+        return out[0]+'<div class="signal-hero"><h2>오늘의 시장 브리핑</h2><p id="flow-evidence">첫 공개 시장 점검을 기다리고 있습니다.</p></div></section>'
     belongs = lambda r: selected == "all" or r["market"] == selected
     cases = sorted((r for r in snap["cases"] if belongs(r) and "change_pct" in r),
                    key=lambda r:(r["evidence"] != "공시 확인",-abs(r["change_pct"]),r["symbol"]))
@@ -303,7 +305,13 @@ def render(package, base, selected="all"):
     out.append('</details>')
     if selected != "XT" or any(belongs(r) for r in snap["structure"]):
         notices = [r for r in snap["structure"] if belongs(r)]
-        out.append(f'<details class="signal-detail"><summary>프로그램매매·시장구조 <small>공개 이슈 {len(notices)}건</small></summary>')
+        out.append(f'<details class="signal-detail program-detail"><summary>프로그램매매·시장구조 <small>공개 이슈 {len(notices)}건</small></summary>')
+        if selected in ("all", "KR"):
+            target, _ = discovery.price_window("KR", datetime.now(intel.KST))
+            _, _, lines = program_flow.display(package, target)
+            out.append('<div id="flow-evidence"><b>국내 마감 수급</b>')
+            out.extend(f'<p>{e(line)}</p>' for line in lines or ["첫 마감 자료 대기"])
+            out.append('<small>한경 마켓 마감 집계 60일 이상부터 관찰합니다. 한국주식데이터 표본은 참고용입니다.</small></div>')
         for r in notices:
             out.append(f'<p><b>{e(r["venue"])} · {e(r["title"])}</b><br>{e(r["kind"])} · 관측 {when(r["as_of"])}'
                        f' · 발표 {when(r["published"])}<br>{e(r["implication"])}<br>재검토 · {e(r["revisit"])} · {link(r["source"])}</p>')

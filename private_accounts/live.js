@@ -77,10 +77,15 @@
   function openDetail() {
     const detail = document.getElementById("board-detail");
     const target = location.hash.length > 1 && document.getElementById(decodeURIComponent(location.hash.slice(1)));
-    if (detail && target && detail.contains(target) && !detail.open) {
-      detail.open = true;
-      target.scrollIntoView({block: "start"});
+    if (!detail || !target || !detail.contains(target)) return;
+    let opened = false;
+    for (let ancestor = target.parentElement; ancestor; ancestor = ancestor.parentElement) {
+      if (ancestor.tagName === "DETAILS" && !ancestor.open) {
+        ancestor.open = true;
+        opened = true;
+      }
     }
+    if (opened) target.scrollIntoView({block: "start"});
   }
   addEventListener("hashchange", openDetail);
   document.addEventListener("click", event => {
