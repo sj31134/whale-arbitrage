@@ -304,6 +304,12 @@ def hero(book_state, merged, now, quote_at):
     return _section("board-hero", body)
 
 
+def rules(package, base, now):
+    """오늘의 규칙 점검표. 저장된 경보·한도·검증 결과만 읽는다(rule_checklist)."""
+    from . import rule_checklist
+    return _section("board-rules", rule_checklist.render(package, base, now))
+
+
 def actions(items, base):
     order = sorted(items, key=lambda item: LEVELS.index(item["level"]) if item["level"] in LEVELS else 9)
     top, rest = order[:3], len(order) - 3
@@ -465,6 +471,7 @@ def render(package, accounts, book, items, base, *, now=None):
     quote_at = max((row["latest"] for row in merged["rows"] if row["latest"]), default=None)
     parts = []
     for name, build in (("board-hero", lambda: hero(book, merged, now, quote_at)),
+                        ("board-rules", lambda: rules(package, base, now)),
                         ("board-actions", lambda: actions(items, base)),
                         ("board-holdings", lambda: holdings(merged, _ideas(package), base)),
                         ("board-context", lambda: context(package, now, base))):

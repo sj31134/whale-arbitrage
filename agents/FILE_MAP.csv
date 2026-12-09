@@ -829,6 +829,8 @@ equities,private_accounts/tournament_page.py,,research
 equities,tests/test_tournament.py,,tests
 equities,private_accounts/signal_tournament.py,,research
 equities,tests/test_signal_tournament.py,,tests
+shared,private_accounts/rule_checklist.py,,research
+shared,tests/test_rule_checklist.py,,tests
 equities,private_accounts/visuals.py,,research
 equities,private_accounts/crash_risk.py,,research
 equities,private_accounts/crash_risk_page.py,,research

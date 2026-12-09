@@ -672,7 +672,7 @@
 </details>
 
 <details>
-<summary>공용 운영·투자 (334개)</summary>
+<summary>공용 운영·투자 (336개)</summary>
 
 - `.agents/`
   - `skills/`
@@ -991,6 +991,7 @@
   - [research_book.py](<../private_accounts/research_book.py>)
   - [research_page.py](<../private_accounts/research_page.py>)
   - [risk_stage.py](<../private_accounts/risk_stage.py>)
+  - [rule_checklist.py](<../private_accounts/rule_checklist.py>)
   - [store.py](<../private_accounts/store.py>)
   - [view.py](<../private_accounts/view.py>)
   - [work.py](<../private_accounts/work.py>)
@@ -1081,6 +1082,7 @@
   - [test_remote_access.py](<../tests/test_remote_access.py>)
   - [test_research_book.py](<../tests/test_research_book.py>)
   - [test_risk_stage.py](<../tests/test_risk_stage.py>)
+  - [test_rule_checklist.py](<../tests/test_rule_checklist.py>)
   - [test_scenario_board.py](<../tests/test_scenario_board.py>)
   - [test_work.py](<../tests/test_work.py>)
 - [whale_tracking_research.code-workspace](<../whale_tracking_research.code-workspace>)

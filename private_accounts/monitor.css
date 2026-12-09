@@ -715,3 +715,21 @@ svg.bar{display:block;width:100%;height:6px;border-radius:var(--r-pill);overflow
 
 /* 국내 수급 근거 펼침 */
 .program-detail > summary{min-height:44px;box-sizing:border-box;align-content:center}
+
+/* 오늘의 규칙 점검표 */
+#board-rules .rules-note{margin:.2rem 0 .6rem;color:var(--muted);font-size:0.8125rem}
+#board-rules td{vertical-align:top;font-variant-numeric:tabular-nums}
+#board-rules td:first-child{white-space:nowrap}
+#board-rules td a{display:inline-block;min-height:44px;align-content:center}
+#board-rules{min-width:0}
+#board-rules table{width:100%}
+#board-rules td{overflow-wrap:anywhere;white-space:normal}
+#board-rules td:nth-child(2){min-width:8rem}
+#board-rules td:nth-child(3){min-width:12rem}
+@media (max-width:720px){
+  #board-rules thead{display:none}
+  #board-rules tr{display:block;padding:10px 12px;border-bottom:1px solid var(--line)}
+  #board-rules td{display:block;padding:2px 0;border:0}
+  #board-rules td:nth-child(n){min-width:0}
+}
+#board-rules .rules-calm > summary{min-height:44px;box-sizing:border-box;align-content:center;color:var(--muted)}
