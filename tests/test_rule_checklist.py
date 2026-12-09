@@ -54,3 +54,20 @@ def test_stale_or_missing_inputs_say_what_to_do(tmp_path):
     by = {r["area"]: r for r in rc.build(tmp_path, NOW)["rows"]}
     assert by["경보 단계"]["level"] == "자료 대기"
     assert by["집중 한도"]["level"] == "확인 필요" and "예수금" in by["집중 한도"]["step"]
+
+
+def test_holding_value_reprices_scenarios_against_buy_and_hold_rules():
+    idea = dict(due="2027-06-01", a=dict(currency="USD", bear="80", base="130", bull="180", fees="0", slip="0"))
+    add = rc.holding_value("시험주", ("100", "USD"), idea)
+    assert add["level"] == "확인 필요" and "1R" in add["step"] and "기대수익률 +35.0%" in add["now"]
+    keep = rc.holding_value("시험주", ("118", "USD"), idea)
+    assert keep["level"] == "정상" and "유지" in keep["rule"]
+    trim = rc.holding_value("시험주", ("140", "USD"), idea)
+    assert trim["level"] == "결정 필요" and "교체" in trim["step"]
+    assert rc.holding_value("시험주", ("100", "KRW"), idea)["level"] == "자료 대기"
+    token = rc.holding_value("시험주", ("100", "USDT"), idea)
+    assert token["level"] == "확인 필요" and "1:1 가정" in token["now"]
+    assert rc.holding_value("시험주", ("100", "USD"), None) is None
+    doc = rc.build(None, NOW, [dict(name="시험주", price=("100", "USD"), idea=idea), dict(name="무가설", price=None, idea=None)])
+    areas = {r["area"]: r for r in doc["rows"]}
+    assert "보유 판정 · 시험주" in areas and areas["가설 미등록 1종목"]["now"] == "무가설"

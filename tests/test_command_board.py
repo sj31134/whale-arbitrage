@@ -70,6 +70,11 @@ def test_idea_matches_by_name_or_listed_symbol_and_other_currency_gets_no_track(
     usd = dict(id="b" * 32, due="2027-01-01", result=None, a=dict(asset="다른 이름 (ABCD)", currency="USD", bear="40", entry="45", bull="60"))
     krw = dict(usd, a=dict(usd["a"], currency="KRW"))
     assert board.idea_for(rows["ABCD"], [usd]) is usd and board.idea_for(rows["가나전자"], [usd]) is None
+    listed = dict(usd, a=dict(usd["a"], asset="토큰 (BINANCE:ABCD)"))
+    assert board.idea_for(rows["ABCD"], [listed]) is listed
+    assert board.idea_for(rows["ABCD"], [dict(usd, a=dict(usd["a"], asset="에이비 (NASDAQ:ABCD)"))])
+    old, new = dict(usd, created="2026-11-27T10:00+09:00"), dict(usd, created="2026-12-09T22:00+09:00")
+    assert board.idea_for(rows["ABCD"], [old, new]) is new
     track = board._track(rows["ABCD"], usd)
     assert track["now"] == 50.0 and not track["below"] and board._track(rows["ABCD"], krw) is None
     assert board.session(datetime(2026, 12, 5, 10, 0, tzinfo=intel.KST)) == {"KR": False, "US": False}

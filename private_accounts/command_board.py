@@ -200,17 +200,19 @@ def _ideas(package):
 
 
 def idea_for(row, ideas):
-    """가설의 대상 이름에 이 종목이 들어 있으면 그 가설을 돌려준다."""
+    """가설의 대상 이름에 이 종목이 들어 있으면 그 가설을 돌려준다. 여러 건이면 가장 최근에 등록한 것."""
     from .live_panel import _canonical_symbol
     names = {row["key"]}
     if row["instrument"]:
         names.add(str(row["instrument"][1]).upper())
-    for idea in ideas:
+    for idea in sorted(ideas, key=lambda i: i.get("created") or "", reverse=True):  # 같은 종목이면 가장 최근 가정을 쓴다.
         asset = str(idea["a"].get("asset", ""))
         head, _, tail = asset.rpartition(" (")
         candidates = {_canonical_symbol("", head or asset)}
         if tail.endswith(")"):
-            candidates.add(tail[:-1].upper())
+            listed = tail[:-1].upper()
+            ticker = listed.rpartition(":")[2]  # "NASDAQ:AAPL", "BINANCE:AAPLB"처럼 거래소를 붙여 적은 가설도 잇는다.
+            candidates |= {listed, ticker, _canonical_symbol("binance" if listed.startswith("BINANCE:") else "", ticker)}
         if names & candidates:
             return idea
     return None
@@ -304,10 +306,21 @@ def hero(book_state, merged, now, quote_at):
     return _section("board-hero", body)
 
 
-def rules(package, base, now):
-    """오늘의 규칙 점검표. 저장된 경보·한도·검증 결과만 읽는다(rule_checklist)."""
+def rules(package, base, now, merged=None):
+    """오늘의 규칙 점검표. 저장된 경보·한도·검증 결과와, 보유 종목별 가설의 현재가 기준 기대값을 읽는다."""
     from . import rule_checklist
-    return _section("board-rules", rule_checklist.render(package, base, now))
+    priced = []
+    if merged:
+        ideas = _ideas(package)
+        for row in merged["rows"]:
+            if row["value"] <= 0:
+                continue
+            idea = idea_for(row, ideas)
+            want = idea["a"].get("currency") if idea else None
+            # 여러 계좌에 나뉘어 있으면 가설 통화와 같은 시세를 먼저, 없으면 스테이블코인 시세를 쓴다.
+            prices = sorted(row["prices"], key=lambda p: (p[1] != want, p[1] not in rule_checklist.STABLE, p))
+            priced.append(dict(name=row["name"], price=prices[0] if prices else None, idea=idea))
+    return _section("board-rules", rule_checklist.render(package, base, now, priced))
 
 
 def actions(items, base):
@@ -471,7 +484,7 @@ def render(package, accounts, book, items, base, *, now=None):
     quote_at = max((row["latest"] for row in merged["rows"] if row["latest"]), default=None)
     parts = []
     for name, build in (("board-hero", lambda: hero(book, merged, now, quote_at)),
-                        ("board-rules", lambda: rules(package, base, now)),
+                        ("board-rules", lambda: rules(package, base, now, merged)),
                         ("board-actions", lambda: actions(items, base)),
                         ("board-holdings", lambda: holdings(merged, _ideas(package), base)),
                         ("board-context", lambda: context(package, now, base))):

@@ -13,9 +13,12 @@ from datetime import datetime, timedelta
 from html import escape as e
 
 from agents import intelligence as intel
-from . import crash_risk, risk_stage, signal_tournament
+from decimal import Decimal, InvalidOperation
+
+from . import crash_risk, research_book, risk_stage, signal_tournament
 
 STALE = timedelta(hours=36)
+STABLE = ("USDT", "USDC")
 LEVELS = ("결정 필요", "확인 필요", "정상", "자료 대기")
 TONE = {"결정 필요": "warn", "확인 필요": "info", "정상": "pass", "자료 대기": "muted"}
 STAGE_STEP = {
@@ -53,7 +56,37 @@ def _limit(name, value, caution, limit, *, floor=False):
     return "정상", f"≤ {limit}%" + (f" (주의 {caution}%)" if caution else "")
 
 
-def build(package, now=None):
+def holding_value(name, price, idea):
+    """가설 원장의 약세·기준·강세 목표를 현재가로 다시 재서 매수·보유 유지 기준(CLAUDE.md 2·5절)과 대조한다."""
+    if not idea:
+        return None
+    a = idea["a"]
+    # 토큰화 주식은 USDT·USDC로 표시된다. 달러 가설과는 1:1로 보고 그 가정을 적는다.
+    pegged = bool(price and price[1] in STABLE and a.get("currency") == "USD")
+    if pegged:
+        price = (price[0], "USD")
+    if not price or price[1] != a.get("currency"):
+        return _row(f"보유 판정 · {name}", "5절 보유분 기대값 재평가", f'현재가 통화가 가설({a.get("currency")})과 달라 재평가 불가',
+                    "자료 대기", "같은 통화의 현재가가 들어오면 다시 잽니다.", "/research")
+    try:
+        m = research_book.metrics(dict(a, entry=str(Decimal(price[0]))))
+    except (InvalidOperation, KeyError, ZeroDivisionError, ValueError):
+        return None
+    payoff = "산정 불가" if m["payoff"] is None else f'{m["payoff"]:.1f}배'
+    now = (f'현재가 {price[0]} {price[1]} · 기대수익률 {m["expected"]:+.1f}% · 손익비 {payoff} · 안전마진 {m["margin"]:+.1f}%'
+           f' · 가설 만기 {idea["due"]}' + (" · 스테이블코인 1:1 가정" if pegged else ""))
+    held = m["expected"] >= 8 and m["payoff"] is not None and m["payoff"] >= 2
+    if m["qualifies"]:
+        return _row(f"보유 판정 · {name}", "매수 기준 통과(≥12% · ≥3배 · ≥20%)", now, "확인 필요",
+                    "추가 편입 후보입니다. 크기는 1R(계좌 손실 1.2%)로 잡고 종목 집중·AI 편중 한도와 먼저 대조합니다.", "/research")
+    if held:
+        return _row(f"보유 판정 · {name}", "보유 유지 기준 충족(≥8% · ≥2배)", now, "정상",
+                    "유지 구간입니다. 매수 기준에는 못 미쳐 추가 편입 근거는 없습니다.", "/research")
+    return _row(f"보유 판정 · {name}", "보유 유지 기준 미달(<8% 또는 <2배)", now, "결정 필요",
+                "교체 검토 구간입니다. 같은 위험 예산의 후보와 비용·세금을 뺀 기대값으로 비교해 유지·축소·교체를 정합니다.", "/research")
+
+
+def build(package, now=None, holdings=None):
     now = (now or datetime.now(intel.KST)).astimezone(intel.KST)
     stage = risk_stage.read(package)
     radar = crash_risk.read(package)
@@ -165,13 +198,26 @@ def build(package, now=None):
     else:
         rows.append(_row("검증 규칙", "데이터 검증 토너먼트", "36시간 안의 우승 규칙 없음", "자료 대기",
                          "예약 수집 회차가 signal-tournament를 돌리면 채워집니다.", "/tournament#signal-bracket"))
+    # 7. 보유 종목별 기대값 재평가 (5절)
+    if holdings is not None:
+        missing = []
+        for h in holdings:
+            row = holding_value(h["name"], h["price"], h["idea"])
+            if row:
+                rows.append(row)
+            else:
+                missing.append(h["name"])
+        if missing:
+            rows.append(_row(f"가설 미등록 {len(missing)}종목", "5절 보유분 기대값 재평가", " · ".join(missing), "자료 대기",
+                             "약세·기준·강세 목표를 가설 원장에 등록해야 정리·유지·추가 편입을 규칙으로 판정할 수 있습니다.",
+                             "/research"))
     rows.sort(key=lambda r: LEVELS.index(r["level"]))
     return dict(checked=now.isoformat(timespec="seconds"), rows=rows,
                 counts={level: sum(r["level"] == level for r in rows) for level in LEVELS})
 
 
-def render(package, base, now=None):
-    doc = build(package, now)
+def render(package, base, now=None, holdings=None):
+    doc = build(package, now, holdings)
     counts = doc["counts"]
     summary = " · ".join(f"{level} {n}" for level, n in counts.items() if n)
     body = [f'<div class="spread"><h2>오늘의 규칙 점검표</h2><small>{e(summary)}</small></div>',
