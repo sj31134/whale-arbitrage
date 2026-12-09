@@ -2,7 +2,7 @@
 
 from html import escape
 
-from . import chat_page, contrarian, tournament
+from . import chat_page, contrarian, signal_tournament, tournament
 
 e = escape
 
@@ -103,7 +103,7 @@ def champion_banner(package, base, board=None):
         f'<small>목표 마감일 {e(_days(board["days"]))} · 점검 시각 {e(board["updated"])}</small></div>'
         f'<a class="desk-link" href="{e(base)}/tournament">대진표와 선발 이력 ↗</a></div>'
         '<div class="era-grid" style="margin-top:.75rem">' + _track_card(board, "contrarian", "역발상 후보")
-        + _track_card(board, "core", "코어 후보") + '</div>'
+        + _track_card(board, "core", "코어 후보") + signal_card(package, base) + '</div>'
         + _post_close_reviews(board)
         + f'<p><strong>트랙 간 비교</strong> · {e(st["reason"])}</p>'
         + '<details><summary>전략과 오답 복기 규칙</summary><div class="era-grid">'
@@ -112,6 +112,64 @@ def champion_banner(package, base, board=None):
         + _card("오답 복기", "과거 사례", pt["champion"]["name"], pt["champion"]["rule"])
         + '</div></details></section>'
     )
+
+
+def _stamp(text):
+    return text[5:16].replace("-", ".").replace("T", " ") + " KST" if text else "미확인"
+
+
+def signal_card(package, base):
+    """데이터 검증 토너먼트의 우승 규칙 한 줄. 상세는 토너먼트 화면의 표로 연다."""
+    doc = signal_tournament.read(package)
+    title, note = signal_tournament.summary(doc)
+    badge = "검증 " + _stamp(doc.get("checked", "")) if doc.get("checked") else "실행 전"
+    return _card("검증 토너먼트 우승", badge, title, note,
+                 f'<p><a class="desk-link" href="{e(base)}/tournament#signal-bracket">규칙별 표본 외 결과 ↗</a></p>')
+
+
+def signal_section(package):
+    doc = signal_tournament.read(package)
+    if not doc.get("markets"):
+        return ('<section id="signal-bracket"><h2>0. 데이터 검증 토너먼트</h2>'
+                '<p>자료 대기 · 저장소 루트에서 <code>python3 -m private_accounts signal-tournament</code>를 실행하면 채워집니다.</p></section>')
+    markets = doc["markets"]
+    pct = lambda x: "—" if x is None else f"{x * 100:+.1f}%"
+    rows = []
+    for row in doc["board"]:
+        won = doc.get("champion") and doc["champion"]["key"] == row["key"]
+        passed = " · ".join(markets[s]["label"] for s in row["passed"]) or "없음"
+        rows.append(
+            f'<tr><td>{"🏆 " if won else ""}<b>{e(row["label"])}</b><br><small>{e(row["rule"])}</small></td>'
+            f'<td>{len(row["passed"])}/{row["tested"]}<br><small>{e(passed)}</small></td>'
+            f'<td>{e(signal_tournament.drawdown(row["mdd_change"]))}</td><td>{row["sharpe_change"]:+.2f}</td>'
+            f'<td>{len(row["significant"])}</td></tr>')
+    market_rows = []
+    for sym, m in markets.items():
+        champ = doc.get("champion")
+        rule = m["rules"].get(champ["key"]) if champ else None
+        base = m["rules"]["BH"]["oos"]
+        cell = "—" if not rule else (
+            f'{"통과" if rule["gates"]["passed"] else "탈락"} · 샤프 {rule["oos"]["sharpe"]:.2f}/{base["sharpe"]:.2f}'
+            f' · 최대낙폭 {pct(rule["oos"]["mdd"])}/{pct(base["mdd"])} · 지금 노출 {rule["now"]:.0%}')
+        ev = m["events"]
+        events = " · ".join(f'{signal_tournament.EVENTS[k]} n={v["n"]}'
+                            + (f' 20일 {pct(v["mean"])} (평소 {pct(v["base"])})' if v.get("mean") is not None else "")
+                            for k, v in ev.items())
+        market_rows.append(
+            f'<tr><td><b>{e(m["label"])}</b><br><small>{e(m["first"])}~{e(m["last"])} · 표본 외 {e(m["oos_from"])}~</small></td>'
+            f'<td>200일선 {pct(m["now"]["dev200"])} · 21일 변동성 {m["now"]["rv21"] * 100:.0f}%</td>'
+            f'<td>{e(cell)}</td><td><small>{e(events)}</small></td></tr>')
+    a = doc["assumptions"]
+    return (
+        '<section id="signal-bracket"><h2>0. 데이터 검증 토너먼트</h2>'
+        f'<p>공개 지수 일봉 · 점검 {e(_stamp(doc["checked"]))} · 매개변수 사전 고정 · 하루 늦은 체결 · 비용 {a["cost_bp"]}bp'
+        f' · 인버스 보수 연 {a["inverse_fee_pct"]}% · 현금 수익 0. 우승은 표본 외 칼마 개선·샤프 유지, 표본 내 유지,'
+        f' 하위 구간 또는 낙폭 개선을 두 시장 이상에서 통과한 규칙입니다. 샤프 우위가 유의한(부트스트랩 p&lt;0.10) 시장 수는 따로 셉니다.</p>'
+        '<div class="comparison"><table><thead><tr><th>규칙</th><th>통과 시장</th><th>평균 최대낙폭 변화</th>'
+        f'<th>평균 샤프 변화</th><th>유의</th></tr></thead><tbody>{"".join(rows)}</tbody></table></div>'
+        '<details><summary>시장별 우승 규칙 결과와 오늘 특이점의 과거 사례</summary>'
+        '<div class="comparison"><table><thead><tr><th>시장</th><th>지금</th><th>우승 규칙 (규칙/매수보유)</th>'
+        f'<th>특이점 이벤트</th></tr></thead><tbody>{"".join(market_rows)}</tbody></table></div></details></section>')
 
 
 def _match_table(matches):
@@ -188,6 +246,7 @@ def render(package, base, csrf, query, css):
         '<button type="submit">트랙별 선발 갱신</button></form></div>',
         done_banner,
         champion_banner(package, base, board),
+        signal_section(package),
         '<section id="stock-bracket"><h2>1. 종목 대진표</h2>'
         f'<p>검증 {st["pool_count"]}건 · 역발상 통과 {st["contrarian_pass_count"]}건 · {e(st["reason"])}</p>'
         + (_match_table(st["matches"]) if st["matches"] else "")

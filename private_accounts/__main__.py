@@ -52,6 +52,7 @@ def args_for(argv):
     rate_cmd = commands.add_parser("rates", help="미 국채 금리와 VIX의 공식 원천 수집 상태와 최근 값")
     rate_cmd.add_argument("--refresh", action="store_true", help="미 재무부·FRED·Cboe에서 다시 받는다")
     commands.add_parser("risk-stage", help="시장 신호와 포트폴리오 낙폭으로 경보 단계 계산 (출력은 단계·신호·건수만)")
+    commands.add_parser("signal-tournament", help="공개 지수로 고정 타이밍 규칙을 표본 외 비교해 우승 규칙만 저장")
     alert_cmd = commands.add_parser("alerts", help="현금 하한·편중 상한·미국 반도체 급락 경보를 점검해 기록")
     alert_cmd.add_argument("--notify", action="store_true", help="새로 생긴 경보를 Mac 알림으로 표시")
     filings = commands.add_parser("filings", help="시장 전체 정기공시 목록과 제출기한 (보유 대조는 로컬에서만)")
@@ -218,6 +219,14 @@ def run(argv, directory, source_root=None):
         accounts = _live.portfolio_accounts(directory, package, quote_book=book)
         doc = _stage.refresh(package, accounts=accounts, quote_book=book, now=datetime.now(_intel.KST))
         print(json.dumps(_stage.public(doc), ensure_ascii=False, indent=2))
+    elif args.cmd == "signal-tournament":
+        # 공개 지수만 받는다. 출력은 규칙별 통과 시장과 우승 요약뿐이다.
+        from . import signal_tournament as _signal
+        doc = _signal.run(package)
+        title, note = _signal.summary(doc)
+        print(json.dumps(dict(checked=doc["checked"], days=doc["days"], champion=title, note=note,
+                              board=[{k: row[k] for k in ("key", "label", "passed", "tested")} for row in doc["board"]]),
+                         ensure_ascii=False, indent=2))
     elif args.cmd == "alerts":
         # 함수 안에서 모듈 수준 이름을 가리지 않도록 별칭으로 가져온다.
         from agents import intelligence as _intel

@@ -411,6 +411,9 @@ def context(package, now, base):
     target, _ = discovery.price_window("KR", now)
     flow, note, _ = program_flow.display(package, target)
     tiles.append(("국내 프로그램 수급", flow, note, f"{base}/desk/manager?screen=KR#flow-evidence"))
+    from . import signal_tournament
+    rule, note = signal_tournament.summary(signal_tournament.read(package), short=True)
+    tiles.append(("검증 전략 우승", rule, note, f"{base}/tournament#signal-bracket"))
     info = rates.summary(rates.read(package))
     if info["day"]:
         tiles.append(('금리·변동성', f'미 10년 {info["y10"]:.2f}% · 2년 {info["y2"]:.2f}%',

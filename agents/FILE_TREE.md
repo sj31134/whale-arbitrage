@@ -514,7 +514,7 @@
 </details>
 
 <details>
-<summary>주식 (103개)</summary>
+<summary>주식 (105개)</summary>
 
 - `agents/`
   - `equities/`
@@ -603,6 +603,7 @@
   - [quant.py](<../private_accounts/quant.py>)
   - [quant_page.py](<../private_accounts/quant_page.py>)
   - [research_quotes.py](<../private_accounts/research_quotes.py>)
+  - [signal_tournament.py](<../private_accounts/signal_tournament.py>)
   - [strategy_catalog.py](<../private_accounts/strategy_catalog.py>)
   - [strategy_page.py](<../private_accounts/strategy_page.py>)
   - [strategy_registry.py](<../private_accounts/strategy_registry.py>)
@@ -628,6 +629,7 @@
   - [test_market_launchd.py](<../tests/test_market_launchd.py>)
   - [test_market_schedule.py](<../tests/test_market_schedule.py>)
   - [test_quant.py](<../tests/test_quant.py>)
+  - [test_signal_tournament.py](<../tests/test_signal_tournament.py>)
   - [test_strategy_registry.py](<../tests/test_strategy_registry.py>)
   - [test_tax_shelter.py](<../tests/test_tax_shelter.py>)
   - [test_tournament.py](<../tests/test_tournament.py>)
