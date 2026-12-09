@@ -85,6 +85,7 @@ def test_run_saves_board_champion_and_live_track_without_network(tmp_path):
     assert len(doc["live"]) == 1
     again = sig.run(tmp_path, fetcher=fetch, now=NOW + timedelta(minutes=5), reps=20)
     assert len(again["live"]) == 1 and again["checked"] > doc["checked"]
+    assert set(again["forward"]) == set(again["markets"])
     html = tournament_page.signal_section(tmp_path) + tournament_page.signal_card(tmp_path, "/base")
     assert 'id="signal-bracket"' in html and "/base/tournament#signal-bracket" in html
 
@@ -103,3 +104,25 @@ def test_champion_requires_two_markets():
 def test_empty_page_explains_how_to_fill(tmp_path):
     assert "signal-tournament" in tournament_page.signal_section(tmp_path)
     assert sig.summary({})[0] == "검증 자료 대기"
+
+
+def test_forward_track_uses_only_recorded_exposure_with_lag():
+    days = ["d0", "d1", "d2", "d3", "d4", "d5"]
+    px = [100.0, 100.0, 110.0, 121.0, 121.0, 108.9]
+    live = [dict(days={"X": "d1"}, positions={"X": {"VOLTGT15": .5}}),
+            dict(days={"X": "d2"}, positions={"X": {"VOLTGT15": 0.0}})]
+    row = sig.forward(live, "X", "VOLTGT15", days, px)
+    # d1 기록은 d3 수익부터, d2 기록(노출 0)은 d4부터 반영한다.
+    assert (row["since"], row["records"], row["days"], row["now"]) == ("d1", 2, 3, 0.0)
+    assert row["rule"] == pytest.approx(1.05 * (1 - .5 * sig.COST) - 1)
+    assert row["hold"] == pytest.approx(108.9 / 110 - 1)
+    assert sig.forward([], "X", "VOLTGT15", days, px) is None
+    again = live + [dict(days={"X": "d2"}, positions={"X": {"VOLTGT15": .3}})]
+    assert sig.forward(again, "X", "VOLTGT15", days, px)["now"] == .3
+
+
+def test_due_waits_six_hours(tmp_path):
+    assert sig.due(tmp_path, NOW)
+    intel.update_json(tmp_path, sig.FILE, {}, lambda _: dict(checked=NOW.isoformat()))
+    assert not sig.due(tmp_path, NOW + timedelta(hours=5))
+    assert sig.due(tmp_path, NOW + timedelta(hours=6))

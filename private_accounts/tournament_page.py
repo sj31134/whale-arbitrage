@@ -127,6 +127,23 @@ def signal_card(package, base):
                  f'<p><a class="desk-link" href="{e(base)}/tournament#signal-bracket">규칙별 표본 외 결과 ↗</a></p>')
 
 
+def _forward_line(doc):
+    """우승 규칙을 실행 때마다 기록한 노출로만 잰 실전 성과. 표본 외 검증과 따로 본다."""
+    champ = doc.get("champion")
+    if not champ:
+        return ""
+    parts = []
+    for sym in champ["passed"]:
+        row = (doc.get("forward") or {}).get(sym, {}).get(champ["key"])
+        label = doc["markets"][sym]["label"]
+        if not row or not row["days"]:
+            parts.append(f"{label} 기록 시작 전")
+            continue
+        parts.append(f'{label} {row["since"][5:].replace("-", ".")}부터 {row["days"]}거래일 규칙 '
+                     f'{row["rule"] * 100:+.1f}% · 매수보유 {row["hold"] * 100:+.1f}%')
+    return f'<p><b>실전 추적</b> · {e(" / ".join(parts))} · 실행 때 기록한 노출만 씁니다.</p>'
+
+
 def signal_section(package):
     doc = signal_tournament.read(package)
     if not doc.get("markets"):
@@ -167,6 +184,7 @@ def signal_section(package):
         f' 하위 구간 또는 낙폭 개선을 두 시장 이상에서 통과한 규칙입니다. 샤프 우위가 유의한(부트스트랩 p&lt;0.10) 시장 수는 따로 셉니다.</p>'
         '<div class="comparison"><table><thead><tr><th>규칙</th><th>통과 시장</th><th>평균 최대낙폭 변화</th>'
         f'<th>평균 샤프 변화</th><th>유의</th></tr></thead><tbody>{"".join(rows)}</tbody></table></div>'
+        f'{_forward_line(doc)}'
         '<details><summary>시장별 우승 규칙 결과와 오늘 특이점의 과거 사례</summary>'
         '<div class="comparison"><table><thead><tr><th>시장</th><th>지금</th><th>우승 규칙 (규칙/매수보유)</th>'
         f'<th>특이점 이벤트</th></tr></thead><tbody>{"".join(market_rows)}</tbody></table></div></details></section>')

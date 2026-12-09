@@ -58,7 +58,11 @@ def test_scheduled_entry_point_records_each_stage_and_retry(tmp_path, monkeypatc
         flow_calls.append((day, fresh))
         return dict(matched=0, errors=0)
     monkeypatch.setattr(batch.program_flow, "refresh", flow)
+    tournaments = []
+    monkeypatch.setattr(batch.signal_tournament, "run", lambda package, now: tournaments.append(now) or {})
     result = batch.refresh(tmp_path, market, fresh=fresh)
+    # 공개 지수 검증 토너먼트는 시험에서 네트워크를 타지 않는다. 결과가 없으면 대기로 남는다.
+    assert len(tournaments) == 1 and result["signal_tournament"] == "검증 자료 대기"
     assert flow_calls == ([(days["KR"], fresh)] if market == "KR" else [])
 
     assert result["market_events"] == {"공개 원천": "수신"}

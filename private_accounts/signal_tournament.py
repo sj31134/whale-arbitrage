@@ -319,10 +319,47 @@ def run(package, *, fetcher=analyst_feeds.fetch, now=None, reps=300):
         live = [x for x in old.get("live", []) if x.get("days") != days][-499:]
         live.append(dict(checked=checked, days=days,
                          positions={s: {k: v["now"] for k, v in m["rules"].items()} for s, m in markets.items()}))
-        return dict(doc, live=live)
+        tracked = {s: {k: forward(live, s, k, *loaded[s][:2]) for k in m["rules"] if k != "BH"}
+                   for s, m in markets.items()}
+        return dict(doc, live=live, forward=tracked)
 
     intel.update_json(package, FILE, {}, merge)
     return read(package)
+
+
+def forward(live, sym, key, days, px):
+    """기록해 둔 노출로만 계산한 실전 성과. 신호일 t의 노출은 t+1 종가에 체결해 t+2 수익부터 받는다.
+
+    기록이 빈 날은 마지막으로 기록한 노출을 그대로 들고 간다. 매수보유와 같은 날짜 구간을 비교한다.
+    """
+    latest = {}
+    for x in live:  # 같은 거래일을 여러 번 기록했으면 가장 늦은 기록을 쓴다.
+        if sym in x.get("days", {}) and key in x.get("positions", {}).get(sym, {}):
+            latest[x["days"][sym]] = x["positions"][sym][key]
+    marks = sorted(latest.items())
+    if not marks:
+        return None
+    rule = base = 1.0
+    held, prev, n, j = None, 0.0, 0, -1
+    for i in range(2, len(days)):
+        while j + 1 < len(marks) and marks[j + 1][0] <= days[i - 2]:
+            j += 1
+        if j < 0:
+            continue
+        held = marks[j][1]
+        if prev is None or n == 0:
+            prev = held
+        r = px[i] / px[i - 1] - 1
+        rule *= 1 + held * r - abs(held - prev) * COST - (0.5 * INV_FEE if key == "HEDGE_INV50" and held < 1 else 0.0)
+        base *= 1 + r
+        prev, n = held, n + 1
+    return dict(since=marks[0][0], records=len(marks), days=n, rule=rule - 1, hold=base - 1, now=marks[-1][1])
+
+
+def due(package, now, hours=6):
+    """마지막 점검에서 hours 시간이 지났으면 다시 돌린다."""
+    checked = read(package).get("checked")
+    return not checked or now - datetime.fromisoformat(checked) >= timedelta(hours=hours)
 
 
 def read(package):

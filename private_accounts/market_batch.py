@@ -6,7 +6,7 @@ from http.client import HTTPException
 from time import sleep
 
 from agents import intelligence, market_anomalies, market_prices, public_variables
-from . import crash_risk, discovery, evidence_pipeline, live_valuation, market_analysis, market_events, market_review, price_history, program_flow, rates, risk_stage, store
+from . import crash_risk, discovery, evidence_pipeline, live_valuation, market_analysis, market_events, market_review, price_history, program_flow, rates, risk_stage, signal_tournament, store
 
 RECENT_QUOTE = "최근 성공 시세 재사용"
 RECENT_SOURCE = "최근 성공 원천 재사용"
@@ -217,6 +217,16 @@ def refresh(package, market, *, fresh=False):
                                                   filing_directory=store.PRIVATE_DIR)["stage"]
     except Exception as exc:
         result["risk_stage"] = f"단계 미완료 ({type(exc).__name__})"
+    # 데이터 검증 토너먼트(공개 지수 일봉). 6시간 안에 돌았으면 다시 받지 않는다.
+    # 실행마다 규칙별 노출을 쌓아 실전 성과를 잰다. 회차 완료 판정(errors)에는 넣지 않는다.
+    try:
+        clock = datetime.now(intelligence.KST)
+        if fresh or signal_tournament.due(package, clock):
+            result["signal_tournament"] = signal_tournament.summary(signal_tournament.run(package, now=clock))[0]
+        else:
+            result["signal_tournament"] = "최근 결과 재사용"
+    except Exception as exc:
+        result["signal_tournament"] = f"단계 미완료 ({type(exc).__name__})"
     result["errors"] = errors
     result["finished"] = datetime.now(intelligence.KST).isoformat()
     filename = f"market_batch_{market}_{now.date()}.json"
